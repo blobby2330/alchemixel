@@ -1,0 +1,545 @@
+#include "alx/world.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <stdexcept>
+
+namespace alx {
+
+namespace {
+
+inline uint32_t hash32(uint32_t x) {
+	x ^= x >> 16; x *= 0x7feb352dU;
+	x ^= x >> 15; x *= 0x846ca68bU;
+	x ^= x >> 16;
+	return x;
+}
+
+inline uint32_t next_rand(uint32_t &s) { // xorshift32
+	s ^= s << 13; s ^= s >> 17; s ^= s << 5;
+	return s;
+}
+
+inline float rand01(uint32_t &s) { return float(next_rand(s) >> 8) * (1.0f / 16777216.0f); }
+
+inline void atomic_min(std::atomic<int> &a, int v) {
+	int cur = a.load(std::memory_order_relaxed);
+	while (v < cur && !a.compare_exchange_weak(cur, v, std::memory_order_relaxed)) {}
+}
+inline void atomic_max(std::atomic<int> &a, int v) {
+	int cur = a.load(std::memory_order_relaxed);
+	while (v > cur && !a.compare_exchange_weak(cur, v, std::memory_order_relaxed)) {}
+}
+
+using Clock = std::chrono::steady_clock;
+double ms_since(Clock::time_point t) {
+	return std::chrono::duration<double, std::milli>(Clock::now() - t).count();
+}
+
+} // namespace
+
+World::World(int width, int height, unsigned threads) :
+		w_(width), h_(height) {
+	if (w_ <= 0 || h_ <= 0 || w_ % (2 * kChunkSize) != 0 || h_ % kChunkSize != 0) {
+		throw std::invalid_argument("world width must be a multiple of 128 and height a multiple of 64");
+	}
+	cw_ = w_ / kChunkSize;
+	ch_ = h_ / kChunkSize;
+	pool_ = std::make_unique<ThreadPool>(threads);
+	chunks_ = std::make_unique<Chunk[]>(size_t(cw_) * size_t(ch_));
+	size_t n = size_t(w_) * size_t(h_);
+	mat_.assign(n, kEmpty);
+	temp_.assign(n, ambient_temp);
+	temp_next_.assign(n, ambient_temp);
+	life_.assign(n, 0);
+	seed_.resize(n);
+	stamp_.assign(n, 0);
+	ess_.assign(n, Essences{});
+	for (size_t i = 0; i < n; i++) seed_[i] = uint8_t(hash32(uint32_t(i)));
+}
+
+bool World::load_materials(std::string_view toml_text, std::string &error) {
+	if (!mats_.load_from_toml(toml_text, error)) return false;
+	on_materials_changed();
+	return true;
+}
+
+void World::on_materials_changed() {
+	fire_id_ = mats_.find("fire");
+	MatId limit = MatId(mats_.size());
+	for (auto &m : mat_) {
+		if (m >= limit) m = kEmpty;
+	}
+	// Wake everything once so new rules apply.
+	for (int cy = 0; cy < ch_; cy++) {
+		for (int cx = 0; cx < cw_; cx++) {
+			Chunk &c = chunks_[size_t(cy) * cw_ + cx];
+			c.nx0 = 0; c.ny0 = 0; c.nx1 = kChunkSize - 1; c.ny1 = kChunkSize - 1;
+			c.hot_next = true;
+		}
+	}
+}
+
+// ---------------------------------------------------------------- waking
+
+void World::wake(int x, int y) { wake_area(x, y, 1); }
+
+void World::wake_area(int x, int y, int r) {
+	int ylo = std::max(0, y - r), yhi = std::min(h_ - 1, y + r);
+	if (ylo > yhi) return;
+	int xlo = x - r, xhi = x + r; // may cross the ring seam; handled per chunk
+	for (int cyc = ylo / kChunkSize; cyc <= yhi / kChunkSize; cyc++) {
+		// Walk the (at most two) chunk columns the x range touches.
+		int xa = xlo;
+		while (xa <= xhi) {
+			int wx = wrap_x(xa);
+			int ccx = wx / kChunkSize;
+			int chunk_end = (ccx + 1) * kChunkSize - 1; // in wrapped coords
+			int span = std::min(xhi - xa, chunk_end - wx);
+			Chunk &c = chunks_[size_t(cyc) * cw_ + ccx];
+			int lx0 = wx - ccx * kChunkSize, lx1 = lx0 + span;
+			int ly0 = std::max(ylo, cyc * kChunkSize) - cyc * kChunkSize;
+			int ly1 = std::min(yhi, cyc * kChunkSize + kChunkSize - 1) - cyc * kChunkSize;
+			atomic_min(c.nx0, lx0); atomic_max(c.nx1, lx1);
+			atomic_min(c.ny0, ly0); atomic_max(c.ny1, ly1);
+			xa += span + 1;
+		}
+	}
+}
+
+// ---------------------------------------------------------------- editing
+
+void World::init_cell(size_t i, MatId m, float temperature) {
+	const Material &M = mats_[m];
+	mat_[i] = m;
+	temp_[i] = temperature;
+	temp_next_[i] = temperature;
+	ess_[i] = M.essences;
+	uint32_t h = hash32(uint32_t(i) ^ uint32_t(tick_ * 2654435761u));
+	life_[i] = M.lifetime > 0 ? uint8_t(std::max(1, M.lifetime - int(h % unsigned(M.lifetime / 3 + 1)))) : 0;
+}
+
+void World::set_cell(int x, int y, MatId m) {
+	if (m >= mats_.size()) return;
+	set_cell(x, y, m, m == kEmpty ? ambient_temp : mats_[m].spawn_temp);
+}
+
+void World::set_cell(int x, int y, MatId m, float temperature) {
+	if (y < 0 || y >= h_ || m >= mats_.size()) return;
+	x = wrap_x(x);
+	init_cell(idx(x, y), m, temperature);
+	wake(x, y);
+	if (std::fabs(temperature - ambient_temp) > 0.5f) chunk_at(x, y).hot_next = true;
+}
+
+void World::paint_circle(int cx, int cy, int radius, MatId m, bool only_empty) {
+	if (m >= mats_.size()) return;
+	for (int dy = -radius; dy <= radius; dy++) {
+		for (int dx = -radius; dx <= radius; dx++) {
+			if (dx * dx + dy * dy > radius * radius) continue;
+			int x = wrap_x(cx + dx), y = cy + dy;
+			if (y < 0 || y >= h_) continue;
+			if (only_empty && mat_[idx(x, y)] != kEmpty) continue;
+			set_cell(x, y, m);
+		}
+	}
+}
+
+void World::heat_circle(int cx, int cy, int radius, float delta) {
+	for (int dy = -radius; dy <= radius; dy++) {
+		for (int dx = -radius; dx <= radius; dx++) {
+			if (dx * dx + dy * dy > radius * radius) continue;
+			int x = wrap_x(cx + dx), y = cy + dy;
+			if (y < 0 || y >= h_) continue;
+			size_t i = idx(x, y);
+			temp_[i] = std::clamp(temp_[i] + delta, -273.0f, 5000.0f);
+			wake(x, y);
+			chunk_at(x, y).hot_next = true;
+		}
+	}
+}
+
+void World::clear() {
+	std::fill(mat_.begin(), mat_.end(), kEmpty);
+	std::fill(temp_.begin(), temp_.end(), ambient_temp);
+	std::fill(temp_next_.begin(), temp_next_.end(), ambient_temp);
+	std::fill(life_.begin(), life_.end(), 0);
+	std::fill(ess_.begin(), ess_.end(), Essences{});
+	on_materials_changed();
+}
+
+MatId World::material_at(int x, int y) const {
+	if (y < 0 || y >= h_) return kNoMat;
+	return mat_[idx(wrap_x(x), y)];
+}
+
+float World::temperature_at(int x, int y) const {
+	if (y < 0 || y >= h_) return ambient_temp;
+	return temp_[idx(wrap_x(x), y)];
+}
+
+CellInfo World::cell_info(int x, int y) const {
+	CellInfo info;
+	if (y < 0 || y >= h_) return info;
+	x = wrap_x(x);
+	size_t i = idx(x, y);
+	info.material = mat_[i];
+	info.temperature = temp_[i];
+	info.life = life_[i];
+	info.seed = seed_[i];
+	info.essences = ess_[i];
+	const Chunk &c = chunks_[size_t(y / kChunkSize) * cw_ + size_t(x / kChunkSize)];
+	info.chunk_awake = c.x0 <= c.x1;
+	return info;
+}
+
+int World::count(MatId m) const {
+	return int(std::count(mat_.begin(), mat_.end(), m));
+}
+
+// ---------------------------------------------------------------- step
+
+void World::step() {
+	tick_++;
+	const int n_chunks = cw_ * ch_;
+	stats_ = StepStats{};
+
+	// Promote next-tick dirty rects to this tick.
+	for (int i = 0; i < n_chunks; i++) {
+		Chunk &c = chunks_[i];
+		c.x0 = c.nx0.exchange(kChunkSize); c.x1 = c.nx1.exchange(-1);
+		c.y0 = c.ny0.exchange(kChunkSize); c.y1 = c.ny1.exchange(-1);
+		c.hot = c.hot_next.exchange(false);
+		if (c.hot) { // temperatures change everywhere in it: re-check every cell
+			c.x0 = 0; c.y0 = 0; c.x1 = kChunkSize - 1; c.y1 = kChunkSize - 1;
+		}
+		if (c.x0 <= c.x1) stats_.awake_chunks++;
+		if (c.hot) stats_.hot_chunks++;
+	}
+
+	// Heat: compute into temp_next_, then commit. Reads cross chunk borders,
+	// writes stay inside each chunk, so no ordering is needed.
+	auto t0 = Clock::now();
+	std::vector<int> hot;
+	for (int i = 0; i < n_chunks; i++) {
+		if (chunks_[i].hot) hot.push_back(i);
+	}
+	pool_->parallel_for(int(hot.size()), [&](int k) { heat_chunk(hot[k] % cw_, hot[k] / cw_); });
+	pool_->parallel_for(int(hot.size()), [&](int k) {
+		int cx = hot[k] % cw_, cy = hot[k] / cw_;
+		for (int y = cy * kChunkSize; y < (cy + 1) * kChunkSize; y++) {
+			size_t row = idx(cx * kChunkSize, y);
+			std::copy(temp_next_.begin() + row, temp_next_.begin() + row + kChunkSize, temp_.begin() + row);
+		}
+	});
+	stats_.heat_ms = ms_since(t0);
+
+	// Movement and state changes: four checkerboard passes.
+	t0 = Clock::now();
+	std::vector<int> batch;
+	for (int pass = 0; pass < 4; pass++) {
+		int px = pass & 1, py = pass >> 1;
+		batch.clear();
+		for (int cy = py; cy < ch_; cy += 2) {
+			for (int cx = px; cx < cw_; cx += 2) {
+				const Chunk &c = chunks_[size_t(cy) * cw_ + cx];
+				if (c.x0 <= c.x1) batch.push_back(cy * cw_ + cx);
+			}
+		}
+		pool_->parallel_for(int(batch.size()), [&](int k) {
+			int ci = batch[k];
+			uint32_t seed = hash32(uint32_t(tick_) * 0x9E3779B9u ^ uint32_t(ci) * 0x85EBCA6Bu) | 1u;
+			update_chunk(ci % cw_, ci / cw_, seed);
+		});
+	}
+	stats_.move_ms = ms_since(t0);
+}
+
+void World::heat_chunk(int cx, int cy) {
+	const float air_relax = 0.004f;
+	float max_delta = 0.0f;
+	const int bx = cx * kChunkSize, by = cy * kChunkSize;
+	for (int y = by; y < by + kChunkSize; y++) {
+		for (int x = bx; x < bx + kChunkSize; x++) {
+			size_t i = idx(x, y);
+			const Material &M = mats_[mat_[i]];
+			float T = temp_[i];
+			float sum = 0.0f;
+			const int nxs[4] = { wrap_x(x - 1), wrap_x(x + 1), x, x };
+			const int nys[4] = { y, y, y - 1, y + 1 };
+			for (int k = 0; k < 4; k++) {
+				if (nys[k] < 0 || nys[k] >= h_) continue;
+				size_t j = idx(nxs[k], nys[k]);
+				float c = std::min(M.conductivity, mats_[mat_[j]].conductivity) * 0.24f;
+				sum += c * (temp_[j] - T);
+			}
+			float tn = T + sum / M.heat_capacity;
+			if (mat_[i] == kEmpty) tn += (ambient_temp - tn) * air_relax;
+			if (M.fixed_temp) tn = M.spawn_temp;
+			temp_next_[i] = tn;
+			max_delta = std::max(max_delta, std::fabs(tn - T));
+		}
+	}
+	if (max_delta > 0.02f) {
+		chunks_[size_t(cy) * cw_ + cx].hot_next = true;
+		chunks_[size_t(cy) * cw_ + (cx + 1) % cw_].hot_next = true;
+		chunks_[size_t(cy) * cw_ + (cx + cw_ - 1) % cw_].hot_next = true;
+		if (cy > 0) chunks_[size_t(cy - 1) * cw_ + cx].hot_next = true;
+		if (cy + 1 < ch_) chunks_[size_t(cy + 1) * cw_ + cx].hot_next = true;
+	}
+}
+
+void World::update_chunk(int cx, int cy, uint32_t rng) {
+	const Chunk &c = chunks_[size_t(cy) * cw_ + cx];
+	const int bx = cx * kChunkSize, by = cy * kChunkSize;
+	// Bottom row first so falling cells land on settled ground.
+	for (int ly = c.y1; ly >= c.y0; ly--) {
+		const bool left_to_right = ((tick_ + uint64_t(ly)) & 1) == 0;
+		for (int k = c.x0; k <= c.x1; k++) {
+			int lx = left_to_right ? k : (c.x1 - (k - c.x0));
+			update_cell(bx + lx, by + ly, rng);
+		}
+	}
+}
+
+void World::swap_cells(size_t a, size_t b) {
+	std::swap(mat_[a], mat_[b]);
+	std::swap(temp_[a], temp_[b]);
+	std::swap(life_[a], life_[b]);
+	std::swap(seed_[a], seed_[b]);
+	std::swap(ess_[a], ess_[b]);
+}
+
+// Moves the cell at (x, y) to (nx, ny) by swapping. nx must already be wrapped.
+bool World::try_move(int x, int y, int nx, int ny) {
+	size_t a = idx(x, y), b = idx(nx, ny);
+	swap_cells(a, b);
+	uint8_t stamp = uint8_t((tick_ & 0x7F) | 0x80);
+	stamp_[a] = stamp;
+	stamp_[b] = stamp;
+	wake(x, y);
+	wake(nx, ny);
+	if (std::fabs(temp_[b] - ambient_temp) > 0.5f) chunk_at(nx, ny).hot_next = true;
+	return true;
+}
+
+void World::change_material(int x, int y, MatId into) {
+	size_t i = idx(x, y);
+	if (into == kNoMat) return;
+	float t = temp_[i];
+	const Material &M = mats_[into];
+	init_cell(i, into, M.fixed_temp ? M.spawn_temp : t);
+	stamp_[i] = uint8_t((tick_ & 0x7F) | 0x80);
+	wake(x, y);
+	chunk_at(x, y).hot_next = true;
+}
+
+void World::update_cell(int x, int y, uint32_t &rng) {
+	const size_t i = idx(x, y);
+	const MatId m = mat_[i];
+	if (m == kEmpty) return;
+	const uint8_t stamp = uint8_t((tick_ & 0x7F) | 0x80);
+	if (stamp_[i] == stamp) return;
+	const Material &M = mats_[m];
+	const float T = temp_[i];
+
+	// Lifetime (fire, smoke).
+	if (M.lifetime > 0) {
+		if (life_[i] <= 1) {
+			change_material(x, y, M.decay_into);
+			return;
+		}
+		life_[i]--;
+		wake(x, y);
+	}
+	if (M.fixed_temp) {
+		temp_[i] = M.spawn_temp;
+		chunk_at(x, y).hot_next = true;
+	}
+
+	// Burning: needs heat above the ignition point and air next to it.
+	if (M.flammable() && T > M.ignite_above) {
+		static const int dxs[4] = { -1, 1, 0, 0 }, dys[4] = { 0, 0, -1, 1 };
+		int d = int(next_rand(rng) & 3);
+		int fx = wrap_x(x + dxs[d]), fy = y + dys[d];
+		bool air = fy >= 0 && fy < h_ && mat_[idx(fx, fy)] == kEmpty;
+		if (air) {
+			temp_[i] = std::max(T, M.burn_temp);
+			chunk_at(x, y).hot_next = true;
+			const MatId fire = fire_id_;
+			if (fire != kNoMat && rand01(rng) < 0.35f) {
+				init_cell(idx(fx, fy), fire, mats_[fire].spawn_temp);
+				stamp_[idx(fx, fy)] = stamp;
+				wake(fx, fy);
+				chunk_at(fx, fy).hot_next = true;
+			}
+			if (++life_[i] >= M.burn_duration) {
+				change_material(x, y, M.burn_into);
+				return;
+			}
+		}
+		wake(x, y); // keep checking; it may get air later
+	}
+
+	// Temperature state changes.
+	MatId into = kNoMat;
+	switch (M.phase) {
+		case Phase::Solid:
+		case Phase::Powder:
+			if (T > M.melt_above) into = M.melt_into;
+			break;
+		case Phase::Liquid:
+			if (T > M.boil_above) into = M.boil_into;
+			else if (T < M.freeze_below) into = M.freeze_into;
+			break;
+		case Phase::Gas:
+			if (T < M.condense_below) into = M.condense_into;
+			break;
+		default: break;
+	}
+	if (into != kNoMat) {
+		change_material(x, y, into);
+		return;
+	}
+
+	// Reactions with one random neighbor per tick.
+	const auto &rx = mats_.reactions_for(m);
+	if (!rx.empty()) {
+		static const int dxs[4] = { -1, 1, 0, 0 }, dys[4] = { 0, 0, -1, 1 };
+		int d = int(next_rand(rng) & 3);
+		int ox = wrap_x(x + dxs[d]), oy = y + dys[d];
+		if (oy >= 0 && oy < h_) {
+			size_t j = idx(ox, oy);
+			bool candidate = false;
+			for (uint16_t ri : rx) {
+				const Reaction &r = mats_.reactions()[ri];
+				if (r.b != mat_[j] || T < r.min_temp) continue;
+				candidate = true;
+				if (rand01(rng) >= r.chance) continue;
+				float tj = temp_[j];
+				if (r.b_into != kNoMat) change_material(ox, oy, r.b_into);
+				temp_[j] = tj + r.heat;
+				if (r.a_into != kNoMat) {
+					change_material(x, y, r.a_into);
+					temp_[i] = T + r.heat;
+					return;
+				}
+				temp_[i] = T + r.heat;
+				if (r.heat != 0.0f) chunk_at(x, y).hot_next = true;
+				break;
+			}
+			// Is any reaction partner touching? Then keep this area awake.
+			if (!candidate) {
+				for (int k = 0; k < 4 && !candidate; k++) {
+					int qx = wrap_x(x + dxs[k]), qy = y + dys[k];
+					if (qy < 0 || qy >= h_) continue;
+					MatId q = mat_[idx(qx, qy)];
+					for (uint16_t ri : rx) {
+						if (mats_.reactions()[ri].b == q) { candidate = true; break; }
+					}
+				}
+			}
+			if (candidate) wake(x, y);
+		}
+	}
+
+	if (!M.moves()) return;
+
+	// Movement. Direction of "fall": down for powders/liquids and heavy gases.
+	const float air_density = mats_[kEmpty].density;
+	int fall = 1;
+	if (M.phase == Phase::Gas && M.density < air_density) fall = -1;
+
+	auto displaceable = [&](int tx, int ty, int dy) -> bool {
+		if (ty < 0 || ty >= h_) return false;
+		MatId t = mat_[idx(tx, ty)];
+		if (t == kEmpty) return true;
+		if (t == m) return false;
+		const Material &Tm = mats_[t];
+		if (Tm.phase == Phase::Solid || Tm.phase == Phase::Powder) return false;
+		if (stamp_[idx(tx, ty)] == stamp) return false;
+		if (dy > 0) {
+			if (M.density <= Tm.density) return false;
+			// Liquids settle through each other gradually.
+			return Tm.phase == Phase::Gas || rand01(rng) < 0.25f;
+		}
+		if (dy < 0) return M.density < Tm.density && (Tm.phase == Phase::Gas || rand01(rng) < 0.35f);
+		return M.phase == Phase::Liquid && Tm.phase == Phase::Gas;
+	};
+
+	const int dir = (next_rand(rng) & 1) ? 1 : -1;
+	const int ny = y + fall;
+
+	// Straight down (or up for light gases).
+	if (displaceable(x, ny, fall)) {
+		try_move(x, y, x, ny);
+		return;
+	}
+	// Diagonals.
+	{
+		int ax = wrap_x(x + dir), bx2 = wrap_x(x - dir);
+		if (displaceable(ax, ny, fall)) { try_move(x, y, ax, ny); return; }
+		if (displaceable(bx2, ny, fall)) { try_move(x, y, bx2, ny); return; }
+	}
+	if (M.phase == Phase::Powder) return;
+
+	// Sideways flow for liquids and gases.
+	if (M.viscosity > 0.0f && rand01(rng) < M.viscosity) {
+		wake(x, y); // try again next tick
+		return;
+	}
+	const int reach = std::min(M.dispersion, kMaxReach);
+	for (int side = 0; side < 2; side++) {
+		int d = side == 0 ? dir : -dir;
+		int best = 0;
+		for (int s = 1; s <= reach; s++) {
+			int tx = wrap_x(x + d * s);
+			MatId t = mat_[idx(tx, y)];
+			if (t != kEmpty && !(M.phase == Phase::Liquid && mats_[t].phase == Phase::Gas)) break;
+			best = s;
+			// Stop early above a hole so liquid pours instead of skating over it.
+			if (displaceable(tx, ny, fall)) break;
+		}
+		if (best > 0) {
+			try_move(x, y, wrap_x(x + d * best), y);
+			return;
+		}
+	}
+	// Gases wander a little even when boxed in sideways.
+	if (M.phase == Phase::Gas) wake(x, y);
+}
+
+// ---------------------------------------------------------------- output
+
+void World::write_render_data(int x0, int y0, int w, int h, uint8_t *out) const {
+	for (int vy = 0; vy < h; vy++) {
+		int y = y0 + vy;
+		uint8_t *row = out + size_t(vy) * size_t(w) * 4;
+		if (y < 0 || y >= h_) {
+			for (int vx = 0; vx < w; vx++) {
+				row[vx * 4 + 0] = 0xFF; row[vx * 4 + 1] = 0xFF;
+				row[vx * 4 + 2] = 0; row[vx * 4 + 3] = 0;
+			}
+			continue;
+		}
+		for (int vx = 0; vx < w; vx++) {
+			size_t i = idx(wrap_x(x0 + vx), y);
+			MatId m = mat_[i];
+			float t = std::clamp((temp_[i] + 50.0f) * (255.0f / 1550.0f), 0.0f, 255.0f);
+			row[vx * 4 + 0] = uint8_t(m & 0xFF);
+			row[vx * 4 + 1] = uint8_t(m >> 8);
+			row[vx * 4 + 2] = seed_[i];
+			row[vx * 4 + 3] = uint8_t(t);
+		}
+	}
+}
+
+void World::write_chunk_activity(uint8_t *out) const {
+	for (int i = 0; i < cw_ * ch_; i++) {
+		const Chunk &c = chunks_[i];
+		out[i] = uint8_t((c.x0 <= c.x1 ? 1 : 0) | (c.hot ? 2 : 0));
+	}
+}
+
+} // namespace alx

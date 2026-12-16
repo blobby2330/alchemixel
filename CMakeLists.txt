@@ -1,0 +1,68 @@
+cmake_minimum_required(VERSION 3.22)
+project(alchemixel LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+option(ALX_BUILD_TESTS "Build the headless sim tests" ON)
+option(ALX_BUILD_GDEXTENSION "Build the Godot GDExtension (needs extern/godot-cpp)" ON)
+
+# godot-cpp links the MSVC runtime statically by default; every target must match.
+if(MSVC)
+  set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded" CACHE STRING "" FORCE)
+endif()
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
+endif()
+
+# ---- Engine-agnostic simulation core
+add_library(alx_sim STATIC
+  sim/src/material.cpp
+  sim/src/thread_pool.cpp
+  sim/src/world.cpp
+)
+target_include_directories(alx_sim PUBLIC sim/include PRIVATE extern)
+find_package(Threads REQUIRED)
+target_link_libraries(alx_sim PUBLIC Threads::Threads)
+if(MSVC)
+  target_compile_options(alx_sim PRIVATE /W4 /permissive-)
+else()
+  target_compile_options(alx_sim PRIVATE -Wall -Wextra)
+endif()
+
+# ---- Headless tests
+if(ALX_BUILD_TESTS)
+  enable_testing()
+  add_executable(alx_tests sim/tests/test_main.cpp)
+  set_target_properties(alx_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
+  target_link_libraries(alx_tests PRIVATE alx_sim)
+  target_compile_definitions(alx_tests PRIVATE
+    ALX_MATERIALS_PATH="${CMAKE_CURRENT_SOURCE_DIR}/game/data/materials.toml")
+  add_test(NAME sim COMMAND alx_tests)
+endif()
+
+# ---- Godot GDExtension
+if(ALX_BUILD_GDEXTENSION)
+  if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/extern/godot-cpp/CMakeLists.txt")
+    message(FATAL_ERROR "extern/godot-cpp is missing. Run: git submodule update --init")
+  endif()
+  add_subdirectory(extern/godot-cpp)
+  add_library(alchemixel SHARED
+    gdext/src/register_types.cpp
+    gdext/src/sim_world.cpp
+  )
+  target_link_libraries(alchemixel PRIVATE alx_sim godot-cpp)
+  set(ALX_BIN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/game/bin")
+  set_target_properties(alchemixel PROPERTIES
+    PREFIX ""
+    OUTPUT_NAME "alchemixel.${CMAKE_SYSTEM_NAME}"
+    LIBRARY_OUTPUT_DIRECTORY "${ALX_BIN_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY "${ALX_BIN_DIR}"
+    LIBRARY_OUTPUT_DIRECTORY_DEBUG "${ALX_BIN_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY_DEBUG "${ALX_BIN_DIR}"
+    LIBRARY_OUTPUT_DIRECTORY_RELEASE "${ALX_BIN_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${ALX_BIN_DIR}"
+  )
+endif()

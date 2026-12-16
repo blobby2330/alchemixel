@@ -1,0 +1,11 @@
+[configuration]
+
+entry_symbol = "alchemixel_library_init"
+compatibility_minimum = "4.5"
+reloadable = true
+
+[libraries]
+
+windows.x86_64 = "res://bin/alchemixel.Windows.dll"
+linux.x86_64 = "res://bin/alchemixel.Linux.so"
+macos = "res://bin/alchemixel.Darwin.dylib"
