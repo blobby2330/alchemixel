@@ -1,0 +1,16 @@
+# Build output
+/build/
+/game/bin/*
+!/game/bin/.gitkeep
+
+# Godot
+/game/.godot/
+*.import
+/game/export_presets.cfg
+
+# Editors / OS
+.vs/
+.vscode/
+*.user
+.DS_Store
+Thumbs.db
