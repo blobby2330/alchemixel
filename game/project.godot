@@ -1,0 +1,20 @@
+; Engine configuration file.
+; Opened with Godot 4.8. The sim lives in the C++ GDExtension in res://bin.
+
+config_version=5
+
+[application]
+
+config/name="Alchemixel"
+config/description="Alchemy sandbox on a per-pixel simulation."
+run/main_scene="res://scenes/sandbox.tscn"
+config/features=PackedStringArray("4.8")
+
+[display]
+
+window/size/viewport_width=1440
+window/size/viewport_height=810
+
+[rendering]
+
+textures/canvas_textures/default_texture_filter=0

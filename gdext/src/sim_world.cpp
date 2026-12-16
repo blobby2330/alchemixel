@@ -1,0 +1,156 @@
+#include "sim_world.h"
+
+#include <godot_cpp/core/class_db.hpp>
+#include <godot_cpp/variant/utility_functions.hpp>
+
+#include <algorithm>
+#include <cstring>
+
+using namespace godot;
+
+bool SimWorld::create(int width, int height, int threads) {
+	const int cw = 2 * alx::kChunkSize, chh = alx::kChunkSize;
+	width = std::max(cw, (width + cw - 1) / cw * cw);
+	height = std::max(chh, (height + chh - 1) / chh * chh);
+	world_ = std::make_unique<alx::World>(width, height, unsigned(std::max(0, threads)));
+	return true;
+}
+
+String SimWorld::load_materials(const String &toml_text) {
+	if (!world_) return "create() the world first";
+	CharString utf8 = toml_text.utf8();
+	std::string err;
+	if (!world_->load_materials(std::string_view(utf8.get_data(), size_t(utf8.length())), err)) {
+		return String::utf8(err.c_str());
+	}
+	return "";
+}
+
+void SimWorld::step() {
+	if (world_) world_->step();
+}
+
+void SimWorld::paint(int x, int y, int radius, int material, bool only_empty) {
+	if (!world_ || material < 0) return;
+	world_->paint_circle(x, y, std::max(0, radius), alx::MatId(material), only_empty);
+}
+
+void SimWorld::heat(int x, int y, int radius, float delta) {
+	if (world_) world_->heat_circle(x, y, std::max(0, radius), delta);
+}
+
+void SimWorld::clear() {
+	if (world_) world_->clear();
+}
+
+int SimWorld::get_width() const { return world_ ? world_->width() : 0; }
+int SimWorld::get_height() const { return world_ ? world_->height() : 0; }
+int64_t SimWorld::get_tick() const { return world_ ? int64_t(world_->tick()) : 0; }
+int SimWorld::wrap_x(int x) const { return world_ ? world_->wrap_x(x) : x; }
+
+PackedStringArray SimWorld::get_material_names() const {
+	PackedStringArray out;
+	if (!world_) return out;
+	for (const auto &n : world_->materials().names()) out.push_back(String::utf8(n.c_str()));
+	return out;
+}
+
+int SimWorld::find_material(const String &name) const {
+	if (!world_) return -1;
+	alx::MatId m = world_->materials().find(name.utf8().get_data());
+	return m == alx::kNoMat ? -1 : int(m);
+}
+
+Dictionary SimWorld::get_cell_info(int x, int y) const {
+	Dictionary d;
+	if (!world_) return d;
+	alx::CellInfo c = world_->cell_info(x, y);
+	const alx::Material &m = world_->materials()[c.material];
+	d["material"] = String::utf8(m.name.c_str());
+	d["material_id"] = int(c.material);
+	d["phase"] = String(alx::phase_name(m.phase));
+	d["temperature"] = c.temperature;
+	d["life"] = int(c.life);
+	d["seed"] = int(c.seed);
+	Array ess;
+	for (uint8_t e : c.essences) ess.push_back(int(e));
+	d["essences"] = ess;
+	d["chunk_awake"] = c.chunk_awake;
+	return d;
+}
+
+Dictionary SimWorld::get_stats() const {
+	Dictionary d;
+	if (!world_) return d;
+	const alx::StepStats &s = world_->last_stats();
+	d["awake_chunks"] = s.awake_chunks;
+	d["hot_chunks"] = s.hot_chunks;
+	d["move_ms"] = s.move_ms;
+	d["heat_ms"] = s.heat_ms;
+	d["total_chunks"] = world_->chunks_x() * world_->chunks_y();
+	return d;
+}
+
+Ref<Image> SimWorld::get_view_image(int x0, int y0, int w, int h) const {
+	if (!world_ || w <= 0 || h <= 0) return Ref<Image>();
+	PackedByteArray data;
+	data.resize(int64_t(w) * h * 4);
+	world_->write_render_data(x0, y0, w, h, data.ptrw());
+	return Image::create_from_data(w, h, false, Image::FORMAT_RGBA8, data);
+}
+
+Ref<Image> SimWorld::get_palette_image() const {
+	if (!world_) return Ref<Image>();
+	const auto &mats = world_->materials();
+	int n = int(mats.size());
+	PackedByteArray data;
+	data.resize(int64_t(n) * 5 * 4);
+	uint8_t *p = data.ptrw();
+	for (int i = 0; i < n; i++) {
+		const alx::Material &m = mats[alx::MatId(i)];
+		for (int k = 0; k < 4; k++) {
+			std::memcpy(p + (i * 5 + k) * 4, &m.colors[k], 4); // stored r,g,b,a little-endian
+		}
+		uint8_t *extra = p + (i * 5 + 4) * 4;
+		extra[0] = uint8_t(std::clamp(m.glow, 0.0f, 1.0f) * 255.0f);
+		extra[1] = uint8_t(m.phase);
+		extra[2] = 0;
+		extra[3] = 255;
+	}
+	return Image::create_from_data(5, n, false, Image::FORMAT_RGBA8, data);
+}
+
+PackedByteArray SimWorld::get_chunk_activity() const {
+	PackedByteArray out;
+	if (!world_) return out;
+	out.resize(int64_t(world_->chunks_x()) * world_->chunks_y());
+	world_->write_chunk_activity(out.ptrw());
+	return out;
+}
+
+int SimWorld::get_chunks_x() const { return world_ ? world_->chunks_x() : 0; }
+int SimWorld::get_chunks_y() const { return world_ ? world_->chunks_y() : 0; }
+int SimWorld::get_chunk_size() const { return alx::kChunkSize; }
+
+void SimWorld::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("create", "width", "height", "threads"), &SimWorld::create, DEFVAL(0));
+	ClassDB::bind_method(D_METHOD("load_materials", "toml_text"), &SimWorld::load_materials);
+	ClassDB::bind_method(D_METHOD("step"), &SimWorld::step);
+	ClassDB::bind_method(D_METHOD("paint", "x", "y", "radius", "material", "only_empty"), &SimWorld::paint, DEFVAL(false));
+	ClassDB::bind_method(D_METHOD("heat", "x", "y", "radius", "delta"), &SimWorld::heat);
+	ClassDB::bind_method(D_METHOD("clear"), &SimWorld::clear);
+	ClassDB::bind_method(D_METHOD("get_width"), &SimWorld::get_width);
+	ClassDB::bind_method(D_METHOD("get_height"), &SimWorld::get_height);
+	ClassDB::bind_method(D_METHOD("get_tick"), &SimWorld::get_tick);
+	ClassDB::bind_method(D_METHOD("wrap_x", "x"), &SimWorld::wrap_x);
+	ClassDB::bind_method(D_METHOD("get_material_names"), &SimWorld::get_material_names);
+	ClassDB::bind_method(D_METHOD("find_material", "name"), &SimWorld::find_material);
+	ClassDB::bind_method(D_METHOD("get_cell_info", "x", "y"), &SimWorld::get_cell_info);
+	ClassDB::bind_method(D_METHOD("get_stats"), &SimWorld::get_stats);
+	ClassDB::bind_method(D_METHOD("get_view_image", "x0", "y0", "w", "h"), &SimWorld::get_view_image);
+	ClassDB::bind_method(D_METHOD("get_palette_image"), &SimWorld::get_palette_image);
+	ClassDB::bind_method(D_METHOD("get_chunk_activity"), &SimWorld::get_chunk_activity);
+	ClassDB::bind_method(D_METHOD("get_chunks_x"), &SimWorld::get_chunks_x);
+	ClassDB::bind_method(D_METHOD("get_chunks_y"), &SimWorld::get_chunks_y);
+	ClassDB::bind_method(D_METHOD("get_chunk_size"), &SimWorld::get_chunk_size);
+}
