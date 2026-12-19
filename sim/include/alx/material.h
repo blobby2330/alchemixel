@@ -80,7 +80,12 @@ struct Reaction {
 	MatId a_into = kNoMat, b_into = kNoMat; // kNoMat = unchanged
 	float chance = 1.0f;                     // per tick per contact
 	float min_temp = -1e9f;                  // temperature of a must be above this
+	float max_temp = 1e9f;                   // ... and below this
 	float heat = 0.0f;                       // degrees added to both cells
+	MatId catalyst = kNoMat;                 // must touch a or b (and is not used up)
+	int essence = -1;                        // if >= 0: a's essence[essence] must be >= essence_min
+	int essence_min = 0;
+	MatId byproduct = kNoMat;                // spawned in an empty cell next to a or b
 	std::string name;
 };
 

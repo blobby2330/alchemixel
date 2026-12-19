@@ -220,7 +220,18 @@ bool MaterialTable::finish(const void *reactions_arr, std::string &error) {
 			if (!bi.empty() && (r.b_into = find(bi)) == kNoMat) { error = "reaction: unknown material '" + bi + "'"; return false; }
 			get_f(*t, "chance", r.chance);
 			get_f(*t, "min_temp", r.min_temp);
+			get_f(*t, "max_temp", r.max_temp);
 			get_f(*t, "heat", r.heat);
+			std::string cat, by;
+			get(*t, "catalyst", cat);
+			get(*t, "byproduct", by);
+			if (!cat.empty() && (r.catalyst = find(cat)) == kNoMat) { error = "reaction: unknown catalyst '" + cat + "'"; return false; }
+			if (!by.empty() && (r.byproduct = find(by)) == kNoMat) { error = "reaction: unknown byproduct '" + by + "'"; return false; }
+			int64_t ess = -1, ess_min = 0;
+			get(*t, "essence", ess);
+			get(*t, "essence_min", ess_min);
+			r.essence = (ess >= 0 && ess < kEssenceCount) ? int(ess) : -1;
+			r.essence_min = int(std::clamp<int64_t>(ess_min, 0, 255));
 			reactions_.push_back(r);
 		}
 	}

@@ -2,7 +2,9 @@
 #
 # "a next to b": a becomes a_into and b becomes b_into (omit to leave as is).
 # chance is per tick per contact; heat is added to both cells.
-# min_temp (optional): a must be hotter than this.
+# Optional: min_temp / max_temp (a's temperature window), catalyst (must touch
+# a or b, not used up), essence + essence_min (a needs at least that much of
+# essence 0..3), byproduct (spawned in an empty cell next to a or b).
 [[reaction]]
 name = "quench"
 a = "water"

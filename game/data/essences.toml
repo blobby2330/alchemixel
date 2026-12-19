@@ -1,3 +1,5 @@
 # The four essence channels every cell carries (0..255 each). What they mean
 # is game design; these names only label them in the tools.
 names = ["Vitae", "Ignis", "Lux", "Umbra"]  # placeholder names
+# The colors essences tint a cell toward (substances with essence_tint > 0).
+colors = ["#6fd16a", "#ff7a2e", "#fff1a8", "#7a3fa8"]

@@ -6,4 +6,6 @@ conductivity = 0.35
 heat_capacity = 3
 melt_above = 1100
 melt_into = "lava"
-colors = ["#6b6660", "#625d58", "#736e67", "#5c5853"]
+colors = ["#5c5853", "#625d58", "#6b6660", "#736e67"]
+grain = "blotches"
+edge_darken = 1

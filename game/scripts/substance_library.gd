@@ -20,17 +20,25 @@ signal show_requested(name: String)
 const SUBSTANCES_DIR := "res://data/substances"
 const REACTIONS_PATH := "res://data/reactions.toml"
 const ESSENCES_PATH := "res://data/essences.toml"
+const PALETTE_PATH := "res://data/palette.toml"
+const LOOK_COLUMNS := 16 ## see shaders/cells.gdshader for the layout
 const MERGE_SECONDS := 1.0 ## edits to one field this close together undo as one
 
 var subs: Dictionary = {} ## name -> substance dictionary (the live, edited state)
 var reactions: Array = [] ## [{name, a, b, a_into, b_into, chance, min_temp, heat}]
 var essence_names: PackedStringArray = ["essence 1", "essence 2", "essence 3", "essence 4"]
+var essence_colors: PackedColorArray = [Color.GREEN, Color.ORANGE_RED, Color.LIGHT_YELLOW, Color.PURPLE]
+var palette: PackedColorArray = [] ## the project palette that palette_lock snaps to
+## One row per substance id with its ramp and look layers, for the cell shader.
+## Shared by every view; rebuilt after each change.
+var look_texture: ImageTexture
 var error := "" ## the last load or apply error, "" if all is well
 
 var _saved: Dictionary = {} ## name -> substance as last read from or written to disk
 var _saved_reactions: Array = []
 var _mtimes: Dictionary = {} ## file path -> modified time when last read or written
-var _worlds: Array[WeakRef] = []
+var _worlds: Array = [] ## [[WeakRef to a SimWorld, swap]]: see attach()
+var _swap_looks: Dictionary = {} ## swap name -> ImageTexture, rebuilt after each change
 var _parser := SimWorld.new() ## only for parse_toml; never create()d
 var _undo: Array = []
 var _redo: Array = []
@@ -53,35 +61,147 @@ func _process(delta: float) -> void:
 # ------------------------------------------------------------------ worlds
 
 ## Registers a world to receive the library now and after every change.
+## With `swap` (a substance name), that world gets the saved version of the
+## substance instead of the edited one: the bench's A/B split uses it.
 ## Returns the error text ("" on success).
-func attach(sim: SimWorld) -> String:
+func attach(sim: SimWorld, swap: String = "") -> String:
 	for w in _worlds:
-		if w.get_ref() == sim:
-			return apply_to(sim)
-	_worlds.append(weakref(sim))
-	return apply_to(sim)
+		if w[0].get_ref() == sim:
+			w[1] = swap
+			return apply_to(sim, swap)
+	_worlds.append([weakref(sim), swap])
+	return apply_to(sim, swap)
 
 
-func apply_to(sim: SimWorld) -> String:
-	return sim.load_substances(texts(), reactions_to_toml())
+func apply_to(sim: SimWorld, swap: String = "") -> String:
+	return sim.load_substances(texts(swap), reactions_to_toml())
 
 
-func texts() -> PackedStringArray:
+func texts(swap: String = "") -> PackedStringArray:
 	var out: PackedStringArray = []
-	for n in subs:
-		out.append(SubstanceSchema.to_toml(subs[n]))
+	var source := _with_saved(swap)
+	for n in source:
+		out.append(SubstanceSchema.to_toml(source[n]))
 	return out
+
+
+## The live substances, with `swap` put back the way it was saved.
+func _with_saved(swap: String) -> Dictionary:
+	if swap.is_empty() or not _saved.has(swap) or not subs.has(swap):
+		return subs
+	var out := subs.duplicate()
+	out[swap] = _saved[swap]
+	return out
+
+
+## Points a cell shader at the shared look data. Views call this after each
+## change (the texture object can be replaced when substances are added).
+## With `swap`, the look of the saved version of that substance is used.
+func setup_shader(mat: ShaderMaterial, swap: String = "") -> void:
+	mat.set_shader_parameter("look", _look_for(swap))
+	var cols: Array[Vector4] = []
+	for c in essence_colors:
+		cols.append(Vector4(c.r, c.g, c.b, 1.0))
+	mat.set_shader_parameter("essence_colors", cols)
+
+
+## The ramp actually drawn: the substance's colors, snapped to the project
+## palette if it is locked.
+func ramp_of(name: String) -> Array[Color]:
+	var out: Array[Color] = []
+	for s in get_value(name, "colors"):
+		out.append(Color.html(str(s)))
+	if out.is_empty():
+		out.append(Color.MAGENTA)
+	if bool(get_value(name, "palette_lock")) and not palette.is_empty():
+		for i in out.size():
+			out[i] = _nearest(out[i])
+	return out
+
+
+func _nearest(c: Color) -> Color:
+	var best := c
+	var bd := INF
+	for p in palette:
+		var d := Vector3(p.r - c.r, p.g - c.g, p.b - c.b).length_squared()
+		if d < bd:
+			bd = d
+			best = Color(p, c.a)
+	return best
+
+
+func _temp_byte(t: Variant) -> int:
+	if t == null:
+		return 0
+	return clampi(int(round((float(t) + 50.0) * 255.0 / 1550.0)), 1, 255)
+
+
+func _build_look() -> void:
+	var img := _look_image()
+	if look_texture == null or look_texture.get_height() != img.get_height():
+		look_texture = ImageTexture.create_from_image(img)
+	else:
+		look_texture.update(img)
+	_swap_looks.clear()
+
+
+func _look_for(swap: String) -> ImageTexture:
+	var source := _with_saved(swap)
+	if source == subs:
+		return look_texture
+	if not _swap_looks.has(swap):
+		# _look_image reads `subs` (through get_value and ramp_of), so point
+		# it at the variant for the moment.
+		var live := subs
+		subs = source
+		_swap_looks[swap] = ImageTexture.create_from_image(_look_image())
+		subs = live
+	return _swap_looks[swap]
+
+
+func _look_image() -> Image:
+	var rows := 1
+	for n in subs:
+		rows = maxi(rows, int(subs[n].get("id", 0)) + 1)
+	var img := Image.create(LOOK_COLUMNS, rows, false, Image.FORMAT_RGBA8)
+	var by_id := {}
+	for n in subs:
+		by_id[int(subs[n].get("id", 0))] = n
+	for id in rows:
+		var n: String = by_id.get(id, by_id.get(0, ""))
+		if n.is_empty():
+			continue
+		var ramp := ramp_of(n)
+		ramp.resize(mini(ramp.size(), 8))
+		for i in 8:
+			img.set_pixel(i, id, ramp[mini(i, ramp.size() - 1)])
+		var g := func(k: String) -> Variant: return get_value(n, k)
+		var b8 := func(v: float) -> float: return clampf(v, 0.0, 255.0) / 255.0
+		img.set_pixel(8, id, Color(b8.call(ramp.size()), b8.call(SubstanceSchema.GRAINS.find(str(g.call("grain")))),
+			b8.call(int(g.call("grain_scale"))), 1.0 / 255.0 if str(g.call("grain_sticks")) == "world" else 0.0))
+		img.set_pixel(9, id, Color(b8.call(int(g.call("top_highlight"))), b8.call(int(g.call("edge_darken"))),
+			1.0 / 255.0 if bool(g.call("outline")) else 0.0, b8.call(int(g.call("depth_darken")))))
+		img.set_pixel(10, id, Color(clampf(float(g.call("glow")), 0, 1), clampf(float(g.call("flicker")) / 3.0, 0, 1),
+			b8.call(float(g.call("flicker_speed")) * 10.0), 1.0 if bool(g.call("quantize")) else 0.0))
+		var gc := str(g.call("glow_color"))
+		img.set_pixel(11, id, Color(Color.html(gc), 1.0) if not gc.is_empty() else Color(0, 0, 0, 0))
+		img.set_pixel(12, id, Color(b8.call(_temp_byte(g.call("incandescent_from")) if bool(g.call("incandescent")) else 0),
+			b8.call(_temp_byte(g.call("frost_below"))), b8.call(_temp_byte(g.call("shimmer_above"))), b8.call(int(g.call("depth_cells")))))
+		img.set_pixel(13, id, Color(clampf(float(g.call("sparkle")), 0, 1), clampf(float(g.call("bubbles")), 0, 1),
+			clampf(float(g.call("essence_tint")), 0, 1), clampf(float(g.call("relief")), 0, 1)))
+		img.set_pixel(14, id, Color(b8.call(SubstanceSchema.PHASES.find(str(g.call("phase"))) + 1), 0, 0, 0))
+	return img
 
 
 func _apply_all() -> void:
 	error = ""
-	var alive: Array[WeakRef] = []
+	var alive: Array = []
 	for w in _worlds:
-		var sim: SimWorld = w.get_ref()
+		var sim: SimWorld = w[0].get_ref()
 		if sim == null:
 			continue
 		alive.append(w)
-		var e := apply_to(sim)
+		var e := apply_to(sim, w[1])
 		if not e.is_empty():
 			error = e
 	_worlds = alive
@@ -137,12 +257,70 @@ func dirty_count() -> int:
 	return n
 
 
-func reactions_involving(name: String) -> Array:
-	var out: Array = []
-	for r in reactions:
-		if name in [r.get("a", ""), r.get("b", ""), r.get("a_into", ""), r.get("b_into", "")]:
-			out.append(r)
+## Indices into `reactions` of every reaction that names this substance.
+func reactions_involving(name: String) -> Array[int]:
+	var out: Array[int] = []
+	for i in reactions.size():
+		var r: Dictionary = reactions[i]
+		for k in SubstanceSchema.REACTION_MATERIAL_KEYS:
+			if str(r.get(k, "")) == name:
+				out.append(i)
+				break
 	return out
+
+
+## Index of the first reaction between a and b (in that order), or -1.
+func find_reaction(a: String, b: String) -> int:
+	for i in reactions.size():
+		if str(reactions[i].get("a", "")) == a and str(reactions[i].get("b", "")) == b:
+			return i
+	return -1
+
+
+func add_reaction(a: String, b: String, origin: Object = null) -> int:
+	_push_undo()
+	reactions.append({"name": "%s + %s" % [a, b], "a": a, "b": b, "chance": 0.1})
+	_changed(origin)
+	return reactions.size() - 1
+
+
+func delete_reaction(i: int, origin: Object = null) -> void:
+	if i < 0 or i >= reactions.size():
+		return
+	_push_undo()
+	reactions.remove_at(i)
+	_changed(origin)
+
+
+## Sets one field of a reaction; null or "" removes it.
+func set_reaction(i: int, key: String, value: Variant, origin: Object = null) -> void:
+	if i < 0 or i >= reactions.size():
+		return
+	var f := SubstanceSchema.reaction_field(key)
+	if value != null and not f.is_empty():
+		match f.type:
+			"float", "temp":
+				value = float(value)
+			"int", "essence":
+				value = int(value)
+	var r: Dictionary = reactions[i]
+	var remove: bool = value == null or (value is String and value == "" and key != "name") \
+		or (key == "essence" and int(value) < 0)
+	if remove and not r.has(key):
+		return
+	if not remove and r.has(key) and _same(r[key], value):
+		return
+	var merge_key := "reaction%d/%s" % [i, key]
+	var now := Time.get_ticks_msec() / 1000.0
+	if merge_key != _last_edit_key or now - _last_edit_time > MERGE_SECONDS:
+		_push_undo()
+	_last_edit_key = merge_key
+	_last_edit_time = now
+	if remove:
+		r.erase(key)
+	else:
+		r[key] = value
+	_changed(origin)
 
 
 ## Every place that names this substance: "steam: condenses into", "reaction quench".
@@ -154,9 +332,8 @@ func references_to(name: String) -> PackedStringArray:
 		for f in SubstanceSchema.FIELDS:
 			if f.type == "material" and str(subs[n].get(f.key, "")) == name:
 				out.append("%s (%s)" % [n, f.label])
-	for r in reactions:
-		if name in [r.get("a", ""), r.get("b", ""), r.get("a_into", ""), r.get("b_into", "")]:
-			out.append("reaction \"%s\"" % r.get("name", "?"))
+	for i in reactions_involving(name):
+		out.append("reaction \"%s\"" % reactions[i].get("name", "?"))
 	return out
 
 
@@ -206,6 +383,66 @@ func create(from: String = "", origin: Object = null) -> String:
 	return name
 
 
+const MUTANT_WORDS := ["fizzy", "cursed", "lumpy", "sulky", "wobbly", "smug", "feral", "damp",
+	"haunted", "spicy", "grumpy", "dubious", "jolly", "itchy", "uppity", "sleepy", "sticky", "volatile"]
+const MUTATE_SKIP := ["spawn_temp", "depth_cells", "grain_scale"]
+
+## Copies a substance and nudges it at random: 3 to 5 numbers move by 30 to
+## 60 percent, essences drift, the ramp shifts hue, and now and then the
+## phase flips. The copy is named "<name>_<adjective>". Returns its name.
+func mutate(from: String, origin: Object = null, rng: RandomNumberGenerator = null) -> String:
+	if not subs.has(from) or from == "empty":
+		return ""
+	if rng == null:
+		rng = RandomNumberGenerator.new()
+		rng.randomize()
+	var stem := from
+	for w in MUTANT_WORDS:
+		if stem.ends_with("_" + w):
+			stem = stem.trim_suffix("_" + w)
+	var name := "%s_%s" % [stem, MUTANT_WORDS[rng.randi() % MUTANT_WORDS.size()]]
+	if subs.has(name):
+		name = _free_name(name)
+	_push_undo()
+	var sub: Dictionary = subs[from].duplicate(true)
+	sub["name"] = name
+	sub["id"] = next_free_id()
+	# Numbers: prefer the ones the substance already sets, so the change shows.
+	var numeric: Array = []
+	for f in SubstanceSchema.FIELDS:
+		if f.type in ["float", "int", "temp"] and not f.key in MUTATE_SKIP:
+			if sub.has(f.key) or (f.type != "temp" and rng.randf() < 0.3):
+				numeric.append(f)
+	numeric.shuffle()
+	for f in numeric.slice(0, rng.randi_range(3, 5)):
+		var v := float(sub.get(f.key, f.default if f.default != null else (f.min + f.max) * 0.5))
+		var amount := rng.randf_range(0.3, 0.6) * (1.0 if rng.randf() < 0.5 else -1.0)
+		v = v * (1.0 + amount) if absf(v) > 0.001 else lerpf(f.min, f.max, absf(amount) * 0.5)
+		v = clampf(v, f.min, f.max)
+		sub[f.key] = int(round(v)) if f.type == "int" else snappedf(v, 0.001 if f.max <= 1.0 else 1.0)
+	if rng.randf() < 0.15:
+		var phases := ["solid", "powder", "liquid", "gas"]
+		phases.erase(sub.get("phase", "solid"))
+		sub["phase"] = phases[rng.randi() % phases.size()]
+	if sub.has("essences") or rng.randf() < 0.3:
+		var e: Array = (sub.get("essences", [0, 0, 0, 0]) as Array).duplicate()
+		var k := rng.randi() % 4
+		e[k] = clampi(int(e[k]) + rng.randi_range(30, 90) * (1 if rng.randf() < 0.6 else -1), 0, 255)
+		sub["essences"] = e
+	var colors: Array = sub.get("colors", [])
+	if not colors.is_empty():
+		var shift := rng.randf_range(-0.12, 0.12)
+		var out: Array = []
+		for c in colors:
+			var col := Color.html(str(c))
+			col.h = fposmod(col.h + shift, 1.0)
+			out.append("#" + col.to_html(col.a < 1.0))
+		sub["colors"] = out
+	subs[name] = sub
+	_changed(origin)
+	return name
+
+
 ## Deletes a substance. Refused (returns the reason) while anything names it.
 func delete(name: String, origin: Object = null) -> String:
 	if name == "empty" or not subs.has(name):
@@ -240,7 +477,7 @@ func rename(old_name: String, new_name: String, origin: Object = null) -> String
 			if f.type == "material" and str(subs[n].get(f.key, "")) == old_name:
 				subs[n][f.key] = new_name
 	for r in reactions:
-		for k in ["a", "b", "a_into", "b_into"]:
+		for k in SubstanceSchema.REACTION_MATERIAL_KEYS:
 			if str(r.get(k, "")) == old_name:
 				r[k] = new_name
 	_changed(origin)
@@ -299,6 +536,7 @@ func _restore(s: Dictionary) -> void:
 
 
 func _changed(origin: Object) -> void:
+	_build_look()
 	_apply_all()
 	changed.emit(origin)
 
@@ -369,6 +607,7 @@ func reload_from_disk() -> void:
 		_read_substance(file)
 	_read_reactions()
 	_read_essences()
+	_read_palette()
 	_undo.clear()
 	_redo.clear()
 	_changed(null)
@@ -437,6 +676,18 @@ func _read_essences() -> void:
 		var n: Array = parsed.data.names
 		for i in mini(4, n.size()):
 			essence_names[i] = str(n[i])
+	if parsed.ok and parsed.data.get("colors") is Array:
+		var c: Array = parsed.data.colors
+		for i in mini(4, c.size()):
+			essence_colors[i] = Color.html(str(c[i]))
+
+
+func _read_palette() -> void:
+	palette.clear()
+	var parsed := _parser.parse_toml(FileAccess.get_file_as_string(PALETTE_PATH))
+	if parsed.ok and parsed.data.get("colors") is Array:
+		for c in parsed.data.colors:
+			palette.append(Color.html(str(c)))
 
 
 ## Picks up files changed by hand (or by git) while running.
@@ -476,14 +727,19 @@ func reactions_to_toml() -> String:
 	var out := "# Reactions between substances. Edit while the game runs: it reloads.\n#\n" \
 		+ "# \"a next to b\": a becomes a_into and b becomes b_into (omit to leave as is).\n" \
 		+ "# chance is per tick per contact; heat is added to both cells.\n" \
-		+ "# min_temp (optional): a must be hotter than this.\n"
+		+ "# Optional: min_temp / max_temp (a's temperature window), catalyst (must touch\n" \
+		+ "# a or b, not used up), essence + essence_min (a needs at least that much of\n" \
+		+ "# essence 0..3), byproduct (spawned in an empty cell next to a or b).\n"
+	var order: Array = []
+	for f in SubstanceSchema.REACTION_FIELDS:
+		order.append(f.key)
 	for r in reactions:
 		out += "\n[[reaction]]\n"
-		for k in ["name", "a", "b", "a_into", "b_into", "chance", "min_temp", "heat"]:
+		for k in order:
 			if r.has(k):
 				out += "%s = %s\n" % [k, SubstanceSchema.value_to_toml(r[k])]
 		for k in r:
-			if not k in ["name", "a", "b", "a_into", "b_into", "chance", "min_temp", "heat"]:
+			if not k in order:
 				out += "%s = %s\n" % [k, SubstanceSchema.value_to_toml(r[k])]
 	return out
 

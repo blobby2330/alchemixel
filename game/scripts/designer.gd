@@ -39,6 +39,13 @@ var _slot_b_opt: OptionButton
 var _play_btn: Button
 var _speed_opt: OptionButton
 var _bench_info: Label
+var _swatch: SwatchCard
+var _center_tabs: TabContainer
+var _compare_opt: OptionButton
+var _scenario_dialog: ConfirmationDialog
+var _scenario_name: LineEdit
+var _matrix: ReactionMatrix
+var _transitions: TransitionMap
 var _rows: Dictionary = {} ## field key -> dot Label (shows when edited since the last save)
 var _icons: Dictionary = {} ## substance name -> swatch texture
 
@@ -99,18 +106,25 @@ func _build() -> void:
 	_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_list.fixed_icon_size = Vector2i(16, 16)
 	_list.focus_mode = Control.FOCUS_NONE
-	_list.item_selected.connect(func(i: int) -> void: select(_list_names[i]))
+	_list.item_selected.connect(func(i: int) -> void:
+		_open_reaction = -1
+		select(_list_names[i]))
 	_shelf.add_child(_list)
 	var shelf_btns := HBoxContainer.new()
 	_shelf.add_child(shelf_btns)
 	shelf_btns.add_child(_button("New", func() -> void: select(Substances.create("", self)), "Make a new substance"))
 	shelf_btns.add_child(_button("Duplicate", _duplicate, "Copy the selected substance"))
+	shelf_btns.add_child(_button("Mutate", _mutate, "Copy the selected substance with a few random changes (try it a few times)"))
 	shelf_btns.add_child(_button("Delete", _delete, "Delete the selected substance (undo brings it back; nothing changes on disk until you save)"))
 
-	# Bench.
+	# Center: bench, reaction matrix and transition map share one tab strip.
+	_center_tabs = TabContainer.new()
+	_center_tabs.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_center_tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	body.add_child(_center_tabs)
 	var center := VBoxContainer.new()
-	center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	body.add_child(center)
+	center.name = "Bench"
+	_center_tabs.add_child(center)
 	var bench_bar := HBoxContainer.new()
 	center.add_child(bench_bar)
 	var bench_title := Label.new()
@@ -152,6 +166,54 @@ func _build() -> void:
 	_speed_opt.tooltip_text = "Bench speed"
 	_speed_opt.item_selected.connect(func(i: int) -> void: bench.speed = SPEEDS[i])
 	bench_bar.add_child(_speed_opt)
+	var loupe := CheckBox.new()
+	loupe.text = "loupe"
+	loupe.button_pressed = true
+	loupe.focus_mode = Control.FOCUS_NONE
+	loupe.tooltip_text = "Magnify the cells under the mouse 8x"
+	loupe.toggled.connect(func(on: bool) -> void: bench.show_loupe = on)
+	bench_bar.add_child(loupe)
+
+	# Second row: comparison, probes, saving the bench as a scenario.
+	var tools_bar := HBoxContainer.new()
+	center.add_child(tools_bar)
+	var cmp_label := Label.new()
+	cmp_label.text = "Compare"
+	tools_bar.add_child(cmp_label)
+	_compare_opt = OptionButton.new()
+	_compare_opt.focus_mode = Control.FOCUS_NONE
+	_compare_opt.tooltip_text = "A/B split: run the scenario twice, one above the other.\nSaved version: B uses the substance as it is on disk, so you see what your edits change.\nA substance: B runs that one instead (a mutant, a rival). Painting goes into both."
+	_compare_opt.item_selected.connect(func(i: int) -> void:
+		var mode := ""
+		if i == 1:
+			mode = "saved"
+		elif i >= 2:
+			mode = _compare_opt.get_item_text(i)
+		bench.set_split(mode)
+		_say("" if mode.is_empty() else "B is below A. Painting goes into both."))
+	tools_bar.add_child(_compare_opt)
+	tools_bar.add_child(_button("Clear probes", func() -> void: bench.clear_probes(),
+		"Ctrl+click the bench to pin a probe (up to 4); Ctrl+click it again to take it away.\nProbes graph temperature over the last 10 seconds, in A and B."))
+	var tools_spacer := Control.new()
+	tools_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tools_bar.add_child(tools_spacer)
+	tools_bar.add_child(_button("Save as scenario…", _ask_scenario_name,
+		"Save the bench as it is now as a new scenario in data/scenarios. The substance under test becomes slot A."))
+	_scenario_dialog = ConfirmationDialog.new()
+	_scenario_dialog.title = "Save as scenario"
+	var dlg_box := VBoxContainer.new()
+	var dlg_label := Label.new()
+	dlg_label.text = "Name for the new scenario:"
+	dlg_box.add_child(dlg_label)
+	_scenario_name = LineEdit.new()
+	_scenario_name.custom_minimum_size.x = 280
+	_scenario_name.text_submitted.connect(func(_t: String) -> void:
+		_scenario_dialog.hide()
+		_save_scenario())
+	dlg_box.add_child(_scenario_name)
+	_scenario_dialog.add_child(dlg_box)
+	_scenario_dialog.confirmed.connect(_save_scenario)
+	add_child(_scenario_dialog)
 
 	bench = Bench.new()
 	bench.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -161,6 +223,19 @@ func _build() -> void:
 	_bench_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_bench_info.add_theme_color_override("font_color", Color(1, 1, 1, 0.7))
 	center.add_child(_bench_info)
+
+	var matrix_scroll := ScrollContainer.new()
+	matrix_scroll.name = "Matrix"
+	_center_tabs.add_child(matrix_scroll)
+	_matrix = ReactionMatrix.new()
+	_matrix.tooltip_text = " " # tooltips come from _get_tooltip
+	_matrix.open_reaction.connect(_on_open_reaction)
+	matrix_scroll.add_child(_matrix)
+	_transitions = TransitionMap.new()
+	_transitions.name = "Transitions"
+	_transitions.open_substance.connect(func(n: String) -> void: select(n))
+	_center_tabs.add_child(_transitions)
+	_center_tabs.tab_changed.connect(func(_i: int) -> void: _refresh_center())
 
 	# Inspector.
 	var insp := VBoxContainer.new()
@@ -179,6 +254,8 @@ func _build() -> void:
 	_id_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.5))
 	head.add_child(_id_label)
 	head.add_child(_button("Use in sandbox", func() -> void: send_to_sandbox.emit(selected), "Put this substance in the sandbox brush"))
+	_swatch = SwatchCard.new()
+	insp.add_child(_swatch)
 	_tabs = TabContainer.new()
 	_tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	insp.add_child(_tabs)
@@ -239,12 +316,14 @@ func select(name: String) -> void:
 		return
 	selected = name
 	bench.slot_a = name
+	_swatch.show_substance(name)
 	if bench.slot_b.is_empty() or not Substances.has(bench.slot_b):
 		bench.slot_b = "water" if Substances.has("water") else name
 	bench.restart()
 	_fill_list()
 	_rebuild_inspector()
 	_sync_bench_bar()
+	_refresh_center()
 
 
 func _on_library_changed(origin: Object) -> void:
@@ -254,12 +333,14 @@ func _on_library_changed(origin: Object) -> void:
 		var names := Substances.names_sorted()
 		selected = names[0] if not names.is_empty() else ""
 		bench.slot_a = selected
+		_swatch.show_substance(selected)
 	_fill_list()
 	if origin != self:
 		_rebuild_inspector()
 	else:
 		_refresh_dots()
 	_sync_bench_bar()
+	_refresh_center()
 
 
 func _fill_list() -> void:
@@ -303,13 +384,11 @@ func _icon(n: String) -> Texture2D:
 	if _icons.has(n):
 		return _icons[n]
 	var img := Image.create(16, 16, false, Image.FORMAT_RGBA8)
-	var cols: Array = Substances.get_value(n, "colors")
-	if cols.is_empty():
-		cols = ["#ff00ff"]
+	var cols := Substances.ramp_of(n)
 	var bg := Color(0.11, 0.09, 0.07)
 	for y in 16:
 		for x in 16:
-			var c := Color.html(str(cols[(x / 4 + y / 4 * 3) % cols.size()]))
+			var c: Color = cols[(x / 4 + y / 4 * 3) % cols.size()]
 			img.set_pixel(x, y, bg.lerp(Color(c, 1.0), c.a))
 	var tex := ImageTexture.create_from_image(img)
 	_icons[n] = tex
@@ -459,6 +538,37 @@ func _add_row(box: VBoxContainer, f: Dictionary) -> void:
 			row.add_child(opt)
 		"colors":
 			_add_color_row(row, key, value)
+		"choice":
+			var opt := OptionButton.new()
+			opt.focus_mode = Control.FOCUS_NONE
+			opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			for o in f.options:
+				opt.add_item(o)
+			opt.select(maxi(0, f.options.find(str(value))))
+			opt.item_selected.connect(func(i: int) -> void: Substances.set_value(selected, key, f.options[i], self))
+			row.add_child(opt)
+		"color":
+			var on := CheckBox.new()
+			on.text = "on"
+			on.focus_mode = Control.FOCUS_NONE
+			on.button_pressed = not str(value).is_empty()
+			var pick := ColorPickerButton.new()
+			pick.custom_minimum_size = Vector2(48, 24)
+			pick.focus_mode = Control.FOCUS_NONE
+			pick.edit_alpha = false
+			pick.color = Color.html(str(value)) if not str(value).is_empty() else Color(1, 0.85, 0.5)
+			pick.disabled = str(value).is_empty()
+			on.toggled.connect(func(b: bool) -> void:
+				pick.disabled = not b
+				Substances.set_value(selected, key, "#" + pick.color.to_html(false) if b else "", self))
+			pick.color_changed.connect(func(c: Color) -> void:
+				if on.button_pressed:
+					Substances.set_value(selected, key, "#" + c.to_html(false), self))
+			row.add_child(on)
+			row.add_child(pick)
+			var sp := Control.new()
+			sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			row.add_child(sp)
 		"text":
 			var le := LineEdit.new()
 			le.text = str(value)
@@ -526,9 +636,12 @@ func _add_essence_rows(box: VBoxContainer, f: Dictionary) -> void:
 
 func _add_color_row(row: HBoxContainer, key: String, value: Variant) -> void:
 	var cols: Array = value if value is Array else []
+	var flow := HFlowContainer.new()
+	flow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(flow)
 	for i in cols.size():
 		var pick := ColorPickerButton.new()
-		pick.custom_minimum_size = Vector2(36, 24)
+		pick.custom_minimum_size = Vector2(30, 24)
 		pick.color = Color.html(str(cols[i]))
 		pick.edit_alpha = true
 		pick.focus_mode = Control.FOCUS_NONE
@@ -538,46 +651,175 @@ func _add_color_row(row: HBoxContainer, key: String, value: Variant) -> void:
 				now[i] = "#" + c.to_html(c.a < 0.999)
 				Substances.set_value(selected, key, now, self)
 				_icons.erase(selected))
-		row.add_child(pick)
-	if cols.size() < 4:
-		row.add_child(_button("+", func() -> void:
+		flow.add_child(pick)
+	if cols.size() < 8:
+		flow.add_child(_button("+", func() -> void:
 			var now: Array = Substances.get_value(selected, key).duplicate()
 			now.append(now.back() if not now.is_empty() else "#808080")
 			Substances.set_value(selected, key, now, null), "Add a color"))
 	if cols.size() > 1:
-		row.add_child(_button("−", func() -> void:
+		flow.add_child(_button("−", func() -> void:
 			var now: Array = Substances.get_value(selected, key).duplicate()
 			now.pop_back()
 			Substances.set_value(selected, key, now, null), "Remove the last color"))
-	var spacer := Control.new()
-	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row.add_child(spacer)
+	if cols.size() > 1:
+		flow.add_child(_button("sort", func() -> void:
+			var now: Array = Substances.get_value(selected, key).duplicate()
+			now.sort_custom(func(a, b) -> bool: return Color.html(str(a)).get_luminance() < Color.html(str(b)).get_luminance())
+			Substances.set_value(selected, key, now, null), "Order the ramp dark to light"))
 
 
 func _build_reactions() -> void:
-	var list := Substances.reactions_involving(selected)
 	var intro := Label.new()
 	intro.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	intro.text = "Reactions that involve %s. Editing them here comes with the reactions tools; for now edit data/reactions.toml, which reloads while this runs." % selected
+	intro.text = "Reactions that involve %s, on either side. The matrix (center, Matrix tab) shows them all at once." % selected
 	intro.add_theme_color_override("font_color", Color(1, 1, 1, 0.6))
 	_reactions.add_child(intro)
+	var add_row := HBoxContainer.new()
+	_reactions.add_child(add_row)
+	var partner := OptionButton.new()
+	partner.focus_mode = Control.FOCUS_NONE
+	partner.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var names := Substances.names_sorted()
+	for n in names:
+		partner.add_item(n)
+	partner.select(maxi(0, names.find("water")))
+	add_row.add_child(_button("New reaction with", func() -> void:
+		_open_reaction = Substances.reactions.size()
+		Substances.add_reaction(selected, partner.get_item_text(partner.selected), null), "Add a reaction between %s and the substance picked here" % selected))
+	add_row.add_child(partner)
+	var list := Substances.reactions_involving(selected)
 	if list.is_empty():
 		var none := Label.new()
 		none.text = "None yet."
 		_reactions.add_child(none)
-	for r in list:
-		var l := Label.new()
-		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		var after: PackedStringArray = []
-		after.append(str(r.get("a_into", r.a)))
-		after.append(str(r.get("b_into", r.b)))
-		var extra: PackedStringArray = ["%d%% per tick" % int(round(float(r.get("chance", 1.0)) * 100.0))]
-		if r.has("heat"):
-			extra.append("%+d °C" % int(r.heat))
-		if r.has("min_temp"):
-			extra.append("above %d °C" % int(r.min_temp))
-		l.text = "%s\n    %s touching %s → %s + %s   (%s)" % [str(r.get("name", "")), r.a, r.b, after[0], after[1], ", ".join(extra)]
-		_reactions.add_child(l)
+	for i in list:
+		var r: Dictionary = Substances.reactions[i]
+		var fold := FoldableContainer.new()
+		fold.title = _reaction_title(r)
+		fold.folded = i != _open_reaction if _open_reaction >= 0 else list.size() > 3
+		_reactions.add_child(fold)
+		var box := VBoxContainer.new()
+		fold.add_child(box)
+		for f in SubstanceSchema.REACTION_FIELDS:
+			_add_reaction_row(box, i, f)
+		var tools := HBoxContainer.new()
+		box.add_child(tools)
+		var idx: int = i
+		tools.add_child(_button("Delete reaction", func() -> void: Substances.delete_reaction(idx, null), "Undo brings it back"))
+		if str(r.get("b", "")) != selected or str(r.get("a", "")) != selected:
+			var other := str(r.get("b", "")) if str(r.get("a", "")) == selected else str(r.get("a", ""))
+			if Substances.has(other):
+				tools.add_child(_button("Open " + other, func() -> void: select(other), "Show the other substance"))
+
+
+var _open_reaction := -1
+
+
+func _reaction_title(r: Dictionary) -> String:
+	var a := str(r.get("a", "?"))
+	var b := str(r.get("b", "?"))
+	var ai := str(r.get("a_into", a))
+	var bi := str(r.get("b_into", b))
+	var t := "%s + %s → %s + %s" % [a, b, ai, bi]
+	if r.has("catalyst"):
+		t += "  (with %s)" % r.catalyst
+	return t
+
+
+func _add_reaction_row(box: VBoxContainer, i: int, f: Dictionary) -> void:
+	var r: Dictionary = Substances.reactions[i]
+	var key: String = f.key
+	var row := HBoxContainer.new()
+	row.tooltip_text = f.help
+	box.add_child(row)
+	var label := Label.new()
+	label.text = f.label
+	label.custom_minimum_size.x = 110
+	label.mouse_filter = Control.MOUSE_FILTER_PASS
+	label.tooltip_text = f.help
+	row.add_child(label)
+	var value: Variant = r.get(key, f.default)
+	match f.type:
+		"text":
+			var le := LineEdit.new()
+			le.text = str(value)
+			le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			le.text_changed.connect(func(t: String) -> void: Substances.set_reaction(i, key, t, self))
+			row.add_child(le)
+		"material":
+			var opt := OptionButton.new()
+			opt.focus_mode = Control.FOCUS_NONE
+			opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			var required := key == "a" or key == "b"
+			if not required:
+				opt.add_item("(unchanged)" if key.ends_with("_into") else "(none)")
+			var names := Substances.names_sorted()
+			if key == "b_into" or key == "a_into":
+				names.push_front("empty")
+			for n in names:
+				opt.add_item(n)
+			var at := names.find(str(value))
+			opt.select(at + (0 if required else 1) if at >= 0 else 0)
+			opt.item_selected.connect(func(k: int) -> void:
+				var v := opt.get_item_text(k)
+				if v.begins_with("("):
+					v = ""
+				# Titles and which reactions show depend on these: rebuild.
+				Substances.set_reaction(i, key, v, null))
+			row.add_child(opt)
+		"float", "int", "temp":
+			var enabled := CheckBox.new()
+			var slider := HSlider.new()
+			var spin := SpinBox.new()
+			var step: float = f.get("step", 1.0 if f.type != "float" else 0.01)
+			for c in [slider, spin]:
+				c.min_value = f.min
+				c.max_value = f.max
+				c.step = step
+			spin.allow_greater = true
+			spin.allow_lesser = true
+			slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			slider.custom_minimum_size.x = 90
+			slider.focus_mode = Control.FOCUS_NONE
+			spin.custom_minimum_size.x = 92
+			var shown: float = float(value) if value != null else 100.0
+			slider.set_value_no_signal(shown)
+			spin.set_value_no_signal(shown)
+			var apply := func(v: float) -> void:
+				if f.type == "temp" and not enabled.button_pressed:
+					return
+				Substances.set_reaction(i, key, v, self)
+			slider.value_changed.connect(func(v: float) -> void:
+				spin.set_value_no_signal(v)
+				apply.call(v))
+			spin.value_changed.connect(func(v: float) -> void:
+				slider.set_value_no_signal(v)
+				apply.call(v))
+			if f.type == "temp":
+				enabled.text = "on"
+				enabled.focus_mode = Control.FOCUS_NONE
+				enabled.button_pressed = value != null
+				slider.editable = value != null
+				spin.editable = value != null
+				enabled.toggled.connect(func(on: bool) -> void:
+					slider.editable = on
+					spin.editable = on
+					Substances.set_reaction(i, key, spin.value if on else null, self))
+				row.add_child(enabled)
+			row.add_child(slider)
+			row.add_child(spin)
+		"essence":
+			var opt := OptionButton.new()
+			opt.focus_mode = Control.FOCUS_NONE
+			opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			opt.add_item("(none)")
+			for n in Substances.essence_names:
+				opt.add_item(n)
+			opt.select(int(value) + 1)
+			opt.item_selected.connect(func(k: int) -> void: Substances.set_reaction(i, key, k - 1, self))
+			row.add_child(opt)
 
 
 func _refresh_dots() -> void:
@@ -600,6 +842,7 @@ func _rename(t: String) -> void:
 		return
 	selected = t.strip_edges().to_lower().replace(" ", "_")
 	bench.slot_a = selected
+	_swatch.show_substance(selected)
 	if bench.slot_b == old:
 		bench.slot_b = selected
 	_rebuild_inspector()
@@ -609,6 +852,56 @@ func _rename(t: String) -> void:
 func _duplicate() -> void:
 	if not selected.is_empty():
 		select(Substances.create(selected, self))
+
+
+func _ask_scenario_name() -> void:
+	_scenario_name.text = "%s test" % selected
+	_scenario_dialog.popup_centered()
+	_scenario_name.grab_focus()
+	_scenario_name.select_all()
+
+
+func _save_scenario() -> void:
+	var id := bench.save_as_scenario(_scenario_name.text)
+	if id.is_empty():
+		_say("Not saved: " + bench.error)
+		bench.error = ""
+		return
+	_fill_scenarios()
+	_sync_bench_bar()
+	_say("Saved data/scenarios/%s.toml and .png. Edit the PNG in any paint program." % id)
+
+
+func _mutate() -> void:
+	if selected.is_empty() or selected == "empty":
+		return
+	var from := selected
+	var n := Substances.mutate(from, self)
+	if n.is_empty():
+		return
+	select(n)
+	_say("Mutated %s into %s. Undo if it is boring." % [from, n])
+
+
+## The matrix asked for a reaction: show it in the Reactions tab.
+func _on_open_reaction(a: String, index: int) -> void:
+	_open_reaction = index
+	if a != selected:
+		select(a)
+	else:
+		_rebuild_inspector()
+	_tabs.current_tab = 2
+
+
+func _refresh_center() -> void:
+	if _matrix == null:
+		return
+	_matrix.highlight = selected
+	match _center_tabs.current_tab:
+		1:
+			_matrix.refresh()
+		2:
+			_transitions.show_substance(selected)
 
 
 func _delete() -> void:
@@ -661,6 +954,20 @@ func _sync_bench_bar() -> void:
 	var at := names.find(bench.slot_b)
 	if at >= 0:
 		_slot_b_opt.select(at)
+	_compare_opt.clear()
+	_compare_opt.add_item("off")
+	_compare_opt.add_item("saved version")
+	for n in names:
+		if n != selected:
+			_compare_opt.add_item(n)
+	if bench.split == "saved":
+		_compare_opt.select(1)
+	elif bench.split.is_empty():
+		_compare_opt.select(0)
+	else:
+		for i in range(2, _compare_opt.item_count):
+			if _compare_opt.get_item_text(i) == bench.split:
+				_compare_opt.select(i)
 
 
 func _process(delta: float) -> void:
