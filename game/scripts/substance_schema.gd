@@ -134,6 +134,35 @@ const FIELDS: Array[Dictionary] = [
 		help = "A flavor line for its bottle label in the game."},
 ]
 
+## The fields of one reaction in reactions.toml, in file order. Material
+## fields name substances; "" means none (for a_into / b_into: unchanged).
+const REACTION_FIELDS: Array[Dictionary] = [
+	{key = "name", label = "name", type = "text", default = "", help = "A name for the reaction, for you."},
+	{key = "a", label = "a", type = "material", default = "", help = "The substance this reaction belongs to."},
+	{key = "b", label = "touching", type = "material", default = "", help = "What a must touch (one of its four neighbors)."},
+	{key = "a_into", label = "a becomes", type = "material", default = "", help = "What a turns into. None = a stays as it is."},
+	{key = "b_into", label = "b becomes", type = "material", default = "", help = "What b turns into. None = b stays as it is. Pick empty to make it vanish."},
+	{key = "chance", label = "chance / tick", type = "float", default = 1.0, min = 0.0, max = 1.0, help = "Chance per tick, per contact."},
+	{key = "heat", label = "heat", type = "float", default = 0.0, min = -2000.0, max = 2000.0, step = 1.0, help = "Degrees added to both cells (negative cools)."},
+	{key = "min_temp", label = "only above", type = "temp", default = null, min = -100.0, max = 3000.0, help = "a must be hotter than this."},
+	{key = "max_temp", label = "only below", type = "temp", default = null, min = -100.0, max = 3000.0, help = "a must be colder than this."},
+	{key = "catalyst", label = "catalyst", type = "material", default = "", help = "Must touch a or b for the reaction to happen, and is not used up."},
+	{key = "essence", label = "needs essence", type = "essence", default = -1, help = "Only if a carries enough of this essence."},
+	{key = "essence_min", label = "at least", type = "int", default = 0, min = 0, max = 255, help = "How much of that essence a needs."},
+	{key = "byproduct", label = "byproduct", type = "material", default = "", help = "Spawned in an empty cell next to a or b (a puff of gas, a spark)."},
+]
+
+## The keys of a reaction that name substances.
+const REACTION_MATERIAL_KEYS := ["a", "b", "a_into", "b_into", "catalyst", "byproduct"]
+
+
+static func reaction_field(key: String) -> Dictionary:
+	for f in REACTION_FIELDS:
+		if f.key == key:
+			return f
+	return {}
+
+
 ## Keys every file has, written first and never omitted.
 const HEADER_KEYS := ["name", "id"]
 

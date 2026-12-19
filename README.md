@@ -138,8 +138,30 @@ The swatch card above the inspector shows the substance as a pool or pile, a
 stream, a block and a hot block. The loupe in the corner of the bench magnifies
 the cells under the mouse.
 
-Reactions ("a next to b becomes a_into and b_into") are in
-`game/data/reactions.toml` and show, read-only for now, on the Reactions tab.
+Reactions ("a next to b: a becomes a_into, b becomes b_into") are saved in
+`game/data/reactions.toml` and edited on the Reactions tab, one card per
+reaction that involves the selected substance. Besides chance and heat, a
+reaction can have a temperature window (`only above` / `only below`, checked
+on a), a catalyst (must touch a or b and is not used up), an essence gate (a
+needs at least so much of one essence) and a byproduct (spawned in an empty
+cell next to the pair).
+
+The tabs above the bench switch the middle between:
+
+- **Bench**: the test bench.
+- **Matrix**: every substance against every substance. A dot means "row
+  touching column" reacts; a faint ring marks the same pair from the other
+  side. Click a dot to open that reaction, click a gap to make one.
+- **Transitions**: where the selected substance can end up (melting, boiling,
+  freezing, burning, decay, reactions), a few steps deep; click a box to jump
+  to it. Below it, warnings for the whole library: state changes that undo
+  each other, fires with no fuel, decay that never happens, reactions that
+  change nothing or can never run.
+
+**Mutate** on the shelf copies the selected substance with a few random
+changes (some numbers move 30 to 60 percent, essences drift, the colors shift
+hue, now and then the phase flips) and names it after a mood. Undo if it is
+boring.
 
 Scenarios are described in `game/data/scenarios/README.md`.
 

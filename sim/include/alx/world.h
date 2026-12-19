@@ -180,6 +180,8 @@ private:
 
 	void update_chunk(int cx, int cy, uint32_t rng_seed);
 	void update_cell(int x, int y, uint32_t &rng);
+	bool touches(int x, int y, MatId m) const; // a 4-neighbor is m
+	bool empty_neighbor(int x, int y, uint32_t &rng, int &ox, int &oy) const;
 	// stamp_displaced = false lets whatever was at (nx, ny) still update this tick.
 	bool try_move(int x, int y, int nx, int ny, bool stamp_displaced = true);
 	void swap_cells(size_t a, size_t b);

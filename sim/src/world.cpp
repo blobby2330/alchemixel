@@ -405,6 +405,32 @@ void World::change_material(int x, int y, MatId into) {
 	chunk_at(x, y).hot_next = true;
 }
 
+bool World::touches(int x, int y, MatId m) const {
+	static const int dxs[4] = { -1, 1, 0, 0 }, dys[4] = { 0, 0, -1, 1 };
+	for (int k = 0; k < 4; k++) {
+		int qy = y + dys[k];
+		if (qy < 0 || qy >= h_) continue;
+		if (mat_[idx(wrap_x(x + dxs[k]), qy)] == m) return true;
+	}
+	return false;
+}
+
+bool World::empty_neighbor(int x, int y, uint32_t &rng, int &ox, int &oy) const {
+	static const int dxs[4] = { -1, 1, 0, 0 }, dys[4] = { 0, 0, -1, 1 };
+	int start = int(next_rand(rng) & 3);
+	for (int k = 0; k < 4; k++) {
+		int d = (start + k) & 3;
+		int qx = wrap_x(x + dxs[d]), qy = y + dys[d];
+		if (qy < 0 || qy >= h_) continue;
+		if (mat_[idx(qx, qy)] == kEmpty) {
+			ox = qx;
+			oy = qy;
+			return true;
+		}
+	}
+	return false;
+}
+
 void World::update_cell(int x, int y, uint32_t &rng) {
 	const size_t i = idx(x, y);
 	const MatId m = mat_[i];
@@ -487,10 +513,23 @@ void World::update_cell(int x, int y, uint32_t &rng) {
 			bool candidate = false;
 			for (uint16_t ri : rx) {
 				const Reaction &r = mats_.reactions()[ri];
-				if (r.b != mat_[j] || T < r.min_temp) continue;
+				if (r.b != mat_[j] || T < r.min_temp || T > r.max_temp) continue;
+				if (r.essence >= 0 && ess_[i][size_t(r.essence)] < r.essence_min) continue;
+				if (r.catalyst != kNoMat && !touches(x, y, r.catalyst) && !touches(ox, oy, r.catalyst)) continue;
 				candidate = true;
 				if (rand01(rng) >= r.chance) continue;
 				float tj = temp_[j];
+				if (r.byproduct != kNoMat) {
+					// In the first empty cell next to a, else next to b.
+					int bx, by;
+					if (empty_neighbor(x, y, rng, bx, by) || empty_neighbor(ox, oy, rng, bx, by)) {
+						const Material &B = mats_[r.byproduct];
+						init_cell(idx(bx, by), r.byproduct, B.spawn_temp);
+						stamp_[idx(bx, by)] = stamp;
+						wake(bx, by);
+						chunk_at(bx, by).hot_next = true;
+					}
+				}
 				if (r.b_into != kNoMat) change_material(ox, oy, r.b_into);
 				temp_[j] = tj + r.heat;
 				if (r.a_into != kNoMat) {

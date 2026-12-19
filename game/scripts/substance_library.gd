@@ -222,12 +222,70 @@ func dirty_count() -> int:
 	return n
 
 
-func reactions_involving(name: String) -> Array:
-	var out: Array = []
-	for r in reactions:
-		if name in [r.get("a", ""), r.get("b", ""), r.get("a_into", ""), r.get("b_into", "")]:
-			out.append(r)
+## Indices into `reactions` of every reaction that names this substance.
+func reactions_involving(name: String) -> Array[int]:
+	var out: Array[int] = []
+	for i in reactions.size():
+		var r: Dictionary = reactions[i]
+		for k in SubstanceSchema.REACTION_MATERIAL_KEYS:
+			if str(r.get(k, "")) == name:
+				out.append(i)
+				break
 	return out
+
+
+## Index of the first reaction between a and b (in that order), or -1.
+func find_reaction(a: String, b: String) -> int:
+	for i in reactions.size():
+		if str(reactions[i].get("a", "")) == a and str(reactions[i].get("b", "")) == b:
+			return i
+	return -1
+
+
+func add_reaction(a: String, b: String, origin: Object = null) -> int:
+	_push_undo()
+	reactions.append({"name": "%s + %s" % [a, b], "a": a, "b": b, "chance": 0.1})
+	_changed(origin)
+	return reactions.size() - 1
+
+
+func delete_reaction(i: int, origin: Object = null) -> void:
+	if i < 0 or i >= reactions.size():
+		return
+	_push_undo()
+	reactions.remove_at(i)
+	_changed(origin)
+
+
+## Sets one field of a reaction; null or "" removes it.
+func set_reaction(i: int, key: String, value: Variant, origin: Object = null) -> void:
+	if i < 0 or i >= reactions.size():
+		return
+	var f := SubstanceSchema.reaction_field(key)
+	if value != null and not f.is_empty():
+		match f.type:
+			"float", "temp":
+				value = float(value)
+			"int", "essence":
+				value = int(value)
+	var r: Dictionary = reactions[i]
+	var remove: bool = value == null or (value is String and value == "" and key != "name") \
+		or (key == "essence" and int(value) < 0)
+	if remove and not r.has(key):
+		return
+	if not remove and r.has(key) and _same(r[key], value):
+		return
+	var merge_key := "reaction%d/%s" % [i, key]
+	var now := Time.get_ticks_msec() / 1000.0
+	if merge_key != _last_edit_key or now - _last_edit_time > MERGE_SECONDS:
+		_push_undo()
+	_last_edit_key = merge_key
+	_last_edit_time = now
+	if remove:
+		r.erase(key)
+	else:
+		r[key] = value
+	_changed(origin)
 
 
 ## Every place that names this substance: "steam: condenses into", "reaction quench".
@@ -239,9 +297,8 @@ func references_to(name: String) -> PackedStringArray:
 		for f in SubstanceSchema.FIELDS:
 			if f.type == "material" and str(subs[n].get(f.key, "")) == name:
 				out.append("%s (%s)" % [n, f.label])
-	for r in reactions:
-		if name in [r.get("a", ""), r.get("b", ""), r.get("a_into", ""), r.get("b_into", "")]:
-			out.append("reaction \"%s\"" % r.get("name", "?"))
+	for i in reactions_involving(name):
+		out.append("reaction \"%s\"" % reactions[i].get("name", "?"))
 	return out
 
 
@@ -291,6 +348,66 @@ func create(from: String = "", origin: Object = null) -> String:
 	return name
 
 
+const MUTANT_WORDS := ["fizzy", "cursed", "lumpy", "sulky", "wobbly", "smug", "feral", "damp",
+	"haunted", "spicy", "grumpy", "dubious", "jolly", "itchy", "uppity", "sleepy", "sticky", "volatile"]
+const MUTATE_SKIP := ["spawn_temp", "depth_cells", "grain_scale"]
+
+## Copies a substance and nudges it at random: 3 to 5 numbers move by 30 to
+## 60 percent, essences drift, the ramp shifts hue, and now and then the
+## phase flips. The copy is named "<name>_<adjective>". Returns its name.
+func mutate(from: String, origin: Object = null, rng: RandomNumberGenerator = null) -> String:
+	if not subs.has(from) or from == "empty":
+		return ""
+	if rng == null:
+		rng = RandomNumberGenerator.new()
+		rng.randomize()
+	var stem := from
+	for w in MUTANT_WORDS:
+		if stem.ends_with("_" + w):
+			stem = stem.trim_suffix("_" + w)
+	var name := "%s_%s" % [stem, MUTANT_WORDS[rng.randi() % MUTANT_WORDS.size()]]
+	if subs.has(name):
+		name = _free_name(name)
+	_push_undo()
+	var sub: Dictionary = subs[from].duplicate(true)
+	sub["name"] = name
+	sub["id"] = next_free_id()
+	# Numbers: prefer the ones the substance already sets, so the change shows.
+	var numeric: Array = []
+	for f in SubstanceSchema.FIELDS:
+		if f.type in ["float", "int", "temp"] and not f.key in MUTATE_SKIP:
+			if sub.has(f.key) or (f.type != "temp" and rng.randf() < 0.3):
+				numeric.append(f)
+	numeric.shuffle()
+	for f in numeric.slice(0, rng.randi_range(3, 5)):
+		var v := float(sub.get(f.key, f.default if f.default != null else (f.min + f.max) * 0.5))
+		var amount := rng.randf_range(0.3, 0.6) * (1.0 if rng.randf() < 0.5 else -1.0)
+		v = v * (1.0 + amount) if absf(v) > 0.001 else lerpf(f.min, f.max, absf(amount) * 0.5)
+		v = clampf(v, f.min, f.max)
+		sub[f.key] = int(round(v)) if f.type == "int" else snappedf(v, 0.001 if f.max <= 1.0 else 1.0)
+	if rng.randf() < 0.15:
+		var phases := ["solid", "powder", "liquid", "gas"]
+		phases.erase(sub.get("phase", "solid"))
+		sub["phase"] = phases[rng.randi() % phases.size()]
+	if sub.has("essences") or rng.randf() < 0.3:
+		var e: Array = (sub.get("essences", [0, 0, 0, 0]) as Array).duplicate()
+		var k := rng.randi() % 4
+		e[k] = clampi(int(e[k]) + rng.randi_range(30, 90) * (1 if rng.randf() < 0.6 else -1), 0, 255)
+		sub["essences"] = e
+	var colors: Array = sub.get("colors", [])
+	if not colors.is_empty():
+		var shift := rng.randf_range(-0.12, 0.12)
+		var out: Array = []
+		for c in colors:
+			var col := Color.html(str(c))
+			col.h = fposmod(col.h + shift, 1.0)
+			out.append("#" + col.to_html(col.a < 1.0))
+		sub["colors"] = out
+	subs[name] = sub
+	_changed(origin)
+	return name
+
+
 ## Deletes a substance. Refused (returns the reason) while anything names it.
 func delete(name: String, origin: Object = null) -> String:
 	if name == "empty" or not subs.has(name):
@@ -325,7 +442,7 @@ func rename(old_name: String, new_name: String, origin: Object = null) -> String
 			if f.type == "material" and str(subs[n].get(f.key, "")) == old_name:
 				subs[n][f.key] = new_name
 	for r in reactions:
-		for k in ["a", "b", "a_into", "b_into"]:
+		for k in SubstanceSchema.REACTION_MATERIAL_KEYS:
 			if str(r.get(k, "")) == old_name:
 				r[k] = new_name
 	_changed(origin)
@@ -575,14 +692,19 @@ func reactions_to_toml() -> String:
 	var out := "# Reactions between substances. Edit while the game runs: it reloads.\n#\n" \
 		+ "# \"a next to b\": a becomes a_into and b becomes b_into (omit to leave as is).\n" \
 		+ "# chance is per tick per contact; heat is added to both cells.\n" \
-		+ "# min_temp (optional): a must be hotter than this.\n"
+		+ "# Optional: min_temp / max_temp (a's temperature window), catalyst (must touch\n" \
+		+ "# a or b, not used up), essence + essence_min (a needs at least that much of\n" \
+		+ "# essence 0..3), byproduct (spawned in an empty cell next to a or b).\n"
+	var order: Array = []
+	for f in SubstanceSchema.REACTION_FIELDS:
+		order.append(f.key)
 	for r in reactions:
 		out += "\n[[reaction]]\n"
-		for k in ["name", "a", "b", "a_into", "b_into", "chance", "min_temp", "heat"]:
+		for k in order:
 			if r.has(k):
 				out += "%s = %s\n" % [k, SubstanceSchema.value_to_toml(r[k])]
 		for k in r:
-			if not k in ["name", "a", "b", "a_into", "b_into", "chance", "min_temp", "heat"]:
+			if not k in order:
 				out += "%s = %s\n" % [k, SubstanceSchema.value_to_toml(r[k])]
 	return out
 

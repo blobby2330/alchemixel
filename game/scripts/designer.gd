@@ -40,6 +40,9 @@ var _play_btn: Button
 var _speed_opt: OptionButton
 var _bench_info: Label
 var _swatch: SwatchCard
+var _center_tabs: TabContainer
+var _matrix: ReactionMatrix
+var _transitions: TransitionMap
 var _rows: Dictionary = {} ## field key -> dot Label (shows when edited since the last save)
 var _icons: Dictionary = {} ## substance name -> swatch texture
 
@@ -100,18 +103,25 @@ func _build() -> void:
 	_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_list.fixed_icon_size = Vector2i(16, 16)
 	_list.focus_mode = Control.FOCUS_NONE
-	_list.item_selected.connect(func(i: int) -> void: select(_list_names[i]))
+	_list.item_selected.connect(func(i: int) -> void:
+		_open_reaction = -1
+		select(_list_names[i]))
 	_shelf.add_child(_list)
 	var shelf_btns := HBoxContainer.new()
 	_shelf.add_child(shelf_btns)
 	shelf_btns.add_child(_button("New", func() -> void: select(Substances.create("", self)), "Make a new substance"))
 	shelf_btns.add_child(_button("Duplicate", _duplicate, "Copy the selected substance"))
+	shelf_btns.add_child(_button("Mutate", _mutate, "Copy the selected substance with a few random changes (try it a few times)"))
 	shelf_btns.add_child(_button("Delete", _delete, "Delete the selected substance (undo brings it back; nothing changes on disk until you save)"))
 
-	# Bench.
+	# Center: bench, reaction matrix and transition map share one tab strip.
+	_center_tabs = TabContainer.new()
+	_center_tabs.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_center_tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	body.add_child(_center_tabs)
 	var center := VBoxContainer.new()
-	center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	body.add_child(center)
+	center.name = "Bench"
+	_center_tabs.add_child(center)
 	var bench_bar := HBoxContainer.new()
 	center.add_child(bench_bar)
 	var bench_title := Label.new()
@@ -169,6 +179,19 @@ func _build() -> void:
 	_bench_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_bench_info.add_theme_color_override("font_color", Color(1, 1, 1, 0.7))
 	center.add_child(_bench_info)
+
+	var matrix_scroll := ScrollContainer.new()
+	matrix_scroll.name = "Matrix"
+	_center_tabs.add_child(matrix_scroll)
+	_matrix = ReactionMatrix.new()
+	_matrix.tooltip_text = " " # tooltips come from _get_tooltip
+	_matrix.open_reaction.connect(_on_open_reaction)
+	matrix_scroll.add_child(_matrix)
+	_transitions = TransitionMap.new()
+	_transitions.name = "Transitions"
+	_transitions.open_substance.connect(func(n: String) -> void: select(n))
+	_center_tabs.add_child(_transitions)
+	_center_tabs.tab_changed.connect(func(_i: int) -> void: _refresh_center())
 
 	# Inspector.
 	var insp := VBoxContainer.new()
@@ -256,6 +279,7 @@ func select(name: String) -> void:
 	_fill_list()
 	_rebuild_inspector()
 	_sync_bench_bar()
+	_refresh_center()
 
 
 func _on_library_changed(origin: Object) -> void:
@@ -272,6 +296,7 @@ func _on_library_changed(origin: Object) -> void:
 	else:
 		_refresh_dots()
 	_sync_bench_bar()
+	_refresh_center()
 
 
 func _fill_list() -> void:
@@ -601,29 +626,156 @@ func _add_color_row(row: HBoxContainer, key: String, value: Variant) -> void:
 
 
 func _build_reactions() -> void:
-	var list := Substances.reactions_involving(selected)
 	var intro := Label.new()
 	intro.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	intro.text = "Reactions that involve %s. Editing them here comes with the reactions tools; for now edit data/reactions.toml, which reloads while this runs." % selected
+	intro.text = "Reactions that involve %s, on either side. The matrix (center, Matrix tab) shows them all at once." % selected
 	intro.add_theme_color_override("font_color", Color(1, 1, 1, 0.6))
 	_reactions.add_child(intro)
+	var add_row := HBoxContainer.new()
+	_reactions.add_child(add_row)
+	var partner := OptionButton.new()
+	partner.focus_mode = Control.FOCUS_NONE
+	partner.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var names := Substances.names_sorted()
+	for n in names:
+		partner.add_item(n)
+	partner.select(maxi(0, names.find("water")))
+	add_row.add_child(_button("New reaction with", func() -> void:
+		_open_reaction = Substances.reactions.size()
+		Substances.add_reaction(selected, partner.get_item_text(partner.selected), null), "Add a reaction between %s and the substance picked here" % selected))
+	add_row.add_child(partner)
+	var list := Substances.reactions_involving(selected)
 	if list.is_empty():
 		var none := Label.new()
 		none.text = "None yet."
 		_reactions.add_child(none)
-	for r in list:
-		var l := Label.new()
-		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		var after: PackedStringArray = []
-		after.append(str(r.get("a_into", r.a)))
-		after.append(str(r.get("b_into", r.b)))
-		var extra: PackedStringArray = ["%d%% per tick" % int(round(float(r.get("chance", 1.0)) * 100.0))]
-		if r.has("heat"):
-			extra.append("%+d °C" % int(r.heat))
-		if r.has("min_temp"):
-			extra.append("above %d °C" % int(r.min_temp))
-		l.text = "%s\n    %s touching %s → %s + %s   (%s)" % [str(r.get("name", "")), r.a, r.b, after[0], after[1], ", ".join(extra)]
-		_reactions.add_child(l)
+	for i in list:
+		var r: Dictionary = Substances.reactions[i]
+		var fold := FoldableContainer.new()
+		fold.title = _reaction_title(r)
+		fold.folded = i != _open_reaction if _open_reaction >= 0 else list.size() > 3
+		_reactions.add_child(fold)
+		var box := VBoxContainer.new()
+		fold.add_child(box)
+		for f in SubstanceSchema.REACTION_FIELDS:
+			_add_reaction_row(box, i, f)
+		var tools := HBoxContainer.new()
+		box.add_child(tools)
+		var idx: int = i
+		tools.add_child(_button("Delete reaction", func() -> void: Substances.delete_reaction(idx, null), "Undo brings it back"))
+		if str(r.get("b", "")) != selected or str(r.get("a", "")) != selected:
+			var other := str(r.get("b", "")) if str(r.get("a", "")) == selected else str(r.get("a", ""))
+			if Substances.has(other):
+				tools.add_child(_button("Open " + other, func() -> void: select(other), "Show the other substance"))
+
+
+var _open_reaction := -1
+
+
+func _reaction_title(r: Dictionary) -> String:
+	var a := str(r.get("a", "?"))
+	var b := str(r.get("b", "?"))
+	var ai := str(r.get("a_into", a))
+	var bi := str(r.get("b_into", b))
+	var t := "%s + %s → %s + %s" % [a, b, ai, bi]
+	if r.has("catalyst"):
+		t += "  (with %s)" % r.catalyst
+	return t
+
+
+func _add_reaction_row(box: VBoxContainer, i: int, f: Dictionary) -> void:
+	var r: Dictionary = Substances.reactions[i]
+	var key: String = f.key
+	var row := HBoxContainer.new()
+	row.tooltip_text = f.help
+	box.add_child(row)
+	var label := Label.new()
+	label.text = f.label
+	label.custom_minimum_size.x = 110
+	label.mouse_filter = Control.MOUSE_FILTER_PASS
+	label.tooltip_text = f.help
+	row.add_child(label)
+	var value: Variant = r.get(key, f.default)
+	match f.type:
+		"text":
+			var le := LineEdit.new()
+			le.text = str(value)
+			le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			le.text_changed.connect(func(t: String) -> void: Substances.set_reaction(i, key, t, self))
+			row.add_child(le)
+		"material":
+			var opt := OptionButton.new()
+			opt.focus_mode = Control.FOCUS_NONE
+			opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			var required := key == "a" or key == "b"
+			if not required:
+				opt.add_item("(unchanged)" if key.ends_with("_into") else "(none)")
+			var names := Substances.names_sorted()
+			if key == "b_into" or key == "a_into":
+				names.push_front("empty")
+			for n in names:
+				opt.add_item(n)
+			var at := names.find(str(value))
+			opt.select(at + (0 if required else 1) if at >= 0 else 0)
+			opt.item_selected.connect(func(k: int) -> void:
+				var v := opt.get_item_text(k)
+				if v.begins_with("("):
+					v = ""
+				# Titles and which reactions show depend on these: rebuild.
+				Substances.set_reaction(i, key, v, null))
+			row.add_child(opt)
+		"float", "int", "temp":
+			var enabled := CheckBox.new()
+			var slider := HSlider.new()
+			var spin := SpinBox.new()
+			var step: float = f.get("step", 1.0 if f.type != "float" else 0.01)
+			for c in [slider, spin]:
+				c.min_value = f.min
+				c.max_value = f.max
+				c.step = step
+			spin.allow_greater = true
+			spin.allow_lesser = true
+			slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			slider.custom_minimum_size.x = 90
+			slider.focus_mode = Control.FOCUS_NONE
+			spin.custom_minimum_size.x = 92
+			var shown: float = float(value) if value != null else 100.0
+			slider.set_value_no_signal(shown)
+			spin.set_value_no_signal(shown)
+			var apply := func(v: float) -> void:
+				if f.type == "temp" and not enabled.button_pressed:
+					return
+				Substances.set_reaction(i, key, v, self)
+			slider.value_changed.connect(func(v: float) -> void:
+				spin.set_value_no_signal(v)
+				apply.call(v))
+			spin.value_changed.connect(func(v: float) -> void:
+				slider.set_value_no_signal(v)
+				apply.call(v))
+			if f.type == "temp":
+				enabled.text = "on"
+				enabled.focus_mode = Control.FOCUS_NONE
+				enabled.button_pressed = value != null
+				slider.editable = value != null
+				spin.editable = value != null
+				enabled.toggled.connect(func(on: bool) -> void:
+					slider.editable = on
+					spin.editable = on
+					Substances.set_reaction(i, key, spin.value if on else null, self))
+				row.add_child(enabled)
+			row.add_child(slider)
+			row.add_child(spin)
+		"essence":
+			var opt := OptionButton.new()
+			opt.focus_mode = Control.FOCUS_NONE
+			opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			opt.add_item("(none)")
+			for n in Substances.essence_names:
+				opt.add_item(n)
+			opt.select(int(value) + 1)
+			opt.item_selected.connect(func(k: int) -> void: Substances.set_reaction(i, key, k - 1, self))
+			row.add_child(opt)
 
 
 func _refresh_dots() -> void:
@@ -656,6 +808,38 @@ func _rename(t: String) -> void:
 func _duplicate() -> void:
 	if not selected.is_empty():
 		select(Substances.create(selected, self))
+
+
+func _mutate() -> void:
+	if selected.is_empty() or selected == "empty":
+		return
+	var from := selected
+	var n := Substances.mutate(from, self)
+	if n.is_empty():
+		return
+	select(n)
+	_say("Mutated %s into %s. Undo if it is boring." % [from, n])
+
+
+## The matrix asked for a reaction: show it in the Reactions tab.
+func _on_open_reaction(a: String, index: int) -> void:
+	_open_reaction = index
+	if a != selected:
+		select(a)
+	else:
+		_rebuild_inspector()
+	_tabs.current_tab = 2
+
+
+func _refresh_center() -> void:
+	if _matrix == null:
+		return
+	_matrix.highlight = selected
+	match _center_tabs.current_tab:
+		1:
+			_matrix.refresh()
+		2:
+			_transitions.show_substance(selected)
 
 
 func _delete() -> void:
