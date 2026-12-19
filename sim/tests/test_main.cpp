@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <algorithm>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <sstream>
@@ -35,10 +37,27 @@ static std::string read_file(const char *path) {
 	return ss.str();
 }
 
+// Every substance file in game/data/substances, in name order.
+static std::vector<std::string> library_texts() {
+	std::vector<std::string> paths;
+	for (auto &e : std::filesystem::directory_iterator(ALX_SUBSTANCES_DIR)) {
+		if (e.path().extension() == ".toml") paths.push_back(e.path().string());
+	}
+	std::sort(paths.begin(), paths.end());
+	std::vector<std::string> texts;
+	for (auto &p : paths) texts.push_back(read_file(p.c_str()));
+	return texts;
+}
+
+static bool load_library(World &w, const std::vector<std::string> &texts, std::string &err) {
+	std::vector<std::string_view> views(texts.begin(), texts.end());
+	return w.load_library(views, read_file(ALX_REACTIONS_PATH), err);
+}
+
 static std::unique_ptr<World> make_world(int w = 256, int h = 128, unsigned threads = 0) {
 	auto world = std::make_unique<World>(w, h, threads);
 	std::string err;
-	if (!world->load_materials(read_file(ALX_MATERIALS_PATH), err)) {
+	if (!load_library(*world, library_texts(), err)) {
 		std::printf("  materials failed to load: %s\n", err.c_str());
 		std::exit(2);
 	}
@@ -111,6 +130,53 @@ int main() {
 			 World bad(256, 128);
 			 CHECK(!bad.load_materials("[[material]]\nname = \"x\"\nphase = \"solid\"\nmelt_into = \"nope\"\n", err));
 			 CHECK(err.find("nope") != std::string::npos);
+		 } },
+		{ "substance ids are stable across edits", [] {
+			 auto w = make_world();
+			 MatId honey = id(*w, "honey"), sand = id(*w, "sand");
+			 w->set_cell(10, 127, sand);
+			 w->set_cell(20, 127, honey);
+			 // Drop honey from the library and rename sand: ids must not shift.
+			 std::vector<std::string> texts;
+			 for (auto &t : library_texts()) {
+				 if (t.find("name = \"honey\"") != std::string::npos) continue;
+				 std::string s = t;
+				 auto at = s.find("name = \"sand\"");
+				 if (at != std::string::npos) s.replace(at, 13, "name = \"dune\"");
+				 texts.push_back(s);
+			 }
+			 std::string err;
+			 bool ok = load_library(*w, texts, err);
+			 CHECK(ok);
+			 if (!ok) std::printf("    %s\n", err.c_str());
+			 CHECK(w->materials().find("dune") == sand);
+			 CHECK(w->materials().find("honey") == kNoMat);
+			 CHECK(w->material_at(10, 127) == sand);
+			 CHECK(w->material_at(20, 127) == kEmpty); // deleted substance becomes air
+			 // Two files claiming one id is an error.
+			 World probe(256, 128);
+			 std::vector<std::string_view> dup = { "name = \"a\"\nid = 5\nphase = \"solid\"\n", "name = \"b\"\nid = 5\nphase = \"solid\"\n" };
+			 CHECK(!probe.load_library(dup, "", err));
+			 CHECK(err.find("share id") != std::string::npos);
+		 } },
+		{ "steam bubbles rise through water", [] {
+			 auto w = make_world();
+			 MatId water = id(*w, "water"), steam = id(*w, "steam"), stone = id(*w, "stone");
+			 for (int y = 60; y < 128; y++) { w->set_cell(40, y, stone); w->set_cell(61, y, stone); }
+			 for (int y = 80; y < 128; y++)
+				 for (int x = 41; x < 61; x++) w->set_cell(x, y, water, 99.0f); // hot water, 48 deep
+			 for (int x = 48; x < 54; x++) w->set_cell(x, 126, steam, 110.0f); // bubbles at the bottom
+			 run(*w, 40);
+			 int above = 0, in_water = 0;
+			 for (int y = 0; y < 128; y++)
+				 for (int x = 0; x < 256; x++) {
+					 if (w->material_at(x, y) != steam) continue;
+					 if (y < 80) above++; else in_water++;
+				 }
+			 std::printf("    steam above the water %d, still in it %d\n", above, in_water);
+			 // In 40 ticks the bubbles should have crossed 46 cells of water
+			 // (some condense in the cooler air above, which is fine).
+			 CHECK(in_water <= 1);
 		 } },
 		{ "sand falls and piles", [] {
 			 auto w = make_world();

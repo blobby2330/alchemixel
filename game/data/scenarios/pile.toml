@@ -1,0 +1,20 @@
+name = "Pile"
+order = 2
+description = "Poured onto a flat floor. Powders show their slope, liquids spread, gases rise."
+image = "pile.png"
+
+[legend]
+"#808080" = "stone"
+"#3070c0" = "water"
+"#6b5520" = "oil"
+"#e0a020" = "honey"
+"#ff3010" = "hotplate"
+"#ff00ff" = "slot_a"
+"#00ffff" = "slot_b"
+
+[[spout]]
+substance = "slot_a"
+x = 128
+y = 4
+radius = 1
+ticks = 360

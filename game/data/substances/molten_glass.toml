@@ -1,0 +1,13 @@
+name = "molten_glass"
+id = 15
+phase = "liquid"
+density = 2400
+dispersion = 2
+viscosity = 0.85
+conductivity = 0.3
+heat_capacity = 4
+spawn_temp = 1100
+freeze_below = 850
+freeze_into = "glass"
+glow = 0.8
+colors = ["#ffb35c", "#ffc070", "#f5a64c", "#ffcb85"]

@@ -40,7 +40,8 @@ if(ALX_BUILD_TESTS)
   set_target_properties(alx_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
   target_link_libraries(alx_tests PRIVATE alx_sim)
   target_compile_definitions(alx_tests PRIVATE
-    ALX_MATERIALS_PATH="${CMAKE_CURRENT_SOURCE_DIR}/game/data/materials.toml")
+    ALX_SUBSTANCES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/game/data/substances"
+    ALX_REACTIONS_PATH="${CMAKE_CURRENT_SOURCE_DIR}/game/data/reactions.toml")
   add_test(NAME sim COMMAND alx_tests)
 endif()
 
@@ -55,6 +56,7 @@ if(ALX_BUILD_GDEXTENSION)
     gdext/src/sim_world.cpp
   )
   target_link_libraries(alchemixel PRIVATE alx_sim godot-cpp)
+  target_include_directories(alchemixel PRIVATE extern)
   set(ALX_BIN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/game/bin")
   set_target_properties(alchemixel PROPERTIES
     PREFIX ""

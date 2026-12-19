@@ -1,0 +1,13 @@
+name = "Fire"
+order = 6
+description = "A block of it on a 450 °C hot plate, in open air. Shows ignition, burn time and what is left."
+image = "fire.png"
+
+[legend]
+"#808080" = "stone"
+"#3070c0" = "water"
+"#6b5520" = "oil"
+"#e0a020" = "honey"
+"#ff3010" = "hotplate"
+"#ff00ff" = "slot_a"
+"#00ffff" = "slot_b"

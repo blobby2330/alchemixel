@@ -1,0 +1,6 @@
+name = "salt"
+id = 6
+phase = "powder"
+density = 2100
+conductivity = 0.2
+colors = ["#eeeae4", "#e4dfd8", "#f6f3ee", "#dcd6ce"]

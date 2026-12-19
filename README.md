@@ -15,7 +15,9 @@ through GDExtension.
 | `sim/tests/` | Headless tests and a small benchmark (`alx_tests`). |
 | `gdext/` | The GDExtension: exposes the sim to Godot as `SimWorld`. |
 | `game/` | The Godot project. Open `game/project.godot`. |
-| `game/data/materials.toml` | Materials and reactions. Hot-reloaded while the game runs. |
+| `game/data/substances/` | One TOML file per substance. Edited by the substance designer; hand edits hot-reload too. |
+| `game/data/reactions.toml` | Reactions between substances. Hot-reloaded. |
+| `game/data/scenarios/` | Test bench scenarios: a PNG plus a few lines of TOML each. |
 | `game/data/vessels.toml` | Vessel types and how vessels feel (follow, sloshing, tilt). Hot-reloaded. |
 | `game/vessels/` | Vessel masks: white pixels = glass wall. Placeholder shapes. |
 | `game/shaders/cells.gdshader` | Turns cell data into color (placeholder look). |
@@ -47,7 +49,8 @@ Run the tests:
 build\tests\Release\alx_tests.exe
 ```
 
-Then open `game/project.godot` in Godot and press F5.
+Then open `game/project.godot` in Godot and press F5. That opens the Devkit:
+F1 is the sandbox, F2 the substance designer.
 
 On Linux or macOS the same commands work without the `-G` and `-A` flags.
 
@@ -69,29 +72,59 @@ game (not the editor) and build again.
 | Shift + left mouse | Paint only into empty cells |
 | Right mouse | Erase |
 | Mouse wheel | Brush size (when not holding a vessel) |
+| Middle mouse | Pick the substance under the mouse into the brush and open it in the designer |
 | A / D or arrows | Pan around the ring (it wraps) |
 | W / S | Pan up and down |
 | Space | Pause |
 | . | Step one tick (pauses) |
 | O | Cycle overlay: none, temperature, chunk activity |
-| R | Reload materials (also automatic when the file changes) |
+| R | Reload vessels.toml (substances reload by themselves) |
+| F1 / F2 | Switch between the sandbox and the substance designer |
 | X | Reset the world |
 
 ## Making substances
 
-Everything about a material is data in `game/data/materials.toml`: phase,
-density, viscosity, heat, melting, boiling, burning, lifetime, colors and
-essences. Reactions are rules of the form "a next to b becomes a_into and
-b_into". Save the file while the sandbox runs and it reloads. Errors show in red
-in the top-left corner.
+Open the substance designer with F2. The shelf on the left lists every
+substance (search by name or by tag: solid, powder, liquid, gas, flammable,
+glowing, essence; the arrow collapses it). The middle is the test bench, a
+small world of its own that replays a scenario with the selected substance in
+it. The inspector on the right edits behavior (phase, flow, heat, state
+changes, burning, lifetime, essences) and look (colors, glow, label). Every
+edit applies at once to the bench and to the sandbox; a dot marks fields that
+differ from the saved file, and the arrow next to it resets a field to its
+default.
 
-Add new materials at the end of the file: cells store material ids by position.
+| Input | Action |
+| --- | --- |
+| Left / right mouse on the bench | Paint the selected substance / erase |
+| Mouse wheel on the bench | Brush size |
+| Space, `.`, R | Pause, step one tick, restart the scenario |
+| Ctrl+Z, Ctrl+Shift+Z | Undo, redo (renames and deletes too) |
+| Ctrl+S | Save |
+
+Saving writes one file per substance to `game/data/substances/` with only the
+fields that differ from the defaults. Each file carries a stable `id`, which is
+what cells store, so renaming, reordering or deleting a substance never shifts
+another one (cells of a deleted substance become air). Renaming updates every
+reference to it. A substance cannot be deleted while something still names it.
+The designer rewrites a file only when you saved an edit to it, and comments in
+a rewritten file are not kept; the field explanations live in the designer's
+tooltips and in `game/scripts/substance_schema.gd`.
+
+You can still edit the files by hand: they hot-reload, unless the same
+substance has unsaved edits in the designer.
+
+Reactions ("a next to b becomes a_into and b_into") are in
+`game/data/reactions.toml` and show, read-only for now, on the Reactions tab.
+
+Scenarios are described in `game/data/scenarios/README.md`.
 
 ## Tests
 
-`alx_tests` runs scripted experiments (sand piles, oil floats on water, salt
-dissolves, sealed oil does not burn, the ring wraps, results are identical on
-any thread count) and a small benchmark. Add a test whenever you add a rule you
+`alx_tests` runs scripted experiments (sand piles, oil floats on water, steam
+bubbles rise through water, salt dissolves, sealed oil does not burn, substance
+ids survive renames and deletes, the ring wraps, results are identical on any
+thread count) and a small benchmark. Add a test whenever you add a rule you
 care about, so later changes cannot silently break it.
 
 ## Art and audio

@@ -32,6 +32,17 @@ inline void atomic_max(std::atomic<int> &a, int v) {
 	while (v > cur && !a.compare_exchange_weak(cur, v, std::memory_order_relaxed)) {}
 }
 
+// Chance per tick that a heavier fluid cell swaps down through a lighter one.
+// The relative difference (0..1) is scaled so that oil on water (15%) still
+// separates in a second or two, and very different fluids swap every tick.
+inline float buoyancy_chance(float heavy, float light) {
+	float rel = (heavy - light) / std::max(heavy, 1e-3f);
+	return std::clamp(0.05f + 1.6f * rel, 0.05f, 1.0f);
+}
+
+// Extra cells a gas bubble may climb through liquid in one tick.
+constexpr int kBubbleSteps = 2;
+
 using Clock = std::chrono::steady_clock;
 double ms_since(Clock::time_point t) {
 	return std::chrono::duration<double, std::milli>(Clock::now() - t).count();
@@ -69,11 +80,22 @@ bool World::load_materials(std::string_view toml_text, std::string &error) {
 	return true;
 }
 
+bool World::load_library(const std::vector<std::string_view> &substances, std::string_view reactions,
+		std::string &error) {
+	if (!mats_.load_library(substances, reactions, error)) return false;
+	on_materials_changed();
+	return true;
+}
+
 void World::on_materials_changed() {
 	fire_id_ = mats_.find("fire");
 	MatId limit = MatId(mats_.size());
-	for (auto &m : mat_) {
-		if (m >= limit) m = kEmpty;
+	for (size_t i = 0; i < mat_.size(); i++) {
+		MatId &m = mat_[i];
+		if (m >= limit || !mats_[m].present) {
+			m = kEmpty;
+			life_[i] = 0;
+		}
 	}
 	// Wake everything once so new rules apply.
 	for (int cy = 0; cy < ch_; cy++) {
@@ -332,11 +354,11 @@ void World::swap_cells(size_t a, size_t b) {
 }
 
 // Moves the cell at (x, y) to (nx, ny) by swapping. nx must already be wrapped.
-bool World::try_move(int x, int y, int nx, int ny) {
+bool World::try_move(int x, int y, int nx, int ny, bool stamp_displaced) {
 	size_t a = idx(x, y), b = idx(nx, ny);
 	swap_cells(a, b);
 	uint8_t stamp = uint8_t((tick_ & 0x7F) | 0x80);
-	stamp_[a] = stamp;
+	if (stamp_displaced) stamp_[a] = stamp;
 	stamp_[b] = stamp;
 	wake(x, y);
 	wake(nx, ny);
@@ -414,7 +436,10 @@ void World::update_cell(int x, int y, uint32_t &rng) {
 			else if (T < M.freeze_below) into = M.freeze_into;
 			break;
 		case Phase::Gas:
-			if (T < M.condense_below) into = M.condense_into;
+			if (T < M.condense_below) {
+				if (M.condense_chance >= 1.0f || rand01(rng) < M.condense_chance) into = M.condense_into;
+				else wake(x, y); // try again next tick
+			}
 			break;
 		default: break;
 	}
@@ -481,12 +506,18 @@ void World::update_cell(int x, int y, uint32_t &rng) {
 		if (Tm.phase == Phase::Solid || Tm.phase == Phase::Powder) return false;
 		if (stamp_[idx(tx, ty)] == stamp) return false;
 		if (along) {
+			// Buoyancy: the bigger the density difference, the more often the
+			// two swap. Anything moving into a gas goes at once; liquids
+			// settling through liquids (oil on water) and gas bubbles rising
+			// through liquid go at a rate set by how different they are.
 			if (!light_gas) {
 				if (M.density <= Tm.density) return false;
-				// Liquids settle through each other gradually.
-				return Tm.phase == Phase::Gas || rand01(rng) < 0.25f;
+				if (Tm.phase == Phase::Gas) return true;
+				return rand01(rng) < buoyancy_chance(M.density, Tm.density);
 			}
-			return M.density < Tm.density && (Tm.phase == Phase::Gas || rand01(rng) < 0.35f);
+			if (M.density >= Tm.density) return false;
+			if (Tm.phase == Phase::Gas) return rand01(rng) < 0.35f + 0.65f * (1.0f - M.density / Tm.density);
+			return rand01(rng) < buoyancy_chance(Tm.density, M.density);
 		}
 		return M.phase == Phase::Liquid && Tm.phase == Phase::Gas;
 	};
@@ -528,7 +559,21 @@ void World::update_cell(int x, int y, uint32_t &rng) {
 	{
 		int tx = wrap_x(x + fdx), ty = y + fdy;
 		if (displaceable(tx, ty, true)) {
+			const bool bubble = light_gas && mat_[idx(tx, ty)] != kEmpty && mats_[mat_[idx(tx, ty)]].phase == Phase::Liquid;
 			try_move(x, y, tx, ty);
+			// A gas bubble in liquid keeps climbing a few cells per tick, so
+			// boiling looks like boiling instead of a slow seep.
+			if (bubble) {
+				for (int k = 0; k < kBubbleSteps; k++) {
+					int ux = wrap_x(tx + fdx), uy = ty + fdy;
+					if (uy < 0 || uy >= h_) break;
+					MatId u = mat_[idx(ux, uy)];
+					if (u == kEmpty || mats_[u].phase != Phase::Liquid) break;
+					if (!displaceable(ux, uy, true)) break;
+					try_move(tx, ty, ux, uy);
+					tx = ux; ty = uy;
+				}
+			}
 			return;
 		}
 		// Chunks update in checkerboard passes, so the cells below may sit in
@@ -589,7 +634,12 @@ void World::update_cell(int x, int y, uint32_t &rng) {
 			if (displaceable(wrap_x(tx + fdx), ty + fdy, true)) break;
 		}
 		if (best > 0) {
-			try_move(x, y, wrap_x(x + sx * best), y + sy * best);
+			const int tx = wrap_x(x + sx * best), ty = y + sy * best;
+			// A liquid spreading sideways into a gas pushes the gas aside but
+			// leaves it its own turn. Otherwise water on both sides of a steam
+			// bubble bats it back and forth every tick and it never rises.
+			const bool into_gas = mat_[idx(tx, ty)] != kEmpty;
+			try_move(x, y, tx, ty, !into_gas);
 			return;
 		}
 	}

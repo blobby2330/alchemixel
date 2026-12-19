@@ -51,6 +51,11 @@ public:
 	// Replaces the material table from TOML text. Cells keep their ids, so
 	// reorder materials only by appending. Returns false and fills error on failure.
 	bool load_materials(std::string_view toml_text, std::string &error);
+	// Replaces the material table from a substance library (see
+	// MaterialTable::load_library). Ids are stable across reloads; cells of a
+	// substance that no longer exists become air.
+	bool load_library(const std::vector<std::string_view> &substances, std::string_view reactions,
+			std::string &error);
 
 	void step();
 	const StepStats &last_stats() const { return stats_; }
@@ -173,7 +178,8 @@ private:
 
 	void update_chunk(int cx, int cy, uint32_t rng_seed);
 	void update_cell(int x, int y, uint32_t &rng);
-	bool try_move(int x, int y, int nx, int ny);
+	// stamp_displaced = false lets whatever was at (nx, ny) still update this tick.
+	bool try_move(int x, int y, int nx, int ny, bool stamp_displaced = true);
 	void swap_cells(size_t a, size_t b);
 	void change_material(int x, int y, MatId into);
 	void heat_chunk(int cx, int cy);

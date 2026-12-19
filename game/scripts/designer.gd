@@ -1,0 +1,723 @@
+class_name Designer
+extends Control
+## The substance designer (Devkit workspace F2): a shelf of substances on the
+## left, the test bench in the middle and the inspector on the right. Every
+## edit applies at once to the bench and the sandbox; Save writes the files.
+
+signal send_to_sandbox(name: String)
+
+const SPEEDS := [0.25, 0.5, 1.0, 2.0, 4.0]
+const SHELF_W := 210
+const INSPECTOR_W := 400
+const EDITED := Color(1.0, 0.78, 0.3)
+
+var selected := ""
+var bench: Bench
+
+var _shelf: VBoxContainer
+var _shelf_toggle: Button
+var _search: LineEdit
+var _list: ItemList
+var _list_names: Array = []
+var _name_edit: LineEdit
+var _id_label: Label
+var _tabs: TabContainer
+var _behavior: VBoxContainer
+var _look: VBoxContainer
+var _reactions: VBoxContainer
+var _scroll: Array[ScrollContainer] = []
+var _undo_btn: Button
+var _redo_btn: Button
+var _save_btn: Button
+var _revert_btn: Button
+var _status: Label
+var _message := ""
+var _message_time := 0.0
+var _scenario_opt: OptionButton
+var _slot_b_box: HBoxContainer
+var _slot_b_opt: OptionButton
+var _play_btn: Button
+var _speed_opt: OptionButton
+var _bench_info: Label
+var _rows: Dictionary = {} ## field key -> dot Label (shows when edited since the last save)
+var _icons: Dictionary = {} ## substance name -> swatch texture
+
+
+func _ready() -> void:
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_build()
+	Substances.changed.connect(_on_library_changed)
+	Substances.show_requested.connect(func(n: String) -> void: select(n))
+	var names := Substances.names_sorted()
+	select("water" if Substances.has("water") else (names[0] if not names.is_empty() else ""))
+
+
+# ------------------------------------------------------------------ layout
+
+func _build() -> void:
+	var bg := ColorRect.new()
+	bg.color = Color(0.09, 0.08, 0.08)
+	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(bg)
+
+	var root := VBoxContainer.new()
+	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	root.offset_left = 8
+	root.offset_right = -8
+	root.offset_top = 44 # room for the Devkit's workspace tabs
+	root.offset_bottom = -6
+	add_child(root)
+
+	var body := HBoxContainer.new()
+	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	body.add_theme_constant_override("separation", 10)
+	root.add_child(body)
+
+	# Shelf.
+	var shelf_col := VBoxContainer.new()
+	body.add_child(shelf_col)
+	var shelf_head := HBoxContainer.new()
+	shelf_col.add_child(shelf_head)
+	_shelf_toggle = _button("◀", _toggle_shelf, "Collapse the shelf")
+	shelf_head.add_child(_shelf_toggle)
+	var shelf_title := Label.new()
+	shelf_title.text = "Substances"
+	shelf_head.add_child(shelf_title)
+	_shelf = VBoxContainer.new()
+	_shelf.custom_minimum_size.x = SHELF_W
+	_shelf.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	shelf_col.add_child(_shelf)
+	shelf_col.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_search = LineEdit.new()
+	_search.placeholder_text = "Search name or tag"
+	_search.clear_button_enabled = true
+	_search.tooltip_text = "Matches names and tags: solid, powder, liquid, gas, flammable, glowing, essence"
+	_search.text_changed.connect(func(_t: String) -> void: _fill_list())
+	_shelf.add_child(_search)
+	_list = ItemList.new()
+	_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_list.fixed_icon_size = Vector2i(16, 16)
+	_list.focus_mode = Control.FOCUS_NONE
+	_list.item_selected.connect(func(i: int) -> void: select(_list_names[i]))
+	_shelf.add_child(_list)
+	var shelf_btns := HBoxContainer.new()
+	_shelf.add_child(shelf_btns)
+	shelf_btns.add_child(_button("New", func() -> void: select(Substances.create("", self)), "Make a new substance"))
+	shelf_btns.add_child(_button("Duplicate", _duplicate, "Copy the selected substance"))
+	shelf_btns.add_child(_button("Delete", _delete, "Delete the selected substance (undo brings it back; nothing changes on disk until you save)"))
+
+	# Bench.
+	var center := VBoxContainer.new()
+	center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	body.add_child(center)
+	var bench_bar := HBoxContainer.new()
+	center.add_child(bench_bar)
+	var bench_title := Label.new()
+	bench_title.text = "Test bench"
+	bench_bar.add_child(bench_title)
+	_scenario_opt = OptionButton.new()
+	_scenario_opt.focus_mode = Control.FOCUS_NONE
+	_scenario_opt.tooltip_text = "Scenario. Scenarios live in data/scenarios: a PNG plus a few lines of TOML"
+	_scenario_opt.item_selected.connect(func(i: int) -> void:
+		bench.set_scenario(i)
+		_sync_bench_bar())
+	bench_bar.add_child(_scenario_opt)
+	_slot_b_box = HBoxContainer.new()
+	bench_bar.add_child(_slot_b_box)
+	var with_label := Label.new()
+	with_label.text = "with"
+	_slot_b_box.add_child(with_label)
+	_slot_b_opt = OptionButton.new()
+	_slot_b_opt.focus_mode = Control.FOCUS_NONE
+	_slot_b_opt.tooltip_text = "The second substance in this scenario"
+	_slot_b_opt.item_selected.connect(func(i: int) -> void:
+		bench.slot_b = _slot_b_opt.get_item_text(i)
+		bench.restart())
+	_slot_b_box.add_child(_slot_b_opt)
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bench_bar.add_child(spacer)
+	_play_btn = _button("Pause", _toggle_play, "Play or pause the bench (Space)")
+	bench_bar.add_child(_play_btn)
+	bench_bar.add_child(_button("Step", func() -> void:
+		bench.step_once()
+		_sync_bench_bar(), "Advance one tick (.)"))
+	bench_bar.add_child(_button("Restart", func() -> void: bench.restart(), "Start the scenario over (R). Same seed, so it replays the same way"))
+	_speed_opt = OptionButton.new()
+	_speed_opt.focus_mode = Control.FOCUS_NONE
+	for s in SPEEDS:
+		_speed_opt.add_item("%s×" % ("¼" if s == 0.25 else ("½" if s == 0.5 else str(int(s)))))
+	_speed_opt.select(2)
+	_speed_opt.tooltip_text = "Bench speed"
+	_speed_opt.item_selected.connect(func(i: int) -> void: bench.speed = SPEEDS[i])
+	bench_bar.add_child(_speed_opt)
+
+	bench = Bench.new()
+	bench.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	bench.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	center.add_child(bench)
+	_bench_info = Label.new()
+	_bench_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_bench_info.add_theme_color_override("font_color", Color(1, 1, 1, 0.7))
+	center.add_child(_bench_info)
+
+	# Inspector.
+	var insp := VBoxContainer.new()
+	insp.custom_minimum_size.x = INSPECTOR_W
+	body.add_child(insp)
+	var head := HBoxContainer.new()
+	insp.add_child(head)
+	_name_edit = LineEdit.new()
+	_name_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_name_edit.tooltip_text = "Name. Renaming updates every reference to it (press Enter)"
+	_name_edit.text_submitted.connect(func(t: String) -> void: _rename(t))
+	_name_edit.focus_exited.connect(func() -> void: _rename(_name_edit.text))
+	head.add_child(_name_edit)
+	_id_label = Label.new()
+	_id_label.tooltip_text = "Stable id: cells store this, so it never changes"
+	_id_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.5))
+	head.add_child(_id_label)
+	head.add_child(_button("Use in sandbox", func() -> void: send_to_sandbox.emit(selected), "Put this substance in the sandbox brush"))
+	_tabs = TabContainer.new()
+	_tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	insp.add_child(_tabs)
+	_behavior = _tab("Behavior")
+	_look = _tab("Look")
+	_reactions = _tab("Reactions")
+
+	# Footer.
+	var foot := HBoxContainer.new()
+	root.add_child(foot)
+	_undo_btn = _button("Undo", func() -> void: Substances.undo(), "Ctrl+Z")
+	_redo_btn = _button("Redo", func() -> void: Substances.redo(), "Ctrl+Shift+Z")
+	_save_btn = _button("Save", _save, "Write the edited substances to data/substances (Ctrl+S)")
+	_revert_btn = _button("Revert", func() -> void: Substances.revert(selected), "Put the selected substance back the way it was saved")
+	for b in [_undo_btn, _redo_btn, _revert_btn, _save_btn]:
+		foot.add_child(b)
+	_status = Label.new()
+	_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_status.clip_text = true
+	foot.add_child(_status)
+
+	_fill_scenarios()
+
+
+func _tab(title: String) -> VBoxContainer:
+	var scroll := ScrollContainer.new()
+	scroll.name = title
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_tabs.add_child(scroll)
+	_scroll.append(scroll)
+	var box := VBoxContainer.new()
+	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	box.add_theme_constant_override("separation", 6)
+	scroll.add_child(box)
+	return box
+
+
+func _button(text: String, cb: Callable, tip: String = "") -> Button:
+	var b := Button.new()
+	b.text = text
+	b.focus_mode = Control.FOCUS_NONE
+	b.tooltip_text = tip
+	b.pressed.connect(cb)
+	return b
+
+
+func _toggle_shelf() -> void:
+	_shelf.visible = not _shelf.visible
+	_shelf_toggle.text = "◀" if _shelf.visible else "▶"
+	_shelf_toggle.tooltip_text = "Collapse the shelf" if _shelf.visible else "Show the shelf"
+	_shelf_toggle.get_parent().get_child(1).visible = _shelf.visible
+
+
+# ------------------------------------------------------------------ selection
+
+func select(name: String) -> void:
+	if not Substances.has(name):
+		return
+	selected = name
+	bench.slot_a = name
+	if bench.slot_b.is_empty() or not Substances.has(bench.slot_b):
+		bench.slot_b = "water" if Substances.has("water") else name
+	bench.restart()
+	_fill_list()
+	_rebuild_inspector()
+	_sync_bench_bar()
+
+
+func _on_library_changed(origin: Object) -> void:
+	_icons.clear()
+	if not Substances.has(selected):
+		# Renamed or deleted (or undone): find a sensible neighbor.
+		var names := Substances.names_sorted()
+		selected = names[0] if not names.is_empty() else ""
+		bench.slot_a = selected
+	_fill_list()
+	if origin != self:
+		_rebuild_inspector()
+	else:
+		_refresh_dots()
+	_sync_bench_bar()
+
+
+func _fill_list() -> void:
+	var q := _search.text.strip_edges().to_lower()
+	_list.clear()
+	_list_names.clear()
+	for n in Substances.names_sorted():
+		if not q.is_empty() and not _matches(n, q):
+			continue
+		var label: String = n + ("  •" if Substances.is_dirty(n) else "")
+		_list.add_item(label, _icon(n))
+		_list.set_item_tooltip(_list.item_count - 1, "%s  (id %d)%s" % [n, int(Substances.get_value(n, "id")),
+			"\nunsaved edits" if Substances.is_dirty(n) else ""])
+		_list_names.append(n)
+		if n == selected:
+			_list.select(_list.item_count - 1)
+	for i in _list.item_count:
+		if _list_names[i] == selected:
+			_list.ensure_current_is_visible()
+
+
+func _matches(n: String, q: String) -> bool:
+	if q in n:
+		return true
+	var tags: PackedStringArray = [str(Substances.get_value(n, "phase"))]
+	if Substances.get_value(n, "ignite_above") != null:
+		tags.append("flammable")
+	if float(Substances.get_value(n, "glow")) > 0.0:
+		tags.append("glowing")
+	for e in Substances.get_value(n, "essences"):
+		if int(e) > 0:
+			tags.append("essence")
+			break
+	for t in tags:
+		if t.begins_with(q):
+			return true
+	return false
+
+
+func _icon(n: String) -> Texture2D:
+	if _icons.has(n):
+		return _icons[n]
+	var img := Image.create(16, 16, false, Image.FORMAT_RGBA8)
+	var cols: Array = Substances.get_value(n, "colors")
+	if cols.is_empty():
+		cols = ["#ff00ff"]
+	var bg := Color(0.11, 0.09, 0.07)
+	for y in 16:
+		for x in 16:
+			var c := Color.html(str(cols[(x / 4 + y / 4 * 3) % cols.size()]))
+			img.set_pixel(x, y, bg.lerp(Color(c, 1.0), c.a))
+	var tex := ImageTexture.create_from_image(img)
+	_icons[n] = tex
+	return tex
+
+
+# ------------------------------------------------------------------ inspector
+
+func _rebuild_inspector() -> void:
+	var scroll_pos: Array = []
+	for s in _scroll:
+		scroll_pos.append(s.scroll_vertical)
+	for box in [_behavior, _look, _reactions]:
+		for c in box.get_children():
+			c.queue_free()
+	_rows.clear()
+	if selected.is_empty():
+		return
+	_name_edit.text = selected
+	_name_edit.editable = selected != "empty"
+	_id_label.text = "id %d" % int(Substances.get_value(selected, "id"))
+	var phase := str(Substances.get_value(selected, "phase"))
+	for card in SubstanceSchema.BEHAVIOR_CARDS:
+		_add_card(_behavior, card, phase)
+	for card in SubstanceSchema.LOOK_CARDS:
+		_add_card(_look, card, phase)
+	_build_reactions()
+	_refresh_dots()
+	await get_tree().process_frame
+	for i in _scroll.size():
+		_scroll[i].scroll_vertical = scroll_pos[i]
+
+
+func _add_card(parent: VBoxContainer, card: String, phase: String) -> void:
+	var fields: Array = []
+	for f in SubstanceSchema.FIELDS:
+		if f.card == card and SubstanceSchema.shown_for(f, phase):
+			fields.append(f)
+	if fields.is_empty():
+		return
+	var fold := FoldableContainer.new()
+	fold.title = card
+	parent.add_child(fold)
+	var box := VBoxContainer.new()
+	fold.add_child(box)
+	for f in fields:
+		_add_row(box, f)
+
+
+func _add_row(box: VBoxContainer, f: Dictionary) -> void:
+	var key: String = f.key
+	if f.type == "essences":
+		_add_essence_rows(box, f)
+		return
+	var row := HBoxContainer.new()
+	row.tooltip_text = f.help
+	box.add_child(row)
+	var label := Label.new()
+	label.text = f.label
+	label.custom_minimum_size.x = 120
+	label.mouse_filter = Control.MOUSE_FILTER_PASS
+	label.tooltip_text = f.help
+	row.add_child(label)
+	var value: Variant = Substances.get_value(selected, key)
+	match f.type:
+		"float", "int", "temp":
+			var enabled := CheckBox.new()
+			var slider := HSlider.new()
+			var spin := SpinBox.new()
+			var is_int: bool = f.type == "int"
+			var step: float = f.get("step", 1.0 if is_int else 0.01)
+			if f.type == "temp":
+				step = 1.0
+			for r in [slider, spin]:
+				r.min_value = f.min
+				r.max_value = f.max
+				r.step = step
+				r.allow_greater = r == spin
+				r.allow_lesser = r == spin
+			slider.exp_edit = f.get("exp", false)
+			slider.custom_minimum_size.x = 100
+			slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			slider.focus_mode = Control.FOCUS_NONE
+			spin.custom_minimum_size.x = 92
+			spin.select_all_on_focus = true
+			var shown: float = float(value) if value != null else (float(f.min) if f.type == "temp" else float(f.default))
+			if f.type == "temp" and value == null:
+				shown = 100.0
+			slider.set_value_no_signal(shown)
+			spin.set_value_no_signal(shown)
+			var apply := func(v: float) -> void:
+				if f.type == "temp" and not enabled.button_pressed:
+					return
+				Substances.set_value(selected, key, int(v) if is_int else v, self)
+			slider.value_changed.connect(func(v: float) -> void:
+				spin.set_value_no_signal(v)
+				apply.call(v))
+			spin.value_changed.connect(func(v: float) -> void:
+				slider.set_value_no_signal(v)
+				apply.call(v))
+			if f.type == "temp":
+				enabled.button_pressed = value != null
+				enabled.focus_mode = Control.FOCUS_NONE
+				enabled.text = "on"
+				enabled.tooltip_text = "Off = never"
+				slider.editable = value != null
+				spin.editable = value != null
+				enabled.toggled.connect(func(on: bool) -> void:
+					slider.editable = on
+					spin.editable = on
+					Substances.set_value(selected, key, spin.value if on else null, self))
+				row.add_child(enabled)
+			row.add_child(slider)
+			row.add_child(spin)
+		"bool":
+			var cb := CheckBox.new()
+			cb.button_pressed = bool(value)
+			cb.text = "on"
+			cb.focus_mode = Control.FOCUS_NONE
+			cb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			cb.toggled.connect(func(on: bool) -> void: Substances.set_value(selected, key, on, self))
+			row.add_child(cb)
+		"phase":
+			var opt := OptionButton.new()
+			opt.focus_mode = Control.FOCUS_NONE
+			opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			for p in SubstanceSchema.PHASES:
+				opt.add_item(p)
+			opt.select(maxi(0, SubstanceSchema.PHASES.find(str(value))))
+			opt.disabled = selected == "empty"
+			# The cards shown depend on the phase: rebuild after the change.
+			opt.item_selected.connect(func(i: int) -> void: Substances.set_value(selected, key, SubstanceSchema.PHASES[i], null))
+			row.add_child(opt)
+		"material":
+			var opt := OptionButton.new()
+			opt.focus_mode = Control.FOCUS_NONE
+			opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			opt.add_item("(none)")
+			var names := Substances.names_sorted()
+			for n in names:
+				opt.add_item(n)
+			var at := names.find(str(value))
+			opt.select(at + 1)
+			opt.item_selected.connect(func(i: int) -> void:
+				Substances.set_value(selected, key, "" if i == 0 else opt.get_item_text(i), self))
+			row.add_child(opt)
+		"colors":
+			_add_color_row(row, key, value)
+		"text":
+			var le := LineEdit.new()
+			le.text = str(value)
+			le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			le.placeholder_text = "Do not drink after midnight."
+			le.text_changed.connect(func(t: String) -> void: Substances.set_value(selected, key, t, self))
+			row.add_child(le)
+	_finish_row(row, key)
+
+
+func _finish_row(row: HBoxContainer, key: String) -> void:
+	var dot := Label.new()
+	dot.text = "●"
+	dot.add_theme_color_override("font_color", EDITED)
+	dot.tooltip_text = "Edited since the last save"
+	dot.mouse_filter = Control.MOUSE_FILTER_PASS
+	row.add_child(dot)
+	var reset := Button.new()
+	reset.text = "↺"
+	reset.flat = true
+	reset.focus_mode = Control.FOCUS_NONE
+	reset.tooltip_text = "Back to the default (removes the line from the file)"
+	reset.pressed.connect(func() -> void: Substances.set_value(selected, key, null, null))
+	row.add_child(reset)
+	_rows[key] = dot
+
+
+func _add_essence_rows(box: VBoxContainer, f: Dictionary) -> void:
+	var value: Array = Substances.get_value(selected, "essences")
+	for i in 4:
+		var row := HBoxContainer.new()
+		row.tooltip_text = f.help
+		box.add_child(row)
+		var label := Label.new()
+		label.text = Substances.essence_names[i]
+		label.custom_minimum_size.x = 120
+		row.add_child(label)
+		var slider := HSlider.new()
+		var spin := SpinBox.new()
+		for r in [slider, spin]:
+			r.min_value = 0
+			r.max_value = 255
+			r.step = 1
+		slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		slider.focus_mode = Control.FOCUS_NONE
+		spin.custom_minimum_size.x = 92
+		slider.set_value_no_signal(value[i])
+		spin.set_value_no_signal(value[i])
+		var apply := func(v: float) -> void:
+			var e: Array = Substances.get_value(selected, "essences").duplicate()
+			e[i] = int(v)
+			Substances.set_value(selected, "essences", e, self)
+		slider.value_changed.connect(func(v: float) -> void:
+			spin.set_value_no_signal(v)
+			apply.call(v))
+		spin.value_changed.connect(func(v: float) -> void:
+			slider.set_value_no_signal(v)
+			apply.call(v))
+		row.add_child(slider)
+		row.add_child(spin)
+		if i == 3:
+			_finish_row(row, "essences")
+
+
+func _add_color_row(row: HBoxContainer, key: String, value: Variant) -> void:
+	var cols: Array = value if value is Array else []
+	for i in cols.size():
+		var pick := ColorPickerButton.new()
+		pick.custom_minimum_size = Vector2(36, 24)
+		pick.color = Color.html(str(cols[i]))
+		pick.edit_alpha = true
+		pick.focus_mode = Control.FOCUS_NONE
+		pick.color_changed.connect(func(c: Color) -> void:
+			var now: Array = Substances.get_value(selected, key).duplicate()
+			if i < now.size():
+				now[i] = "#" + c.to_html(c.a < 0.999)
+				Substances.set_value(selected, key, now, self)
+				_icons.erase(selected))
+		row.add_child(pick)
+	if cols.size() < 4:
+		row.add_child(_button("+", func() -> void:
+			var now: Array = Substances.get_value(selected, key).duplicate()
+			now.append(now.back() if not now.is_empty() else "#808080")
+			Substances.set_value(selected, key, now, null), "Add a color"))
+	if cols.size() > 1:
+		row.add_child(_button("−", func() -> void:
+			var now: Array = Substances.get_value(selected, key).duplicate()
+			now.pop_back()
+			Substances.set_value(selected, key, now, null), "Remove the last color"))
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(spacer)
+
+
+func _build_reactions() -> void:
+	var list := Substances.reactions_involving(selected)
+	var intro := Label.new()
+	intro.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	intro.text = "Reactions that involve %s. Editing them here comes with the reactions tools; for now edit data/reactions.toml, which reloads while this runs." % selected
+	intro.add_theme_color_override("font_color", Color(1, 1, 1, 0.6))
+	_reactions.add_child(intro)
+	if list.is_empty():
+		var none := Label.new()
+		none.text = "None yet."
+		_reactions.add_child(none)
+	for r in list:
+		var l := Label.new()
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		var after: PackedStringArray = []
+		after.append(str(r.get("a_into", r.a)))
+		after.append(str(r.get("b_into", r.b)))
+		var extra: PackedStringArray = ["%d%% per tick" % int(round(float(r.get("chance", 1.0)) * 100.0))]
+		if r.has("heat"):
+			extra.append("%+d °C" % int(r.heat))
+		if r.has("min_temp"):
+			extra.append("above %d °C" % int(r.min_temp))
+		l.text = "%s\n    %s touching %s → %s + %s   (%s)" % [str(r.get("name", "")), r.a, r.b, after[0], after[1], ", ".join(extra)]
+		_reactions.add_child(l)
+
+
+func _refresh_dots() -> void:
+	for key in _rows:
+		var dot: Label = _rows[key]
+		if is_instance_valid(dot):
+			dot.modulate.a = 1.0 if Substances.is_field_edited(selected, key) else 0.0
+
+
+# ------------------------------------------------------------------ actions
+
+func _rename(t: String) -> void:
+	if selected.is_empty() or t == selected:
+		return
+	var old := selected
+	var e := Substances.rename(old, t, self)
+	if not e.is_empty():
+		_say(e)
+		_name_edit.text = selected
+		return
+	selected = t.strip_edges().to_lower().replace(" ", "_")
+	bench.slot_a = selected
+	if bench.slot_b == old:
+		bench.slot_b = selected
+	_rebuild_inspector()
+	_fill_list()
+
+
+func _duplicate() -> void:
+	if not selected.is_empty():
+		select(Substances.create(selected, self))
+
+
+func _delete() -> void:
+	var e := Substances.delete(selected, self)
+	if not e.is_empty():
+		_say(e)
+		return
+	_say("Deleted. Undo brings it back; the file goes away when you save.")
+	var names := Substances.names_sorted()
+	if not names.is_empty():
+		select(names[0])
+
+
+func _save() -> void:
+	var e := Substances.save()
+	_say(e if not e.is_empty() else "Saved.")
+	_fill_list()
+	_refresh_dots()
+
+
+func _toggle_play() -> void:
+	bench.paused = not bench.paused
+	_sync_bench_bar()
+
+
+func _say(text: String) -> void:
+	_message = text
+	_message_time = 6.0
+
+
+# ------------------------------------------------------------------ bench bar
+
+func _fill_scenarios() -> void:
+	_scenario_opt.clear()
+	for s in bench.scenarios:
+		_scenario_opt.add_item(str(s.get("name", s.id)))
+	if bench.scenarios.size() > 0:
+		_scenario_opt.select(bench.scenario_index)
+
+
+func _sync_bench_bar() -> void:
+	if bench.scenario_index < _scenario_opt.item_count:
+		_scenario_opt.select(bench.scenario_index)
+	_play_btn.text = "Play" if bench.paused else "Pause"
+	_slot_b_box.visible = bench.scenario_uses_slot_b()
+	_slot_b_opt.clear()
+	var names := Substances.names_sorted()
+	for n in names:
+		_slot_b_opt.add_item(n)
+	var at := names.find(bench.slot_b)
+	if at >= 0:
+		_slot_b_opt.select(at)
+
+
+func _process(delta: float) -> void:
+	if not is_visible_in_tree():
+		return
+	_undo_btn.disabled = not Substances.can_undo()
+	_redo_btn.disabled = not Substances.can_redo()
+	var dirty := Substances.dirty_count()
+	_save_btn.text = "Save (%d)" % dirty if dirty > 0 else "Save"
+	_save_btn.disabled = dirty == 0
+	_revert_btn.disabled = selected.is_empty() or not Substances.is_dirty(selected)
+	_message_time -= delta
+	if not Substances.error.is_empty():
+		_status.text = "Error: " + Substances.error
+		_status.add_theme_color_override("font_color", Color(1, 0.45, 0.4))
+	elif not bench.error.is_empty():
+		_status.text = "Bench: " + bench.error
+		_status.add_theme_color_override("font_color", Color(1, 0.45, 0.4))
+	else:
+		_status.text = _message if _message_time > 0.0 else "Edits apply at once to the bench and the sandbox. Save writes them to data/substances."
+		_status.add_theme_color_override("font_color", Color(1, 1, 1, 0.65))
+	var desc := str(bench.scenario().get("description", ""))
+	var hover := bench.hover_text()
+	_bench_info.text = desc + ("\n" + hover if not hover.is_empty() else "\nLMB paints %s, RMB erases, wheel sets brush size (%d)." % [selected, bench.brush_radius])
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if not is_visible_in_tree() or not (event is InputEventKey) or not event.pressed:
+		return
+	var focus := get_viewport().gui_get_focus_owner()
+	var typing := focus is LineEdit or focus is TextEdit
+	var k: InputEventKey = event
+	if k.ctrl_pressed or k.meta_pressed:
+		match k.physical_keycode:
+			KEY_S:
+				_save()
+			KEY_Z:
+				if k.shift_pressed:
+					Substances.redo()
+				else:
+					Substances.undo()
+			KEY_Y:
+				Substances.redo()
+			_:
+				return
+		get_viewport().set_input_as_handled()
+		return
+	if typing or k.echo:
+		return
+	match k.physical_keycode:
+		KEY_SPACE:
+			_toggle_play()
+		KEY_R:
+			bench.restart()
+		KEY_PERIOD:
+			bench.step_once()
+			_sync_bench_bar()
+		_:
+			return
+	get_viewport().set_input_as_handled()

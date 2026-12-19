@@ -5,6 +5,11 @@
 
 #include <algorithm>
 #include <cstring>
+#include <string>
+
+#define TOML_EXCEPTIONS 0
+#define TOML_HEADER_ONLY 1
+#include "toml.hpp"
 
 using namespace godot;
 
@@ -25,6 +30,62 @@ String SimWorld::load_materials(const String &toml_text) {
 		return String::utf8(err.c_str());
 	}
 	return "";
+}
+
+String SimWorld::load_substances(const PackedStringArray &substance_texts, const String &reactions_text) {
+	if (!world_) return "create() the world first";
+	std::vector<CharString> keep;
+	keep.reserve(size_t(substance_texts.size()));
+	std::vector<std::string_view> views;
+	for (int64_t i = 0; i < substance_texts.size(); i++) {
+		keep.push_back(substance_texts[i].utf8());
+		views.emplace_back(keep.back().get_data(), size_t(keep.back().length()));
+	}
+	CharString rx = reactions_text.utf8();
+	std::string err;
+	if (!world_->load_library(views, std::string_view(rx.get_data(), size_t(rx.length())), err)) {
+		return String::utf8(err.c_str());
+	}
+	return "";
+}
+
+namespace {
+
+Variant toml_to_variant(const toml::node &n) {
+	if (auto t = n.as_table()) {
+		Dictionary d;
+		for (auto &&[k, v] : *t) d[String::utf8(std::string(k.str()).c_str())] = toml_to_variant(v);
+		return d;
+	}
+	if (auto a = n.as_array()) {
+		Array out;
+		for (auto &v : *a) out.push_back(toml_to_variant(v));
+		return out;
+	}
+	if (auto s = n.value_exact<std::string>()) return String::utf8(s->c_str());
+	if (auto i = n.value_exact<int64_t>()) return *i;
+	if (auto f = n.value_exact<double>()) return *f;
+	if (auto b = n.value_exact<bool>()) return *b;
+	return Variant();
+}
+
+} // namespace
+
+Dictionary SimWorld::parse_toml(const String &text) const {
+	Dictionary out;
+	CharString utf8 = text.utf8();
+	toml::parse_result parsed = toml::parse(std::string_view(utf8.get_data(), size_t(utf8.length())));
+	if (!parsed) {
+		const auto &e = parsed.error();
+		out["ok"] = false;
+		out["data"] = Dictionary();
+		out["error"] = String::utf8(std::string(e.description()).c_str()) + " (line " + String::num_int64(e.source().begin.line) + ")";
+		return out;
+	}
+	out["ok"] = true;
+	out["data"] = toml_to_variant(parsed.table());
+	out["error"] = "";
+	return out;
 }
 
 void SimWorld::step() {
@@ -226,6 +287,8 @@ int SimWorld::get_chunk_size() const { return alx::kChunkSize; }
 void SimWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("create", "width", "height", "threads"), &SimWorld::create, DEFVAL(0));
 	ClassDB::bind_method(D_METHOD("load_materials", "toml_text"), &SimWorld::load_materials);
+	ClassDB::bind_method(D_METHOD("load_substances", "substance_texts", "reactions_text"), &SimWorld::load_substances);
+	ClassDB::bind_method(D_METHOD("parse_toml", "text"), &SimWorld::parse_toml);
 	ClassDB::bind_method(D_METHOD("step"), &SimWorld::step);
 	ClassDB::bind_method(D_METHOD("paint", "x", "y", "radius", "material", "only_empty"), &SimWorld::paint, DEFVAL(false));
 	ClassDB::bind_method(D_METHOD("heat", "x", "y", "radius", "delta"), &SimWorld::heat);

@@ -1,0 +1,6 @@
+name = "ash"
+id = 7
+phase = "powder"
+density = 500
+conductivity = 0.05
+colors = ["#4a4643", "#55504c", "#3f3b39", "#5d5854"]

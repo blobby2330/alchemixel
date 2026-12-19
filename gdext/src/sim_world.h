@@ -26,6 +26,13 @@ public:
 	bool create(int width, int height, int threads);
 	// Returns "" on success, otherwise the error message.
 	String load_materials(const String &toml_text);
+	// Loads a substance library: one TOML text per substance plus the
+	// reactions text. Ids come from the files and stay stable. Returns "" on
+	// success, otherwise the error message (the old table stays in use).
+	String load_substances(const PackedStringArray &substance_texts, const String &reactions_text);
+	// Parses any TOML text into Godot values: {ok, data (Dictionary), error}.
+	// Tables become Dictionaries, arrays Arrays. Usable without create().
+	Dictionary parse_toml(const String &text) const;
 
 	void step();
 	void paint(int x, int y, int radius, int material, bool only_empty);
@@ -57,6 +64,7 @@ public:
 	PackedInt32Array get_vessel_ids() const;
 	int get_vessel_lost_cells() const;
 
+	// Index = material id. Unused ids (deleted substances) are "".
 	PackedStringArray get_material_names() const;
 	int find_material(const String &name) const;
 	Dictionary get_cell_info(int x, int y) const;

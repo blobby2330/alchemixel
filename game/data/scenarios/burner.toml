@@ -1,0 +1,20 @@
+name = "Burner"
+order = 3
+description = "A round flask of it sits on a 450 °C hot plate. Shows heating, boiling, melting and burning."
+image = "burner.png"
+
+[legend]
+"#808080" = "stone"
+"#3070c0" = "water"
+"#6b5520" = "oil"
+"#e0a020" = "honey"
+"#ff3010" = "hotplate"
+"#ff00ff" = "slot_a"
+"#00ffff" = "slot_b"
+
+[[vessel]]
+type = "round flask"
+x = 128
+y = 76
+fill = "slot_a"
+level = 0.55

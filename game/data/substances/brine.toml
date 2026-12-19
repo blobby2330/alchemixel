@@ -1,0 +1,10 @@
+name = "brine"
+id = 10
+phase = "liquid"
+density = 1200
+dispersion = 4
+conductivity = 0.4
+heat_capacity = 4
+boil_above = 105
+boil_into = "steam"
+colors = ["#4f86a8cc", "#5590b2cc", "#4a7f9fcc", "#5a93b4cc"]

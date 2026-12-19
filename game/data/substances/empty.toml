@@ -1,0 +1,5 @@
+# Air. Only its heat and look can be changed. Its id is always 0.
+name = "empty"
+id = 0
+conductivity = 0.05
+colors = ["#1c1612", "#1e1713", "#1b1511", "#1f1814"]
