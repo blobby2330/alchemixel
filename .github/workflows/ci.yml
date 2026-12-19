@@ -6,9 +6,9 @@ name: CI
 # hundred frames to catch script errors and a GDExtension that fails to load.
 #
 # godot-cpp is most of the compile time. A compiler cache (ccache on Linux,
-# sccache on Windows) keeps repeat builds to a minute or two; the cache is
-# keyed by the godot-cpp commit, so bumping the submodule pays the full build
-# once.
+# sccache on Windows) keeps repeat builds to a minute or two. The cache is
+# keyed by the commits of all submodules (godot-cpp, and Box2D once it lands),
+# so bumping one pays for a fuller build once.
 
 on:
   push:
@@ -47,19 +47,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          submodules: true
+          submodules: recursive
 
-      - name: godot-cpp commit
-        id: gdcpp
+      - name: Submodule commits
+        id: subs
         shell: bash
-        run: echo "sha=$(git rev-parse HEAD:extern/godot-cpp)" >> "$GITHUB_OUTPUT"
+        run: echo "hash=$(git submodule status --recursive | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
       - name: Compiler cache
         uses: hendrikmuhs/ccache-action@v1.2
         with:
           variant: ${{ matrix.cache }}
-          key: ${{ matrix.os }}-gdcpp-${{ steps.gdcpp.outputs.sha }}
-          restore-keys: ${{ matrix.os }}-gdcpp-
+          key: ${{ matrix.os }}-subs-${{ steps.subs.outputs.hash }}
+          restore-keys: ${{ matrix.os }}-subs-
           max-size: 500M
 
       - name: Set up MSVC
@@ -80,6 +80,7 @@ jobs:
         run: >
           cmake -B build -G Ninja
           -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_C_COMPILER_LAUNCHER=${{ matrix.cache }}
           -DCMAKE_CXX_COMPILER_LAUNCHER=${{ matrix.cache }}
 
       - name: Build
