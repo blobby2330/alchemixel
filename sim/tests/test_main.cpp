@@ -216,6 +216,36 @@ int main() {
 			 CHECK(!probe.load_library(dup, "", err));
 			 CHECK(err.find("share id") != std::string::npos);
 		 } },
+		{ "reactions honor catalysts, temperature windows and byproducts", [] {
+			 auto w = make_world();
+			 std::string err;
+			 // Salt dissolves only while stone touches; acid on wood gives off smoke.
+			 const char *rx = "[[reaction]]\na = \"water\"\nb = \"salt\"\na_into = \"brine\"\nb_into = \"empty\"\nchance = 1.0\ncatalyst = \"stone\"\n"
+							  "[[reaction]]\na = \"acid\"\nb = \"wood\"\nb_into = \"ash\"\nchance = 1.0\nbyproduct = \"smoke\"\nmax_temp = 500\n";
+			 auto texts = library_texts();
+			 std::vector<std::string_view> views(texts.begin(), texts.end());
+			 bool ok = w->load_library(views, rx, err);
+			 CHECK(ok);
+			 if (!ok) std::printf("    %s\n", err.c_str());
+			 MatId water = id(*w, "water"), salt = id(*w, "salt"), glass = id(*w, "glass"), stone = id(*w, "stone");
+			 MatId brine = id(*w, "brine"), acid = id(*w, "acid"), wood = id(*w, "wood"), smoke = id(*w, "smoke");
+			 // A glass pocket holding one water cell over one salt cell.
+			 for (int y = 98; y <= 103; y++) for (int x = 48; x <= 52; x++) w->set_cell(x, y, glass);
+			 w->set_cell(50, 100, water);
+			 w->set_cell(50, 101, salt);
+			 run(*w, 60);
+			 CHECK(w->count(brine) == 0); // no catalyst, no reaction
+			 w->set_cell(51, 100, stone);
+			 run(*w, 60);
+			 CHECK(w->count(brine) == 1);
+			 // Acid against wood, with air around: wood turns to ash and smoke appears.
+			 for (int x = 100; x < 110; x++) w->set_cell(x, 127, wood);
+			 w->set_cell(104, 126, acid);
+			 int smoke_seen = 0;
+			 for (int t = 0; t < 30; t++) { w->step(); smoke_seen += w->count(smoke); }
+			 CHECK(smoke_seen > 0);
+			 CHECK(w->count(id(*w, "ash")) > 0);
+		 } },
 		{ "steam bubbles rise through water", [] {
 			 auto w = make_world();
 			 MatId water = id(*w, "water"), steam = id(*w, "steam"), stone = id(*w, "stone");

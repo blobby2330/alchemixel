@@ -40,6 +40,29 @@ inline float buoyancy_chance(float heavy, float light) {
 	return std::clamp(0.05f + 1.6f * rel, 0.05f, 1.0f);
 }
 
+// Smooth value noise in 0..255, wrapping in x with period w (a multiple of 8).
+inline float lattice(int lx, int ly, int period) {
+	lx %= period;
+	if (lx < 0) lx += period;
+	return float(hash32(uint32_t(lx) * 73856093u ^ uint32_t(ly) * 19349663u) & 0xFFFF) / 65535.0f;
+}
+inline float value_noise(int x, int y, int cell, int w) {
+	int lx = x / cell, ly = y / cell;
+	float fx = float(x % cell) / float(cell), fy = float(y % cell) / float(cell);
+	fx = fx * fx * (3.0f - 2.0f * fx);
+	fy = fy * fy * (3.0f - 2.0f * fy);
+	int period = w / cell;
+	float a = lattice(lx, ly, period), b = lattice(lx + 1, ly, period);
+	float c = lattice(lx, ly + 1, period), d = lattice(lx + 1, ly + 1, period);
+	return (a + (b - a) * fx) + ((c + (d - c) * fx) - (a + (b - a) * fx)) * fy;
+}
+inline uint8_t seed_noise(int x, int y, int w) {
+	float v = 0.6f * value_noise(x, y, 8, w) + 0.3f * value_noise(x + 1000, y, 4, w) + 0.1f * value_noise(x, y + 1000, 2, w);
+	// Stretch the contrast: averaged noise bunches up around the middle.
+	v = std::clamp((v - 0.5f) * 1.8f + 0.5f, 0.0f, 1.0f);
+	return uint8_t(v * 255.0f + 0.5f);
+}
+
 // Extra cells a gas bubble may climb through liquid in one tick.
 constexpr int kBubbleSteps = 2;
 
@@ -71,7 +94,12 @@ World::World(int width, int height, unsigned threads) :
 	fy_.assign(n, 0);
 	owner_.assign(n, 0);
 	region_.assign(n, 0);
-	for (size_t i = 0; i < n; i++) seed_[i] = uint8_t(hash32(uint32_t(i)));
+	// Seeds are smooth noise over the grid, not white noise: cells carry
+	// their seed when they move, so a painted block shows coherent blotches,
+	// veins or strata that travel with it. White-noise looks (speckle) hash
+	// the seed in the shader.
+	for (int y = 0; y < h_; y++)
+		for (int x = 0; x < w_; x++) seed_[idx(x, y)] = seed_noise(x, y, w_);
 	init_physics();
 }
 
@@ -404,6 +432,32 @@ void World::change_material(int x, int y, MatId into, WallLossCause cause) {
 	chunk_at(x, y).hot_next = true;
 }
 
+bool World::touches(int x, int y, MatId m) const {
+	static const int dxs[4] = { -1, 1, 0, 0 }, dys[4] = { 0, 0, -1, 1 };
+	for (int k = 0; k < 4; k++) {
+		int qy = y + dys[k];
+		if (qy < 0 || qy >= h_) continue;
+		if (mat_[idx(wrap_x(x + dxs[k]), qy)] == m) return true;
+	}
+	return false;
+}
+
+bool World::empty_neighbor(int x, int y, uint32_t &rng, int &ox, int &oy) const {
+	static const int dxs[4] = { -1, 1, 0, 0 }, dys[4] = { 0, 0, -1, 1 };
+	int start = int(next_rand(rng) & 3);
+	for (int k = 0; k < 4; k++) {
+		int d = (start + k) & 3;
+		int qx = wrap_x(x + dxs[d]), qy = y + dys[d];
+		if (qy < 0 || qy >= h_) continue;
+		if (mat_[idx(qx, qy)] == kEmpty) {
+			ox = qx;
+			oy = qy;
+			return true;
+		}
+	}
+	return false;
+}
+
 void World::update_cell(int x, int y, uint32_t &rng) {
 	const size_t i = idx(x, y);
 	const MatId m = mat_[i];
@@ -486,10 +540,23 @@ void World::update_cell(int x, int y, uint32_t &rng) {
 			bool candidate = false;
 			for (uint16_t ri : rx) {
 				const Reaction &r = mats_.reactions()[ri];
-				if (r.b != mat_[j] || T < r.min_temp) continue;
+				if (r.b != mat_[j] || T < r.min_temp || T > r.max_temp) continue;
+				if (r.essence >= 0 && ess_[i][size_t(r.essence)] < r.essence_min) continue;
+				if (r.catalyst != kNoMat && !touches(x, y, r.catalyst) && !touches(ox, oy, r.catalyst)) continue;
 				candidate = true;
 				if (rand01(rng) >= r.chance) continue;
 				float tj = temp_[j];
+				if (r.byproduct != kNoMat) {
+					// In the first empty cell next to a, else next to b.
+					int bx, by;
+					if (empty_neighbor(x, y, rng, bx, by) || empty_neighbor(ox, oy, rng, bx, by)) {
+						const Material &B = mats_[r.byproduct];
+						init_cell(idx(bx, by), r.byproduct, B.spawn_temp);
+						stamp_[idx(bx, by)] = stamp;
+						wake(bx, by);
+						chunk_at(bx, by).hot_next = true;
+					}
+				}
 				if (r.b_into != kNoMat) change_material(ox, oy, r.b_into, WallLossCause::React);
 				temp_[j] = tj + r.heat;
 				if (r.a_into != kNoMat) {
@@ -695,6 +762,21 @@ void World::write_render_data(int x0, int y0, int w, int h, uint8_t *out) const 
 			row[vx * 4 + 1] = uint8_t(m >> 8);
 			row[vx * 4 + 2] = seed_[i];
 			row[vx * 4 + 3] = uint8_t(t);
+		}
+	}
+}
+
+void World::write_render_essences(int x0, int y0, int w, int h, uint8_t *out) const {
+	for (int vy = 0; vy < h; vy++) {
+		int y = y0 + vy;
+		uint8_t *row = out + size_t(vy) * size_t(w) * 4;
+		for (int vx = 0; vx < w; vx++) {
+			if (y < 0 || y >= h_) {
+				row[vx * 4 + 0] = row[vx * 4 + 1] = row[vx * 4 + 2] = row[vx * 4 + 3] = 0;
+				continue;
+			}
+			const Essences &e = ess_[idx(wrap_x(x0 + vx), y)];
+			for (int k = 0; k < 4; k++) row[vx * 4 + k] = e[size_t(k)];
 		}
 	}
 }

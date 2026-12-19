@@ -22,7 +22,7 @@ const TOOL_COOL := -3
 
 var sim: SimWorld
 var view_tex: ImageTexture
-var palette_tex: ImageTexture
+var essence_tex: ImageTexture
 var shader_mat: ShaderMaterial
 
 var view_rect: TextureRect
@@ -89,6 +89,8 @@ func _build_ui() -> void:
 	view_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	shader_mat = ShaderMaterial.new()
 	shader_mat.shader = load("res://shaders/cells.gdshader")
+	shader_mat.set_shader_parameter("world_width", WORLD_W)
+	shader_mat.set_shader_parameter("use_essences", true)
 	view_rect.material = shader_mat
 	add_child(view_rect)
 
@@ -147,8 +149,7 @@ func _layout() -> void:
 ## and the list.
 func _on_library_changed() -> void:
 	materials_error = Substances.error
-	palette_tex = ImageTexture.create_from_image(sim.get_palette_image())
-	shader_mat.set_shader_parameter("palette", palette_tex)
+	Substances.setup_shader(shader_mat)
 	_fill_material_list()
 
 
@@ -320,11 +321,16 @@ func _process(delta: float) -> void:
 
 func _upload_view() -> void:
 	var img := sim.get_view_image(int(cam_x), int(cam_y), VIEW_W, VIEW_H)
+	var ess := sim.get_view_essence_image(int(cam_x), int(cam_y), VIEW_W, VIEW_H)
 	if view_tex == null:
 		view_tex = ImageTexture.create_from_image(img)
 		view_rect.texture = view_tex
+		essence_tex = ImageTexture.create_from_image(ess)
+		shader_mat.set_shader_parameter("essences", essence_tex)
 	else:
 		view_tex.update(img)
+		essence_tex.update(ess)
+	shader_mat.set_shader_parameter("world_offset", Vector2i(int(cam_x), int(cam_y)))
 
 
 func _handle_pan(delta: float) -> void:

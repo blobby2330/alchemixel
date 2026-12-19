@@ -6,4 +6,6 @@ conductivity = 0.15
 heat_capacity = 2
 melt_above = 900
 melt_into = "molten_glass"
-colors = ["#8fc7d499", "#9dd0dc99", "#86bdcb99", "#a8d8e2aa"]
+colors = ["#86bdcb99", "#8fc7d499", "#9dd0dc99", "#a8d8e2aa"]
+top_highlight = 1
+edge_darken = 1

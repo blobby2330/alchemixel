@@ -20,7 +20,7 @@ through GDExtension.
 | `game/data/scenarios/` | Test bench scenarios: a PNG plus a few lines of TOML each. |
 | `game/data/vessels.toml` | Vessel types and how vessels feel (follow, sloshing, tilt, friction, buoyancy). Hot-reloaded. |
 | `game/vessels/` | Vessel masks: white pixels = glass wall. Placeholder shapes. |
-| `game/shaders/cells.gdshader` | Turns cell data into color (placeholder look). |
+| `game/shaders/cells.gdshader` | Turns cell data into color with each substance's look layers. |
 | `extern/` | `godot-cpp` and `box2d` v3.2 (submodules) and `toml++` (vendored, MIT). |
 
 ## Building on Windows
@@ -114,8 +114,68 @@ tooltips and in `game/scripts/substance_schema.gd`.
 You can still edit the files by hand: they hot-reload, unless the same
 substance has unsaved edits in the designer.
 
-Reactions ("a next to b becomes a_into and b_into") are in
-`game/data/reactions.toml` and show, read-only for now, on the Reactions tab.
+The Look tab is a fixed stack of pixel-art layers, all drawn by one shared
+shader (`game/shaders/cells.gdshader`), so a hundred substances cost the same
+as one:
+
+- **Palette**: a ramp of 1 to 8 colors, dark to light. Every other layer picks
+  steps on it. `lock to palette` snaps this substance's ramp to the project
+  palette in `game/data/palette.toml` (per substance); `quantize` snaps the
+  final color, after glow and heat, back onto the ramp.
+- **Grain**: speckle, blotches, strata, veins or stripes, stuck to the cells
+  (the pattern travels with them: cells carry a smooth noise seed) or to the
+  world (the substance flows through a fixed pattern).
+- **Surface**: top highlight (meniscus, crust), edge darken, outline.
+- **Depth**: darker the deeper a cell sits under more of itself.
+- **Glow**: amount, flicker, flicker speed, light color.
+- **Heat response**: incandescence (on by default from 450 °C), frost tint,
+  heat shimmer.
+- **Sparkle**: twinkling cells; rising bubbles in liquids.
+- **Mixture**: tints cells by their essences (colors in `game/data/essences.toml`).
+- **Relief**: experimental fake lighting from the ramp step.
+
+Under the bench bar:
+
+- **Compare** (A/B split) runs the scenario twice, A above B. "saved
+  version" puts the substance as it is on disk in B, so you see exactly what
+  your unsaved edits change; picking a substance runs that one in B instead
+  (handy after Mutate). Painting goes into both worlds.
+- **Probes**: Ctrl+click the bench to pin up to four probes (Ctrl+click again
+  to remove one). A graph in the corner shows their temperature over the last
+  ten seconds, solid for A and faint for B, with the substance each one sees.
+- **Save as scenario** writes the bench as it is now to `data/scenarios/`
+  (a PNG and a TOML). The substance under test becomes slot A and the second
+  one slot B, so the new scenario works with any substance; vessels are saved
+  with their contents as a fill.
+
+The swatch card above the inspector shows the substance as a pool or pile, a
+stream, a block and a hot block. The loupe in the corner of the bench magnifies
+the cells under the mouse.
+
+Reactions ("a next to b: a becomes a_into, b becomes b_into") are saved in
+`game/data/reactions.toml` and edited on the Reactions tab, one card per
+reaction that involves the selected substance. Besides chance and heat, a
+reaction can have a temperature window (`only above` / `only below`, checked
+on a), a catalyst (must touch a or b and is not used up), an essence gate (a
+needs at least so much of one essence) and a byproduct (spawned in an empty
+cell next to the pair).
+
+The tabs above the bench switch the middle between:
+
+- **Bench**: the test bench.
+- **Matrix**: every substance against every substance. A dot means "row
+  touching column" reacts; a faint ring marks the same pair from the other
+  side. Click a dot to open that reaction, click a gap to make one.
+- **Transitions**: where the selected substance can end up (melting, boiling,
+  freezing, burning, decay, reactions), a few steps deep; click a box to jump
+  to it. Below it, warnings for the whole library: state changes that undo
+  each other, fires with no fuel, decay that never happens, reactions that
+  change nothing or can never run.
+
+**Mutate** on the shelf copies the selected substance with a few random
+changes (some numbers move 30 to 60 percent, essences drift, the colors shift
+hue, now and then the phase flips) and names it after a mood. Undo if it is
+boring.
 
 Scenarios are described in `game/data/scenarios/README.md`.
 

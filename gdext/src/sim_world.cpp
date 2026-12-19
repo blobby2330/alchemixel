@@ -314,6 +314,14 @@ Ref<Image> SimWorld::get_view_image(int x0, int y0, int w, int h) const {
 	return Image::create_from_data(w, h, false, Image::FORMAT_RGBA8, data);
 }
 
+Ref<Image> SimWorld::get_view_essence_image(int x0, int y0, int w, int h) const {
+	if (!world_ || w <= 0 || h <= 0) return Ref<Image>();
+	PackedByteArray data;
+	data.resize(int64_t(w) * h * 4);
+	world_->write_render_essences(x0, y0, w, h, data.ptrw());
+	return Image::create_from_data(w, h, false, Image::FORMAT_RGBA8, data);
+}
+
 Ref<Image> SimWorld::get_palette_image() const {
 	if (!world_) return Ref<Image>();
 	const auto &mats = world_->materials();
@@ -383,6 +391,7 @@ void SimWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_stats"), &SimWorld::get_stats);
 	ClassDB::bind_method(D_METHOD("get_view_image", "x0", "y0", "w", "h"), &SimWorld::get_view_image);
 	ClassDB::bind_method(D_METHOD("get_palette_image"), &SimWorld::get_palette_image);
+	ClassDB::bind_method(D_METHOD("get_view_essence_image", "x0", "y0", "w", "h"), &SimWorld::get_view_essence_image);
 	ClassDB::bind_method(D_METHOD("get_chunk_activity"), &SimWorld::get_chunk_activity);
 	ClassDB::bind_method(D_METHOD("get_chunks_x"), &SimWorld::get_chunks_x);
 	ClassDB::bind_method(D_METHOD("get_chunks_y"), &SimWorld::get_chunks_y);
