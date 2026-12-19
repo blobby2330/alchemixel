@@ -1,0 +1,11 @@
+name = "wood"
+id = 2
+phase = "solid"
+density = 700
+conductivity = 0.08
+heat_capacity = 2
+ignite_above = 300
+burn_into = "ash"
+burn_duration = 120
+burn_temp = 650
+colors = ["#7a5230", "#6e4a2b", "#835936", "#714c2c"]

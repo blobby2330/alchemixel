@@ -1,0 +1,9 @@
+name = "honey"
+id = 12
+phase = "liquid"
+density = 1400
+dispersion = 2
+viscosity = 0.9
+conductivity = 0.1
+heat_capacity = 3
+colors = ["#d99a1e", "#e0a52b", "#cf8f16", "#e6ad38"]

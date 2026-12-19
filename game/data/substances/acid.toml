@@ -1,0 +1,11 @@
+name = "acid"
+id = 13
+phase = "liquid"
+density = 1100
+dispersion = 4
+conductivity = 0.3
+heat_capacity = 3
+boil_above = 120
+boil_into = "acid_fume"
+glow = 0.2
+colors = ["#8de03a", "#7fd42f", "#9aea48", "#74c828"]

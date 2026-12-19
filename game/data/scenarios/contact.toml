@@ -1,0 +1,14 @@
+name = "Contact"
+order = 5
+description = "Side by side with a second substance. The quick check for a reaction."
+image = "contact.png"
+slot_b = "water"
+
+[legend]
+"#808080" = "stone"
+"#3070c0" = "water"
+"#6b5520" = "oil"
+"#e0a020" = "honey"
+"#ff3010" = "hotplate"
+"#ff00ff" = "slot_a"
+"#00ffff" = "slot_b"

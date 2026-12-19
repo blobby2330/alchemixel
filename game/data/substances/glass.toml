@@ -1,0 +1,9 @@
+name = "glass"
+id = 3
+phase = "solid"
+density = 2500
+conductivity = 0.15
+heat_capacity = 2
+melt_above = 900
+melt_into = "molten_glass"
+colors = ["#8fc7d499", "#9dd0dc99", "#86bdcb99", "#a8d8e2aa"]

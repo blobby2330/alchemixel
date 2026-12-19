@@ -13,6 +13,7 @@ namespace alx {
 using MatId = uint16_t;
 constexpr MatId kEmpty = 0;     // id 0 is always air / nothing
 constexpr MatId kNoMat = 0xFFFF; // "no transition"
+constexpr size_t kMaxMaterials = 4096;
 
 enum class Phase : uint8_t { Empty, Solid, Powder, Liquid, Gas };
 
@@ -41,6 +42,10 @@ struct Material {
 	float boil_above = 1e9f;  MatId boil_into = kNoMat;   // liquid -> gas
 	float freeze_below = -1e9f; MatId freeze_into = kNoMat; // liquid -> solid
 	float condense_below = -1e9f; MatId condense_into = kNoMat; // gas -> liquid
+	// Chance per tick that a gas below condense_below actually condenses. Below
+	// 1 a gas survives a while in cold surroundings (steam bubbles rising
+	// through cooler water) instead of turning back the instant it cools.
+	float condense_chance = 1.0f;
 
 	// Burning
 	float ignite_above = 1e9f; // flammable if finite
@@ -57,6 +62,10 @@ struct Material {
 	std::array<uint32_t, 4> colors{}; // RGBA8, picked by cell seed
 	float glow = 0.0f;                // 0..1 self-illumination
 	Essences essences{};              // default essence vector for new cells
+
+	// False for unused ids in a library with gaps (a deleted substance).
+	// Such ids behave like air and are not findable by name.
+	bool present = true;
 
 	// Unresolved names from the data file, resolved after all materials load.
 	std::string melt_name, boil_name, freeze_name, condense_name, burn_name, decay_name;
@@ -79,9 +88,19 @@ class MaterialTable {
 public:
 	MaterialTable();
 
-	// Replaces the whole table from TOML text. On failure returns false, leaves
-	// the table unchanged and fills error.
+	// Replaces the whole table from one TOML text with [[material]] and
+	// [[reaction]] arrays. Ids follow the order of the materials in the file.
+	// On failure returns false, leaves the table unchanged and fills error.
 	bool load_from_toml(std::string_view text, std::string &error);
+
+	// Replaces the whole table from a substance library: one TOML text per
+	// substance (top-level keys, including a required `id`), plus one text
+	// with the [[reaction]] array. Ids are stable: they come from the files,
+	// not from their order, so renaming or deleting a substance never shifts
+	// another one. Gaps are allowed. Id 0 is air; a file named "empty" with
+	// id 0 may override air's look and heat.
+	bool load_library(const std::vector<std::string_view> &substances, std::string_view reactions,
+			std::string &error);
 
 	const Material &operator[](MatId id) const { return mats_[id]; }
 	size_t size() const { return mats_.size(); }
@@ -91,9 +110,13 @@ public:
 	// Reactions where `id` is the a side, for fast lookup.
 	const std::vector<uint16_t> &reactions_for(MatId id) const { return by_a_[id]; }
 
+	// Names by id; unused ids (gaps) give "".
 	std::vector<std::string> names() const;
 
 private:
+	// Resolves names and reads reactions once all materials are in.
+	bool finish(const void *reactions, std::string &error);
+
 	std::vector<Material> mats_;
 	std::vector<Reaction> reactions_;
 	std::vector<std::vector<uint16_t>> by_a_;

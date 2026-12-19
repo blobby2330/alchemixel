@@ -1,0 +1,9 @@
+name = "smoke"
+id = 18
+phase = "gas"
+density = 0.9
+dispersion = 2
+conductivity = 0.05
+lifetime = 220
+decay_into = "empty"
+colors = ["#55504e99", "#4a4644aa", "#5e5957aa", "#43403e99"]

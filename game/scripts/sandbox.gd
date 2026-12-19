@@ -3,8 +3,9 @@ extends Control
 ##
 ## Paint materials, heat and cool, pan around the ring, inspect cells and
 ## watch which chunks are awake. Grab vessels with the mouse to carry, swirl,
-## tilt and pour them. Edit res://data/materials.toml and
-## res://data/vessels.toml while this runs: they reload automatically.
+## tilt and pour them. Substances come from the substance library (edit them
+## in the designer, F2, or in res://data/substances); res://data/vessels.toml
+## reloads automatically too. This is workspace F1 of the Devkit.
 
 const VIEW_W := 480 ## internal view in cells; 1 cell = 1 art pixel
 const VIEW_H := 270
@@ -13,7 +14,6 @@ const WORLD_H := 320
 const TICK_HZ := 60.0
 const MAX_TICKS_PER_FRAME := 4
 const PAN_SPEED := 240.0 ## cells per second
-const MATERIALS_PATH := "res://data/materials.toml"
 const VESSELS_PATH := "res://data/vessels.toml"
 const TILT_KEY_SPEED := 150.0 ## degrees per second with Q / E
 const TILT_WHEEL_STEP := 12.0 ## degrees per wheel notch while holding
@@ -46,7 +46,6 @@ var step_once := false
 var overlay_mode := 0 ## 0 none, 1 temperature, 2 chunk activity
 var accum := 0.0
 var last_paint_cell := Vector2i(-99999, -99999)
-var materials_mtime := 0
 var reload_check := 0.0
 var materials_error := ""
 var shader_time := 0.0
@@ -70,7 +69,9 @@ func _ready() -> void:
 	sim = SimWorld.new()
 	sim.create(WORLD_W, WORLD_H, 0)
 	_build_ui()
-	_load_materials()
+	Substances.changed.connect(func(_o: Object) -> void: _on_library_changed())
+	Substances.attach(sim)
+	_on_library_changed()
 	_load_vessels()
 	_build_workbench()
 	cam_y = WORLD_H - VIEW_H
@@ -124,8 +125,8 @@ func _build_ui() -> void:
 	help_label = Label.new()
 	help_label.add_theme_color_override("font_shadow_color", Color.BLACK)
 	help_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.75))
-	help_label.text = "LMB paint (or grab a vessel: drag to carry, wheel or Q/E to tilt, release to drop)   RMB erase   Shift+LMB fill empty only   wheel brush size\n" \
-		+ "1-9 spawn vessel   Del remove vessel   A/D or arrows pan   W/S up/down   Space pause   . step   O overlay   R reload   X reset"
+	help_label.text = "LMB paint (or grab a vessel: drag to carry, wheel or Q/E to tilt)   RMB erase   Shift+LMB empty only   wheel brush   MMB pick (opens the designer)\n" \
+		+ "1-9 spawn vessel   Del remove vessel   A/D or arrows pan   W/S up/down   Space pause   . step   O overlay   R reload vessels   X reset   F2 designer"
 	add_child(help_label)
 
 
@@ -142,20 +143,25 @@ func _layout() -> void:
 	status_label.position.y = win.y - 70
 
 
-func _load_materials() -> void:
-	var text := FileAccess.get_file_as_string(MATERIALS_PATH)
-	if text.is_empty():
-		materials_error = "could not read " + MATERIALS_PATH
-		return
-	var err := sim.load_materials(text)
-	materials_error = err
-	materials_mtime = FileAccess.get_modified_time(MATERIALS_PATH)
-	if not err.is_empty():
-		push_warning("materials.toml: " + err)
-		return
+## The library has already pushed itself into the world: refresh the look
+## and the list.
+func _on_library_changed() -> void:
+	materials_error = Substances.error
 	palette_tex = ImageTexture.create_from_image(sim.get_palette_image())
 	shader_mat.set_shader_parameter("palette", palette_tex)
 	_fill_material_list()
+
+
+## Puts a substance in the brush (the designer's "Use in sandbox").
+func select_material(name: String) -> void:
+	var id := sim.find_material(name)
+	if id < 0:
+		return
+	current_tool = id
+	var i := tool_ids.find(id)
+	if i >= 0:
+		mat_list.select(i)
+		mat_list.ensure_current_is_visible()
 
 
 func _load_vessels() -> void:
@@ -208,8 +214,15 @@ func _fill_material_list() -> void:
 	mat_list.add_item("[cool]")
 	tool_ids.append(TOOL_COOL)
 	var names := sim.get_material_names()
-	for i in names.size():
-		mat_list.add_item("[erase]" if i == 0 else names[i])
+	var order: Array = []
+	for i in range(1, names.size()):
+		if not names[i].is_empty(): # unused ids (deleted substances) are ""
+			order.append(i)
+	order.sort_custom(func(a: int, b: int) -> bool: return names[a] < names[b])
+	mat_list.add_item("[erase]")
+	tool_ids.append(0)
+	for i in order:
+		mat_list.add_item(names[i])
 		tool_ids.append(i)
 	var idx := tool_ids.find(keep)
 	if idx < 0:
@@ -294,8 +307,6 @@ func _process(delta: float) -> void:
 	reload_check += delta
 	if reload_check > 0.5:
 		reload_check = 0.0
-		if FileAccess.get_modified_time(MATERIALS_PATH) != materials_mtime:
-			_load_materials()
 		if FileAccess.get_modified_time(VESSELS_PATH) != vessels_mtime:
 			_load_vessels()
 
@@ -413,7 +424,7 @@ func _apply_tool(x: int, y: int, erase: bool) -> void:
 
 func _mouse_over_ui() -> bool:
 	var p := get_viewport().get_mouse_position()
-	return mat_list.get_global_rect().grow(8).has_point(p)
+	return mat_list.get_global_rect().grow(8).has_point(p) or get_viewport().gui_get_hovered_control() != null
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -422,6 +433,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			grab_stroke = _try_grab()
 		else:
 			grab_stroke = false
+	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_MIDDLE:
+		_pick_substance()
 	if event is InputEventMouseButton and event.pressed:
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
 			if held_vessel >= 0:
@@ -443,8 +456,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_O:
 				overlay_mode = (overlay_mode + 1) % 3
 			KEY_R:
-				_load_materials()
-				_load_vessels()
+				_load_vessels() # substances reload by themselves
 			KEY_X:
 				held_vessel = -1
 				sim.clear()
@@ -460,6 +472,19 @@ func _unhandled_input(event: InputEvent) -> void:
 				if k >= KEY_1 and k <= KEY_9 and _mouse_in_view():
 					var m := _mouse_world()
 					spawn_vessel(k - KEY_1, m.x, m.y)
+
+
+## Middle click: take the substance under the mouse into the brush and open
+## it in the designer.
+func _pick_substance() -> void:
+	if not _mouse_in_view():
+		return
+	var c := _mouse_cell()
+	var info := sim.get_cell_info(c.x, c.y)
+	if info.is_empty() or int(info.material_id) == 0:
+		return
+	select_material(str(info.material))
+	Substances.show_requested.emit(str(info.material))
 
 
 # ------------------------------------------------------------------ display
@@ -481,7 +506,7 @@ func _update_labels() -> void:
 				"held" if v.held else ("resting" if v.resting else "moving"),
 				("  sloshing (gravity tipped %.0f deg)" % rad_to_deg(atan2(g.x, g.y))) if v.sloshing else ""])
 	if not materials_error.is_empty():
-		lines.append("materials.toml error: " + materials_error)
+		lines.append("substances error: " + materials_error)
 	if not vessels_error.is_empty():
 		lines.append("vessels.toml error: " + vessels_error)
 	info_label.text = "\n".join(lines)

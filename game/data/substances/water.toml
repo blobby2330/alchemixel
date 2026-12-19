@@ -1,0 +1,12 @@
+name = "water"
+id = 9
+phase = "liquid"
+density = 1000
+dispersion = 5
+conductivity = 0.4
+heat_capacity = 4
+boil_above = 100
+boil_into = "steam"
+freeze_below = 0
+freeze_into = "ice"
+colors = ["#2f6fb0cc", "#3274b5cc", "#2c69a9cc", "#3679bacc"]

@@ -1,0 +1,11 @@
+name = "moonmist"
+id = 21
+phase = "gas"
+density = 0.5
+dispersion = 3
+conductivity = 0.1
+condense_below = 40
+condense_into = "moonwater"
+glow = 0.6
+essences = [0, 0, 160, 30]
+colors = ["#c9d1ff88", "#b9c3ff77", "#d6dcff88", "#adb8f777"]

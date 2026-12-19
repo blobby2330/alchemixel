@@ -1,0 +1,12 @@
+name = "steam"
+id = 17
+phase = "gas"
+density = 0.6
+dispersion = 3
+conductivity = 0.2
+heat_capacity = 2
+spawn_temp = 110
+condense_below = 95
+condense_into = "water"
+condense_chance = 0.05
+colors = ["#d8dde288", "#cfd5db77", "#e2e6ea88", "#c8ced477"]

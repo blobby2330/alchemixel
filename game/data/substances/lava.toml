@@ -1,0 +1,13 @@
+name = "lava"
+id = 14
+phase = "liquid"
+density = 2700
+dispersion = 2
+viscosity = 0.7
+conductivity = 0.4
+heat_capacity = 8
+spawn_temp = 1300
+freeze_below = 750
+freeze_into = "stone"
+glow = 1.0
+colors = ["#ff6a1a", "#ff8a2a", "#f25510", "#ffa040"]

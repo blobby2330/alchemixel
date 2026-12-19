@@ -1,0 +1,10 @@
+name = "ice"
+id = 4
+phase = "solid"
+density = 917
+conductivity = 0.3
+heat_capacity = 2
+spawn_temp = -20
+melt_above = 0
+melt_into = "water"
+colors = ["#bfe3f0", "#cdeaf4", "#b3dbea", "#d6eef6"]

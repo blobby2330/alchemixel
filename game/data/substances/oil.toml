@@ -1,0 +1,13 @@
+name = "oil"
+id = 11
+phase = "liquid"
+density = 850
+dispersion = 4
+viscosity = 0.3
+conductivity = 0.15
+heat_capacity = 2
+ignite_above = 220
+burn_into = "smoke"
+burn_duration = 60
+burn_temp = 800
+colors = ["#5c4a1e", "#66532a", "#524219", "#6d5830"]

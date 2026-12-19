@@ -1,0 +1,11 @@
+name = "hotplate"
+id = 22
+phase = "solid"
+density = 7800
+conductivity = 0.9
+heat_capacity = 4
+spawn_temp = 450
+fixed_temp = true
+glow = 0.2
+colors = ["#5a2a22", "#62302a", "#55261f", "#6a3429"]
+label = "Bench hot plate. Holds 450 °C, forever, out of spite."

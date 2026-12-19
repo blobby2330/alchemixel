@@ -1,0 +1,3 @@
+# The four essence channels every cell carries (0..255 each). What they mean
+# is game design; these names only label them in the tools.
+names = ["Vitae", "Ignis", "Lux", "Umbra"]  # placeholder names

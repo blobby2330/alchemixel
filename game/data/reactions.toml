@@ -1,0 +1,46 @@
+# Reactions between substances. Edit while the game runs: it reloads.
+#
+# "a next to b": a becomes a_into and b becomes b_into (omit to leave as is).
+# chance is per tick per contact; heat is added to both cells.
+# min_temp (optional): a must be hotter than this.
+[[reaction]]
+name = "quench"
+a = "water"
+b = "lava"
+a_into = "steam"
+b_into = "stone"
+chance = 0.3
+heat = -600   # sudden cooling, so the new stone does not melt straight back
+
+[[reaction]]
+name = "dissolve salt"
+a = "water"
+b = "salt"
+a_into = "brine"
+b_into = "empty"
+chance = 0.05
+
+[[reaction]]
+name = "acid eats stone"
+a = "acid"
+b = "stone"
+a_into = "acid_fume"
+b_into = "empty"
+chance = 0.04
+heat = 15
+
+[[reaction]]
+name = "acid eats wood"
+a = "acid"
+b = "wood"
+b_into = "ash"
+chance = 0.08
+heat = 5
+
+[[reaction]]
+name = "moon chill"
+a = "moonwater"
+b = "water"
+b_into = "ice"
+chance = 0.02
+heat = -40

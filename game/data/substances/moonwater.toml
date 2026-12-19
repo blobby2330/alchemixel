@@ -1,0 +1,12 @@
+name = "moonwater"
+id = 16
+phase = "liquid"
+density = 980
+dispersion = 6
+conductivity = 0.3
+heat_capacity = 3
+boil_above = 90
+boil_into = "moonmist"
+glow = 0.7
+essences = [0, 0, 200, 40]
+colors = ["#b8c4ff", "#a9b6ff", "#c8d2ff", "#9eaaf5"]

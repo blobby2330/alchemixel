@@ -1,0 +1,9 @@
+name = "sand"
+id = 5
+phase = "powder"
+density = 1600
+conductivity = 0.15
+heat_capacity = 2
+melt_above = 1000
+melt_into = "molten_glass"
+colors = ["#d6b97c", "#ccae72", "#dfc287", "#c7a86c"]

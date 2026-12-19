@@ -1,0 +1,9 @@
+name = "stone"
+id = 1
+phase = "solid"
+density = 2600
+conductivity = 0.35
+heat_capacity = 3
+melt_above = 1100
+melt_into = "lava"
+colors = ["#6b6660", "#625d58", "#736e67", "#5c5853"]

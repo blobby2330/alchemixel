@@ -83,17 +83,158 @@ MatId MaterialTable::find(std::string_view name) const {
 
 std::vector<std::string> MaterialTable::names() const {
 	std::vector<std::string> out;
-	for (auto &m : mats_) out.push_back(m.name);
+	for (auto &m : mats_) out.push_back(m.present ? m.name : std::string());
 	return out;
+}
+
+namespace {
+
+std::string toml_error(const toml::parse_error &e, const std::string &where) {
+	char buf[64];
+	std::snprintf(buf, sizeof(buf), " (line %u)", unsigned(e.source().begin.line));
+	return where + std::string(e.description()) + buf;
+}
+
+// Applies the overridable fields of air ("empty").
+bool parse_air(const toml::table &t, Material &air, std::string &error) {
+	get_f(t, "conductivity", air.conductivity);
+	if (auto c = t["colors"].as_array()) {
+		for (size_t i = 0; i < 4 && i < c->size(); i++) {
+			auto s = (*c)[i].value<std::string>();
+			if (!s || !parse_color(*s, air.colors[i])) {
+				error = "empty: bad color";
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+// Fills m from one material table. Names of other materials are stored
+// unresolved (resolve_names does that once every id is known).
+bool parse_material(const toml::table &t, Material &m, std::string &error) {
+	get(t, "name", m.name);
+	if (m.name.empty()) {
+		error = "a material has no name";
+		return false;
+	}
+	std::string phase = "solid";
+	get(t, "phase", phase);
+	if (!parse_phase(phase, m.phase) || m.phase == Phase::Empty) {
+		error = "material '" + m.name + "': bad phase '" + phase + "'";
+		return false;
+	}
+	get_f(t, "density", m.density);
+	get_f(t, "viscosity", m.viscosity);
+	m.viscosity = std::clamp(m.viscosity, 0.0f, 1.0f);
+	int64_t disp = m.dispersion;
+	get(t, "dispersion", disp);
+	m.dispersion = int(std::clamp<int64_t>(disp, 1, 16));
+	get_f(t, "conductivity", m.conductivity);
+	get_f(t, "heat_capacity", m.heat_capacity);
+	m.heat_capacity = std::max(1.0f, m.heat_capacity);
+	m.conductivity = std::clamp(m.conductivity, 0.0f, 1.0f);
+	get_f(t, "spawn_temp", m.spawn_temp);
+
+	get_f(t, "melt_above", m.melt_above); get(t, "melt_into", m.melt_name);
+	get_f(t, "boil_above", m.boil_above); get(t, "boil_into", m.boil_name);
+	get_f(t, "freeze_below", m.freeze_below); get(t, "freeze_into", m.freeze_name);
+	get_f(t, "condense_below", m.condense_below); get(t, "condense_into", m.condense_name);
+	get_f(t, "condense_chance", m.condense_chance);
+	m.condense_chance = std::clamp(m.condense_chance, 0.0f, 1.0f);
+
+	get_f(t, "ignite_above", m.ignite_above);
+	get(t, "burn_into", m.burn_name);
+	int64_t bd = 0; get(t, "burn_duration", bd); m.burn_duration = int(std::clamp<int64_t>(bd, 0, 255));
+	get_f(t, "burn_temp", m.burn_temp);
+
+	int64_t life = 0; get(t, "lifetime", life); m.lifetime = int(std::clamp<int64_t>(life, 0, 255));
+	get(t, "decay_into", m.decay_name);
+	get(t, "fixed_temp", m.fixed_temp);
+
+	get_f(t, "glow", m.glow);
+	if (auto c = t["colors"].as_array()) {
+		if (c->empty()) {
+			error = "material '" + m.name + "': colors is empty";
+			return false;
+		}
+		for (size_t i = 0; i < 4; i++) {
+			auto s = (*c)[i % c->size()].value<std::string>();
+			if (!s || !parse_color(*s, m.colors[i])) {
+				error = "material '" + m.name + "': bad color";
+				return false;
+			}
+		}
+	} else {
+		m.colors = { 0xffff00ffu, 0xffff00ffu, 0xffff00ffu, 0xffff00ffu }; // magenta = missing
+	}
+	if (auto e = t["essences"].as_array()) {
+		for (size_t i = 0; i < size_t(kEssenceCount) && i < e->size(); i++) {
+			if (auto v = (*e)[i].value<int64_t>()) m.essences[i] = uint8_t(std::clamp<int64_t>(*v, 0, 255));
+		}
+	}
+	return true;
+}
+
+} // namespace
+
+bool MaterialTable::finish(const void *reactions_arr, std::string &error) {
+	const toml::array *reactions = static_cast<const toml::array *>(reactions_arr);
+	std::vector<Material> &mats = mats_;
+	// Resolve transition names now that every material has an id.
+	auto resolve = [&](const Material &m, const std::string &name, MatId &out) -> bool {
+		if (name.empty()) return true;
+		MatId id = find(name);
+		if (id == kNoMat) {
+			error = "material '" + m.name + "' refers to unknown material '" + name + "'";
+			return false;
+		}
+		out = id;
+		return true;
+	};
+	for (Material &m : mats) {
+		if (!m.present) continue;
+		if (!resolve(m, m.melt_name, m.melt_into) || !resolve(m, m.boil_name, m.boil_into) ||
+				!resolve(m, m.freeze_name, m.freeze_into) || !resolve(m, m.condense_name, m.condense_into) ||
+				!resolve(m, m.burn_name, m.burn_into) || !resolve(m, m.decay_name, m.decay_into)) {
+			return false;
+		}
+		if (m.flammable() && m.burn_into == kNoMat) m.burn_into = kEmpty;
+	}
+
+	if (reactions) {
+		for (const auto &node : *reactions) {
+			const toml::table *t = node.as_table();
+			if (!t) continue;
+			Reaction r;
+			std::string a, b, ai, bi;
+			get(*t, "a", a); get(*t, "b", b); get(*t, "a_into", ai); get(*t, "b_into", bi);
+			get(*t, "name", r.name);
+			r.a = find(a);
+			r.b = find(b);
+			if (r.a == kNoMat || r.b == kNoMat) {
+				error = "reaction '" + a + " + " + b + "' uses an unknown material";
+				return false;
+			}
+			if (!ai.empty() && (r.a_into = find(ai)) == kNoMat) { error = "reaction: unknown material '" + ai + "'"; return false; }
+			if (!bi.empty() && (r.b_into = find(bi)) == kNoMat) { error = "reaction: unknown material '" + bi + "'"; return false; }
+			get_f(*t, "chance", r.chance);
+			get_f(*t, "min_temp", r.min_temp);
+			get_f(*t, "heat", r.heat);
+			reactions_.push_back(r);
+		}
+	}
+	by_a_.assign(mats.size(), {});
+	for (size_t i = 0; i < reactions_.size(); i++) {
+		by_a_[reactions_[i].a].push_back(uint16_t(i));
+	}
+	return true;
 }
 
 bool MaterialTable::load_from_toml(std::string_view text, std::string &error) {
 	toml::parse_result parsed = toml::parse(text);
 	if (!parsed) {
-		const auto &e = parsed.error();
-		char buf[64];
-		std::snprintf(buf, sizeof(buf), " (line %u)", unsigned(e.source().begin.line));
-		error = std::string(e.description()) + buf;
+		error = toml_error(parsed.error(), "");
 		return false;
 	}
 	const toml::table &root = parsed.table();
@@ -109,81 +250,20 @@ bool MaterialTable::load_from_toml(std::string_view text, std::string &error) {
 	for (const auto &node : *mat_arr) {
 		const toml::table *t = node.as_table();
 		if (!t) continue;
-		Material m;
-		get(*t, "name", m.name);
-		if (m.name.empty()) {
-			error = "a material has no name";
-			return false;
-		}
-		if (m.name == "empty") {
+		std::string name;
+		get(*t, "name", name);
+		if (name == "empty") {
 			// Allow overriding the look and heat of air, but not its phase.
-			Material &air = mats[0];
-			get_f(*t, "conductivity", air.conductivity);
-			if (auto c = (*t)["colors"].as_array()) {
-				for (size_t i = 0; i < 4 && i < c->size(); i++) {
-					if (auto s = (*c)[i].value<std::string>()) parse_color(*s, air.colors[i]);
-				}
-			}
+			if (!parse_air(*t, mats[0], error)) return false;
 			continue;
 		}
+		Material m;
+		if (!parse_material(*t, m, error)) return false;
 		if (next.by_name_.count(m.name)) {
 			error = "duplicate material '" + m.name + "'";
 			return false;
 		}
-		std::string phase = "solid";
-		get(*t, "phase", phase);
-		if (!parse_phase(phase, m.phase) || m.phase == Phase::Empty) {
-			error = "material '" + m.name + "': bad phase '" + phase + "'";
-			return false;
-		}
-		get_f(*t, "density", m.density);
-		get_f(*t, "viscosity", m.viscosity);
-		int64_t disp = m.dispersion;
-		get(*t, "dispersion", disp);
-		m.dispersion = int(std::clamp<int64_t>(disp, 1, 16));
-		get_f(*t, "conductivity", m.conductivity);
-		get_f(*t, "heat_capacity", m.heat_capacity);
-		m.heat_capacity = std::max(1.0f, m.heat_capacity);
-		m.conductivity = std::clamp(m.conductivity, 0.0f, 1.0f);
-		get_f(*t, "spawn_temp", m.spawn_temp);
-
-		get_f(*t, "melt_above", m.melt_above); get(*t, "melt_into", m.melt_name);
-		get_f(*t, "boil_above", m.boil_above); get(*t, "boil_into", m.boil_name);
-		get_f(*t, "freeze_below", m.freeze_below); get(*t, "freeze_into", m.freeze_name);
-		get_f(*t, "condense_below", m.condense_below); get(*t, "condense_into", m.condense_name);
-
-		get_f(*t, "ignite_above", m.ignite_above);
-		get(*t, "burn_into", m.burn_name);
-		int64_t bd = 0; get(*t, "burn_duration", bd); m.burn_duration = int(std::clamp<int64_t>(bd, 0, 255));
-		get_f(*t, "burn_temp", m.burn_temp);
-
-		int64_t life = 0; get(*t, "lifetime", life); m.lifetime = int(std::clamp<int64_t>(life, 0, 255));
-		get(*t, "decay_into", m.decay_name);
-		get(*t, "fixed_temp", m.fixed_temp);
-
-		get_f(*t, "glow", m.glow);
-		if (auto c = (*t)["colors"].as_array()) {
-			if (c->empty()) {
-				error = "material '" + m.name + "': colors is empty";
-				return false;
-			}
-			for (size_t i = 0; i < 4; i++) {
-				auto s = (*c)[i % c->size()].value<std::string>();
-				if (!s || !parse_color(*s, m.colors[i])) {
-					error = "material '" + m.name + "': bad color";
-					return false;
-				}
-			}
-		} else {
-			m.colors = { 0xffff00ffu, 0xffff00ffu, 0xffff00ffu, 0xffff00ffu }; // magenta = missing
-		}
-		if (auto e = (*t)["essences"].as_array()) {
-			for (size_t i = 0; i < size_t(kEssenceCount) && i < e->size(); i++) {
-				if (auto v = (*e)[i].value<int64_t>()) m.essences[i] = uint8_t(std::clamp<int64_t>(*v, 0, 255));
-			}
-		}
-
-		if (mats.size() >= 4096) {
+		if (mats.size() >= kMaxMaterials) {
 			error = "too many materials";
 			return false;
 		}
@@ -191,54 +271,82 @@ bool MaterialTable::load_from_toml(std::string_view text, std::string &error) {
 		next.by_name_[m.name] = m.id;
 		mats.push_back(std::move(m));
 	}
+	if (!next.finish(root["reaction"].as_array(), error)) return false;
+	*this = std::move(next);
+	return true;
+}
 
-	// Resolve transition names now that every material has an id.
-	auto resolve = [&](const Material &m, const std::string &name, MatId &out) -> bool {
-		if (name.empty()) return true;
-		MatId id = next.find(name);
-		if (id == kNoMat) {
-			error = "material '" + m.name + "' refers to unknown material '" + name + "'";
+bool MaterialTable::load_library(const std::vector<std::string_view> &substances, std::string_view reactions,
+		std::string &error) {
+	MaterialTable next; // starts with "empty" as id 0
+	std::vector<Material> &mats = next.mats_;
+	for (std::string_view text : substances) {
+		toml::parse_result parsed = toml::parse(text);
+		if (!parsed) {
+			// Name the substance if the text gets far enough to say it.
+			std::string where;
+			size_t at = text.find("name = \"");
+			if (at != std::string_view::npos) {
+				size_t end = text.find('"', at + 8);
+				if (end != std::string_view::npos) where = std::string(text.substr(at + 8, end - at - 8)) + ": ";
+			}
+			error = toml_error(parsed.error(), where);
 			return false;
 		}
-		out = id;
-		return true;
-	};
-	for (Material &m : mats) {
-		if (!resolve(m, m.melt_name, m.melt_into) || !resolve(m, m.boil_name, m.boil_into) ||
-				!resolve(m, m.freeze_name, m.freeze_into) || !resolve(m, m.condense_name, m.condense_into) ||
-				!resolve(m, m.burn_name, m.burn_into) || !resolve(m, m.decay_name, m.decay_into)) {
-			return false;
-		}
-		if (m.flammable() && m.burn_into == kNoMat) m.burn_into = kEmpty;
-	}
-
-	if (const toml::array *rx = root["reaction"].as_array()) {
-		for (const auto &node : *rx) {
-			const toml::table *t = node.as_table();
-			if (!t) continue;
-			Reaction r;
-			std::string a, b, ai, bi;
-			get(*t, "a", a); get(*t, "b", b); get(*t, "a_into", ai); get(*t, "b_into", bi);
-			get(*t, "name", r.name);
-			r.a = next.find(a);
-			r.b = next.find(b);
-			if (r.a == kNoMat || r.b == kNoMat) {
-				error = "reaction '" + a + " + " + b + "' uses an unknown material";
+		const toml::table &t = parsed.table();
+		std::string name;
+		get(t, "name", name);
+		int64_t id = -1;
+		get(t, "id", id);
+		if (name == "empty") {
+			if (id != 0) {
+				error = "empty: id must be 0";
 				return false;
 			}
-			if (!ai.empty() && (r.a_into = next.find(ai)) == kNoMat) { error = "reaction: unknown material '" + ai + "'"; return false; }
-			if (!bi.empty() && (r.b_into = next.find(bi)) == kNoMat) { error = "reaction: unknown material '" + bi + "'"; return false; }
-			get_f(*t, "chance", r.chance);
-			get_f(*t, "min_temp", r.min_temp);
-			get_f(*t, "heat", r.heat);
-			next.reactions_.push_back(r);
+			if (!parse_air(t, mats[0], error)) return false;
+			continue;
 		}
+		Material m;
+		if (!parse_material(t, m, error)) return false;
+		if (id < 1 || id >= int64_t(kMaxMaterials)) {
+			error = "material '" + m.name + "': id must be between 1 and " + std::to_string(kMaxMaterials - 1);
+			return false;
+		}
+		if (next.by_name_.count(m.name)) {
+			error = "duplicate material '" + m.name + "'";
+			return false;
+		}
+		if (size_t(id) < mats.size() && mats[size_t(id)].present) {
+			error = "materials '" + mats[size_t(id)].name + "' and '" + m.name + "' share id " + std::to_string(id);
+			return false;
+		}
+		if (size_t(id) >= mats.size()) {
+			Material gap;
+			gap.present = false;
+			gap.phase = Phase::Empty;
+			gap.colors = mats[0].colors;
+			mats.resize(size_t(id) + 1, gap);
+		}
+		m.id = MatId(id);
+		next.by_name_[m.name] = m.id;
+		mats[size_t(id)] = std::move(m);
 	}
-	next.by_a_.assign(mats.size(), {});
-	for (size_t i = 0; i < next.reactions_.size(); i++) {
-		next.by_a_[next.reactions_[i].a].push_back(uint16_t(i));
+	// Gaps look like air (air may have been overridden after they were made).
+	for (Material &m : mats) {
+		if (!m.present) m.colors = mats[0].colors;
 	}
 
+	const toml::array *rx = nullptr;
+	toml::parse_result parsed_rx;
+	if (!reactions.empty()) {
+		parsed_rx = toml::parse(reactions);
+		if (!parsed_rx) {
+			error = toml_error(parsed_rx.error(), "reactions: ");
+			return false;
+		}
+		rx = parsed_rx.table()["reaction"].as_array();
+	}
+	if (!next.finish(rx, error)) return false;
 	*this = std::move(next);
 	return true;
 }

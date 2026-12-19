@@ -1,0 +1,11 @@
+name = "acid_fume"
+id = 20
+phase = "gas"
+density = 0.8
+dispersion = 2
+conductivity = 0.1
+condense_below = 60
+condense_into = "acid"
+lifetime = 200
+decay_into = "empty"
+colors = ["#a8e86a77", "#9adf5a66", "#b6f07a77", "#8fd65066"]
