@@ -1,0 +1,12 @@
+name = "Cling"
+order = 6
+description = "Hanging on glass (left) and on slick wax (right), a blob dropped on a stone block, a tower on the floor, and some dropped into a cup of the second substance. Shows stickiness, clumping, wet clumping and corrosion."
+image = "cling.png"
+slot_b = "water"
+
+[legend]
+"#808080" = "stone"
+"#a0c8d2" = "glass"
+"#f0e6c8" = "wax"
+"#ff00ff" = "slot_a"
+"#00ffff" = "slot_b"

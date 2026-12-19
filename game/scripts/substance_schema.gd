@@ -14,7 +14,7 @@ const PHASES := ["solid", "powder", "liquid", "gas"]
 
 ## The cards of the Behavior tab, in order. A field's "phases" limits where it
 ## is shown (and so where it matters).
-const BEHAVIOR_CARDS := ["Phase", "Flow", "Heat", "State changes", "Burning", "Lifetime", "Essences"]
+const BEHAVIOR_CARDS := ["Phase", "Flow", "Sticking", "Clumping", "Heat", "State changes", "Burning", "Corrosion", "Lifetime", "Essences"]
 const LOOK_CARDS := ["Palette", "Grain", "Surface", "Depth", "Glow", "Heat response", "Sparkle", "Mixture", "Relief", "Label"]
 const GRAINS := ["speckle", "blotches", "strata", "veins", "stripes"]
 const GRAIN_STICKS := ["cells", "world"]
@@ -66,6 +66,27 @@ const FIELDS: Array[Dictionary] = [
 		help = "How many ticks of fuel each cell holds."},
 	{key = "burn_temp", label = "burn temp", card = "Burning", type = "float", default = 0.0, min = 0.0, max = 3000.0, step = 1.0,
 		help = "The temperature a burning cell holds."},
+
+	{key = "stickiness", label = "stickiness", card = "Sticking", type = "float", default = 0.0, min = 0.0, max = 1.0,
+		phases = ["powder", "liquid"], help = "0 to 1: chance per tick that it holds still against a solid. Honey creeps down glass; 1 hangs forever."},
+	{key = "slick", label = "slick", card = "Sticking", type = "float", default = 0.0, min = 0.0, max = 1.0,
+		phases = ["solid"], help = "0 to 1, on solids: how little sticks to it. Sticky things hold with stickiness x (1 - slick). Ice is slick."},
+
+	{key = "clumping", label = "clumping", card = "Clumping", type = "float", default = 0.0, min = 0.0, max = 1.0,
+		phases = ["powder"], help = "0 to 1: how well resting grains hold together. Steep piles, lumps and overhangs; 1 stands in towers. Moving grains still fall."},
+	{key = "wet_clumping", label = "when wet", card = "Clumping", type = "float", default = 0.0, min = 0.0, max = 1.0,
+		phases = ["powder"], help = "Clumping while it touches a liquid, when higher than the dry value. Wet sand builds castles."},
+
+	{key = "corrosion", label = "corrosion", card = "Corrosion", type = "float", default = 0.0, min = 0.0, max = 1.0,
+		help = "0 to 1: how fast it eats the solids and powders it touches. 1 eats an unprotected neighbor about every 10 ticks."},
+	{key = "corrosion_cost", label = "used up per bite", card = "Corrosion", type = "float", default = 0.0, min = 0.0, max = 1.0,
+		help = "Chance it is spent each time it eats something. 0 = eats forever."},
+	{key = "spent_into", label = "spent into", card = "Corrosion", type = "material", default = "",
+		help = "What it becomes when it is spent. None = air."},
+	{key = "corrosion_resistance", label = "resistance", card = "Corrosion", type = "float", default = 0.0, min = 0.0, max = 1.0,
+		phases = ["solid", "powder"], help = "0 to 1: how well it stands up to corrosive things. 1 is never eaten (glass, so acid can be kept in a flask)."},
+	{key = "corroded_into", label = "eaten into", card = "Corrosion", type = "material", default = "",
+		phases = ["solid", "powder"], help = "What is left when something corrodes it. None = air (rust, sludge...)."},
 
 	{key = "lifetime", label = "lifetime (ticks)", card = "Lifetime", type = "int", default = 0, min = 0, max = 255,
 		help = "Ticks until it decays. 0 = lives forever. 60 ticks is one second."},

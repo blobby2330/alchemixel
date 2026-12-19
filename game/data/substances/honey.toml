@@ -6,6 +6,7 @@ dispersion = 2
 viscosity = 0.9
 conductivity = 0.1
 heat_capacity = 3
+stickiness = 0.98
 colors = ["#cf8f16", "#d99a1e", "#e0a52b", "#e6ad38"]
 top_highlight = 1
 depth_darken = 2

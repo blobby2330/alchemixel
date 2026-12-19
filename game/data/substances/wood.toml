@@ -8,6 +8,7 @@ ignite_above = 300
 burn_into = "ash"
 burn_duration = 120
 burn_temp = 650
+corrosion_resistance = 0.7
 colors = ["#6e4a2b", "#714c2c", "#7a5230", "#835936"]
 grain = "strata"
 grain_scale = 5

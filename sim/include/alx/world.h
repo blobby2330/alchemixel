@@ -181,6 +181,11 @@ private:
 	void update_chunk(int cx, int cy, uint32_t rng_seed);
 	void update_cell(int x, int y, uint32_t &rng);
 	bool touches(int x, int y, MatId m) const; // a 4-neighbor is m
+	bool touches_phase(int x, int y, Phase p) const;
+	bool in_motion(size_t j) const;
+	float sticky_anchor(int x, int y, MatId m, bool side_only) const;
+	bool clump_supported(int x, int y, MatId m, int fdx, int fdy) const;
+	bool corrode(int x, int y, const Material &M, uint32_t &rng);
 	bool empty_neighbor(int x, int y, uint32_t &rng, int &ox, int &oy) const;
 	// stamp_displaced = false lets whatever was at (nx, ny) still update this tick.
 	bool try_move(int x, int y, int nx, int ny, bool stamp_displaced = true);
