@@ -98,6 +98,8 @@ public:
 	void release_vessel(int id);
 	bool vessel_info(int id, VesselInfo &out) const;
 	std::vector<int> vessel_ids() const;
+	// Cells of material m inside the vessel right now (kNoMat = any non-empty).
+	int vessel_contents(int id, MatId m = kNoMat) const;
 	// Cells that vessel moves could not find room for and deleted (should stay 0).
 	int vessel_lost_cells() const { return vessel_lost_; }
 
@@ -125,6 +127,7 @@ private:
 		double tx = 0, ty = 0, ta = 0;   // hand target
 		bool resting = false;
 		int rest_check = 0;
+		int still_ticks = 0;
 		double hist_x[2] = { 0, 0 }, hist_y[2] = { 0, 0 };
 		int hist_n = 0;
 		float qx = 0, qy = 0, qvx = 0, qvy = 0; // apparent gravity and its rate (slosh spring)
@@ -192,6 +195,7 @@ private:
 	void clear_cell(size_t i);
 	double wrap_dx(double dx) const;
 	void wake_box(double x, double y, double r);
+	bool area_quiet(double x, double y, double r) const;
 
 	int w_, h_, cw_, ch_;
 	uint64_t tick_ = 0;

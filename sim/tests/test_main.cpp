@@ -74,19 +74,7 @@ static VesselShape beaker_shape(int w, int h) {
 	return s;
 }
 
-static int count_inside(const World &w, int id, MatId m) {
-	(void)id;
-	VesselInfo info;
-	w.vessel_info(id, info);
-	int n = 0;
-	// The beaker's inside: cells within the rotated mask bounds that hold m and
-	// are not walls. Approximate with a box around the centroid.
-	int r = int(std::max(info.w, info.h));
-	for (int y = int(info.y) - r; y <= int(info.y) + r; y++)
-		for (int x = int(info.x) - r; x <= int(info.x) + r; x++)
-			if (w.vessel_at(x, y) == id && w.material_at(x, y) == m) n++;
-	return n;
-}
+static int count_inside(const World &w, int id, MatId m) { return w.vessel_contents(id, m); }
 
 static void hold_move(World &w, int id, float tx, float ty, float angle, int ticks) {
 	for (int i = 0; i < ticks; i++) {
@@ -356,6 +344,37 @@ int main() {
 			 w->vessel_info(v, now);
 			 CHECK(!now.sloshing);   // and settles again
 		 } },
+		{ "dropping a vessel into shallow water keeps it dry", [] {
+			 int dry_total = 0, lost = 0;
+			 for (int k = 0; k < 4; k++) {
+				 auto w = make_world(256, 192);
+				 MatId glass = id(*w, "glass"), water = id(*w, "water"), stone = id(*w, "stone");
+				 for (int y = 150; y < 192; y++) for (int t = 0; t < 3; t++) { w->set_cell(40 + t, y, stone); w->set_cell(200 - t, y, stone); }
+				 for (int y = 176; y < 192; y++)
+					 for (int x = 43; x < 198; x++) w->set_cell(x, y, water);
+				 run(*w, 60);
+				 int v = w->add_vessel(beaker_shape(20, 30), glass, 80.0f + k * 23.0f, 40.0f + k * 31.0f);
+				 run(*w, 400);
+				 dry_total += count_inside(*w, v, water);
+				 lost += w->vessel_lost_cells();
+			 }
+			 std::printf("    water inside dropped beakers: %d\n", dry_total);
+			 CHECK(dry_total <= 2);
+			 CHECK(lost == 0);
+		 } },
+		{ "a falling stream stays straight across chunk borders", [] {
+			 auto w = make_world(256, 256);
+			 MatId sand = id(*w, "sand");
+			 int scattered = 0;
+			 for (int t = 0; t < 400; t++) {
+				 w->set_cell(100, 2, sand);
+				 w->step();
+				 if (t > 250)
+					 for (int y = 0; y < 200; y++) scattered += w->material_at(99, y) == sand || w->material_at(101, y) == sand;
+			 }
+			 std::printf("    off-column stream cells: %d\n", scattered);
+			 CHECK(scattered == 0);
+		 } },
 	};
 
 	for (auto &t : tests) {
@@ -377,6 +396,19 @@ int main() {
 		}
 		double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 		std::printf("bench: 512x320 pouring, 300 ticks, %.2f ms/tick (%u worker threads + caller)\n", ms / 300.0, std::thread::hardware_concurrency() - 1);
+	}
+
+	// Many vessels resting on the floor should cost next to nothing.
+	{
+		auto w = make_world(3840, 128);
+		VesselShape s = beaker_shape(30, 40);
+		for (int k = 0; k < 100; k++) w->add_vessel(s, id(*w, "glass"), 20.0f + k * 38.0f, 60.0f);
+		run(*w, 300);
+		auto t0 = std::chrono::steady_clock::now();
+		double vms = 0;
+		for (int t = 0; t < 300; t++) { w->step(); vms += w->last_stats().vessel_ms; }
+		double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+		std::printf("bench: 100 resting vessels, %.3f ms/tick (vessels %.3f ms)\n", ms / 300.0, vms / 300.0);
 	}
 
 	std::printf("%d checks, %d failed\n", g_checks, g_failed);

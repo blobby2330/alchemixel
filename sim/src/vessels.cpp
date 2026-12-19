@@ -224,6 +224,21 @@ void World::wake_box(double x, double y, double r) {
 	}
 }
 
+bool World::area_quiet(double x, double y, double r) const {
+	const int cx = wrap_x(int(std::floor(x))), cy = int(std::floor(y));
+	const int ri = int(std::ceil(r)) + 1;
+	const int ylo = std::max(0, cy - ri), yhi = std::min(h_ - 1, cy + ri);
+	for (int ccy = ylo / kChunkSize; ccy <= yhi / kChunkSize; ccy++) {
+		for (int xx = cx - ri;; xx += kChunkSize) {
+			const int xc = std::min(xx, cx + ri);
+			const Chunk &c = chunks_[size_t(ccy) * cw_ + size_t(wrap_x(xc) / kChunkSize)];
+			if (c.x0 <= c.x1 || c.nx0.load(std::memory_order_relaxed) <= c.nx1.load(std::memory_order_relaxed)) return false;
+			if (xc == cx + ri) break;
+		}
+	}
+	return true;
+}
+
 World::CellData World::read_cell(size_t i) const {
 	return CellData{ mat_[i], temp_[i], life_[i], seed_[i], ess_[i], fx_[i], fy_[i] };
 }
@@ -449,6 +464,17 @@ bool World::vessel_info(int id, VesselInfo &out) const {
 	return true;
 }
 
+int World::vessel_contents(int id, MatId m) const {
+	if (id < 0 || size_t(id) >= vessels_.size() || !vessels_[size_t(id)].alive) return 0;
+	const uint8_t me = uint8_t(id + 1);
+	int n = 0;
+	for (uint32_t i : vessels_[size_t(id)].inside_cells) {
+		if (region_[i] != me || mat_[i] == kEmpty) continue;
+		n += m == kNoMat || mat_[i] == m;
+	}
+	return n;
+}
+
 std::vector<int> World::vessel_ids() const {
 	std::vector<int> ids;
 	for (size_t k = 0; k < vessels_.size(); k++)
@@ -561,9 +587,13 @@ void World::update_vessel(int id, Vessel &v) {
 		v.av = v.pose.a - before.a;
 		v.resting = false;
 	} else {
+		// A resting vessel only needs its support re-checked when something
+		// around it changed: if every chunk it overlaps is asleep, skip.
 		if (v.resting && ++v.rest_check >= 4) {
 			v.rest_check = 0;
-			if (!vessel_supported(id, v, v.pose, nullptr, nullptr, nullptr)) v.resting = false;
+			if (!area_quiet(v.pose.x, v.pose.y, v.shape.radius + 2.0) &&
+					!vessel_supported(id, v, v.pose, nullptr, nullptr, nullptr))
+				v.resting = false;
 		}
 		if (!v.resting) {
 			v.vy += f.gravity;
@@ -594,7 +624,14 @@ void World::update_vessel(int id, Vessel &v) {
 			}
 			if (hx) v.vx *= -0.2;
 			if (ha) v.av = 0.0;
-			if (hy && std::fabs(v.vx) < 0.02 && std::fabs(v.av) < 1e-4 &&
+			// Wedged so it cannot move at all: count it as resting too.
+			const bool still = std::fabs(wrap_dx(v.pose.x - v.stamped_pose.x)) < 1e-6 &&
+					std::fabs(v.pose.y - v.stamped_pose.y) < 1e-6 && std::fabs(v.pose.a - v.stamped_pose.a) < 1e-7;
+			v.still_ticks = still ? v.still_ticks + 1 : 0;
+			if (v.stamped && v.still_ticks >= 8) {
+				v.resting = true;
+				v.vx = v.vy = v.av = 0.0;
+			} else if (hy && std::fabs(v.vx) < 0.02 && std::fabs(v.av) < 1e-4 &&
 					vessel_supported(id, v, v.pose, &lo, &hi, &cy) && v.pose.x >= lo && v.pose.x <= hi) {
 				v.resting = true;
 				v.vx = v.vy = v.av = 0.0;
@@ -709,6 +746,17 @@ void World::restamp_vessel(int id, Vessel &v) {
 		write_cell(i, wall);
 	}
 
+	// 4b. Anything from outside now inside the new pose (the vessel moved down
+	// or sideways onto it) is pushed out too. It never came in over the rim:
+	// everything that was inside was lifted in step 2.
+	for (uint32_t i : ni) {
+		if (mat_[i] != kEmpty && owner_[i] == 0 && mats_[mat_[i]].moves()) {
+			displaced.push_back(read_cell(i));
+			origins.push_back(i);
+			clear_cell(i);
+		}
+	}
+
 	// 5. Put the contents down at the new pose, keeping sub-cell offsets so
 	// slow turns and drags move them smoothly.
 	if (bfs_seen_.size() != mat_.size()) bfs_seen_.assign(mat_.size(), 0);
@@ -811,38 +859,48 @@ void World::restamp_vessel(int id, Vessel &v) {
 void World::place_displaced(int id, std::vector<CellData> &cells, std::vector<uint32_t> &origins) {
 	if (cells.empty()) return;
 	const uint8_t me = uint8_t(id + 1);
-	if (++bfs_stamp_ == 0x7FFFFFFF) {
-		std::fill(bfs_seen_.begin(), bfs_seen_.end(), 0);
-		bfs_stamp_ = 1;
-	}
-	const int mark = bfs_stamp_;
-	std::vector<uint32_t> queue(origins.begin(), origins.end());
-	for (uint32_t i : origins) bfs_seen_[i] = mark;
-	size_t head = 0, next = 0;
-	const size_t cap = 200000;
-	while (head < queue.size() && next < cells.size() && queue.size() < cap) {
-		const uint32_t c = queue[head++];
-		const int x = int(c % size_t(w_)), y = int(c / size_t(w_));
-		const int nx[4] = { wrap_x(x - 1), wrap_x(x + 1), x, x };
-		const int ny[4] = { y, y, y - 1, y + 1 };
-		// Prefer going up first: displaced liquid rises to the surface.
-		static const int order[4] = { 2, 0, 1, 3 };
-		for (int kk = 0; kk < 4 && next < cells.size(); kk++) {
-			const int k = order[kk];
-			if (ny[k] < 0 || ny[k] >= h_) continue;
-			const size_t j = idx(nx[k], ny[k]);
-			if (bfs_seen_[j] == mark) continue;
-			bfs_seen_[j] = mark;
-			if (owner_[j] != 0 || region_[j] == me) continue;
-			const MatId m = mat_[j];
-			if (m == kEmpty) {
-				CellData d = cells[next++];
-				d.fx = d.fy = 0;
-				write_cell(j, d);
-				continue;
-			}
-			if (mats_[m].moves()) queue.push_back(uint32_t(j));
+	// Each round fills one layer of the free surface the displaced cells can
+	// reach, nearest first, so the level rises evenly instead of piling up
+	// against the vessel's wall (and spilling over its rim).
+	size_t next = 0;
+	for (int round = 0; round < 64 && next < cells.size(); round++) {
+		if (++bfs_stamp_ == 0x7FFFFFFF) {
+			std::fill(bfs_seen_.begin(), bfs_seen_.end(), 0);
+			bfs_stamp_ = 1;
 		}
+		const int mark = bfs_stamp_;
+		std::vector<uint32_t> queue(origins.begin(), origins.end());
+		for (uint32_t i : origins) bfs_seen_[i] = mark;
+		size_t head = 0;
+		const size_t filled_before = next;
+		const size_t cap = 200000;
+		while (head < queue.size() && next < cells.size() && queue.size() < cap) {
+			const uint32_t c = queue[head++];
+			const int x = int(c % size_t(w_)), y = int(c / size_t(w_));
+			const int nx[4] = { x, wrap_x(x - 1), wrap_x(x + 1), x };
+			const int ny[4] = { y - 1, y, y, y + 1 };
+			for (int k = 0; k < 4 && next < cells.size(); k++) {
+				if (ny[k] < 0 || ny[k] >= h_) continue;
+				const size_t j = idx(nx[k], ny[k]);
+				if (bfs_seen_[j] == mark) continue;
+				bfs_seen_[j] = mark;
+				if (owner_[j] != 0 || region_[j] == me) continue;
+				const MatId m = mat_[j];
+				if (m == kEmpty) {
+					// Never on the rim or over the mouth: it would fall in.
+					if (ny[k] + 1 < h_) {
+						const size_t below = idx(nx[k], ny[k] + 1);
+						if (owner_[below] == me || region_[below] == me) continue;
+					}
+					CellData d = cells[next++];
+					d.fx = d.fy = 0;
+					write_cell(j, d);
+					continue;
+				}
+				if (mats_[m].moves()) queue.push_back(uint32_t(j));
+			}
+		}
+		if (next == filled_before) break; // nothing reachable
 	}
 	// Leftovers (boxed in): nearest empty cell anywhere that is not a wall.
 	const auto &offs = spiral();
@@ -854,7 +912,7 @@ void World::place_displaced(int id, std::vector<CellData> &cells, std::vector<ui
 			const int ty = y + off.second;
 			if (ty < 0 || ty >= h_) continue;
 			const size_t j = idx(wrap_x(x + off.first), ty);
-			if (owner_[j] == 0 && mat_[j] == kEmpty) {
+			if (owner_[j] == 0 && region_[j] != me && mat_[j] == kEmpty) {
 				CellData d = cells[next];
 				d.fx = d.fy = 0;
 				write_cell(j, d);

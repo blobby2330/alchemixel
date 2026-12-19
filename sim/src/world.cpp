@@ -531,6 +531,35 @@ void World::update_cell(int x, int y, uint32_t &rng) {
 			try_move(x, y, tx, ty);
 			return;
 		}
+		// Chunks update in checkerboard passes, so the cells below may sit in
+		// a chunk that has not updated yet this tick. If they are a falling
+		// column with room under it, they are about to move out of the way:
+		// wait for them instead of sliding off diagonally. Without this, a
+		// falling stream scatters into a zigzag wherever it crosses into such
+		// a chunk.
+		// A cell that waits is marked, and cells stacked on it wait too.
+		const uint8_t wait_stamp = uint8_t(tick_ & 0x7F);
+		if (ty >= 0 && ty < h_ && stamp_[idx(tx, ty)] == wait_stamp && mat_[idx(tx, ty)] != kEmpty) {
+			stamp_[i] = wait_stamp;
+			wake(x, y);
+			return;
+		}
+		if (ty >= 0 && ty < h_ && ty / kChunkSize != y / kChunkSize) {
+			int cx2 = tx, cy2 = ty;
+			for (int k = 0; k < kChunkSize; k++) {
+				const size_t j = idx(cx2, cy2);
+				const MatId b = mat_[j];
+				if (b == kEmpty) {
+					stamp_[i] = wait_stamp;
+					wake(x, y);
+					return;
+				}
+				if (stamp_[j] == stamp || !mats_[b].moves()) break;
+				cx2 = wrap_x(cx2 + fdx);
+				cy2 += fdy;
+				if (cy2 < 0 || cy2 >= h_) break;
+			}
+		}
 	}
 	// Diagonals.
 	{
