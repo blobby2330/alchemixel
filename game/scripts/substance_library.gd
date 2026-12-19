@@ -37,7 +37,8 @@ var error := "" ## the last load or apply error, "" if all is well
 var _saved: Dictionary = {} ## name -> substance as last read from or written to disk
 var _saved_reactions: Array = []
 var _mtimes: Dictionary = {} ## file path -> modified time when last read or written
-var _worlds: Array[WeakRef] = []
+var _worlds: Array = [] ## [[WeakRef to a SimWorld, swap]]: see attach()
+var _swap_looks: Dictionary = {} ## swap name -> ImageTexture, rebuilt after each change
 var _parser := SimWorld.new() ## only for parse_toml; never create()d
 var _undo: Array = []
 var _redo: Array = []
@@ -60,30 +61,44 @@ func _process(delta: float) -> void:
 # ------------------------------------------------------------------ worlds
 
 ## Registers a world to receive the library now and after every change.
+## With `swap` (a substance name), that world gets the saved version of the
+## substance instead of the edited one: the bench's A/B split uses it.
 ## Returns the error text ("" on success).
-func attach(sim: SimWorld) -> String:
+func attach(sim: SimWorld, swap: String = "") -> String:
 	for w in _worlds:
-		if w.get_ref() == sim:
-			return apply_to(sim)
-	_worlds.append(weakref(sim))
-	return apply_to(sim)
+		if w[0].get_ref() == sim:
+			w[1] = swap
+			return apply_to(sim, swap)
+	_worlds.append([weakref(sim), swap])
+	return apply_to(sim, swap)
 
 
-func apply_to(sim: SimWorld) -> String:
-	return sim.load_substances(texts(), reactions_to_toml())
+func apply_to(sim: SimWorld, swap: String = "") -> String:
+	return sim.load_substances(texts(swap), reactions_to_toml())
 
 
-func texts() -> PackedStringArray:
+func texts(swap: String = "") -> PackedStringArray:
 	var out: PackedStringArray = []
-	for n in subs:
-		out.append(SubstanceSchema.to_toml(subs[n]))
+	var source := _with_saved(swap)
+	for n in source:
+		out.append(SubstanceSchema.to_toml(source[n]))
+	return out
+
+
+## The live substances, with `swap` put back the way it was saved.
+func _with_saved(swap: String) -> Dictionary:
+	if swap.is_empty() or not _saved.has(swap) or not subs.has(swap):
+		return subs
+	var out := subs.duplicate()
+	out[swap] = _saved[swap]
 	return out
 
 
 ## Points a cell shader at the shared look data. Views call this after each
 ## change (the texture object can be replaced when substances are added).
-func setup_shader(mat: ShaderMaterial) -> void:
-	mat.set_shader_parameter("look", look_texture)
+## With `swap`, the look of the saved version of that substance is used.
+func setup_shader(mat: ShaderMaterial, swap: String = "") -> void:
+	mat.set_shader_parameter("look", _look_for(swap))
 	var cols: Array[Vector4] = []
 	for c in essence_colors:
 		cols.append(Vector4(c.r, c.g, c.b, 1.0))
@@ -122,6 +137,29 @@ func _temp_byte(t: Variant) -> int:
 
 
 func _build_look() -> void:
+	var img := _look_image()
+	if look_texture == null or look_texture.get_height() != img.get_height():
+		look_texture = ImageTexture.create_from_image(img)
+	else:
+		look_texture.update(img)
+	_swap_looks.clear()
+
+
+func _look_for(swap: String) -> ImageTexture:
+	var source := _with_saved(swap)
+	if source == subs:
+		return look_texture
+	if not _swap_looks.has(swap):
+		# _look_image reads `subs` (through get_value and ramp_of), so point
+		# it at the variant for the moment.
+		var live := subs
+		subs = source
+		_swap_looks[swap] = ImageTexture.create_from_image(_look_image())
+		subs = live
+	return _swap_looks[swap]
+
+
+func _look_image() -> Image:
 	var rows := 1
 	for n in subs:
 		rows = maxi(rows, int(subs[n].get("id", 0)) + 1)
@@ -152,21 +190,18 @@ func _build_look() -> void:
 		img.set_pixel(13, id, Color(clampf(float(g.call("sparkle")), 0, 1), clampf(float(g.call("bubbles")), 0, 1),
 			clampf(float(g.call("essence_tint")), 0, 1), clampf(float(g.call("relief")), 0, 1)))
 		img.set_pixel(14, id, Color(b8.call(SubstanceSchema.PHASES.find(str(g.call("phase"))) + 1), 0, 0, 0))
-	if look_texture == null or look_texture.get_height() != rows:
-		look_texture = ImageTexture.create_from_image(img)
-	else:
-		look_texture.update(img)
+	return img
 
 
 func _apply_all() -> void:
 	error = ""
-	var alive: Array[WeakRef] = []
+	var alive: Array = []
 	for w in _worlds:
-		var sim: SimWorld = w.get_ref()
+		var sim: SimWorld = w[0].get_ref()
 		if sim == null:
 			continue
 		alive.append(w)
-		var e := apply_to(sim)
+		var e := apply_to(sim, w[1])
 		if not e.is_empty():
 			error = e
 	_worlds = alive

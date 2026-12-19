@@ -32,5 +32,8 @@ fill = "slot_a"          # optional contents
 level = 0.55             # how full, 0..1
 ```
 
+"Save as scenario" in the designer writes a new pair of files from whatever
+is on the bench; edit them like any other.
+
 Transparent pixels and colors missing from the legend are left empty. The
 picture paints around vessel walls, never over them.

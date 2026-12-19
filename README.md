@@ -134,6 +134,20 @@ as one:
 - **Mixture**: tints cells by their essences (colors in `game/data/essences.toml`).
 - **Relief**: experimental fake lighting from the ramp step.
 
+Under the bench bar:
+
+- **Compare** (A/B split) runs the scenario twice, A above B. "saved
+  version" puts the substance as it is on disk in B, so you see exactly what
+  your unsaved edits change; picking a substance runs that one in B instead
+  (handy after Mutate). Painting goes into both worlds.
+- **Probes**: Ctrl+click the bench to pin up to four probes (Ctrl+click again
+  to remove one). A graph in the corner shows their temperature over the last
+  ten seconds, solid for A and faint for B, with the substance each one sees.
+- **Save as scenario** writes the bench as it is now to `data/scenarios/`
+  (a PNG and a TOML). The substance under test becomes slot A and the second
+  one slot B, so the new scenario works with any substance; vessels are saved
+  with their contents as a fill.
+
 The swatch card above the inspector shows the substance as a pool or pile, a
 stream, a block and a hot block. The loupe in the corner of the bench magnifies
 the cells under the mouse.

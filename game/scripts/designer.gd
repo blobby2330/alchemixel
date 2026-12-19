@@ -41,6 +41,9 @@ var _speed_opt: OptionButton
 var _bench_info: Label
 var _swatch: SwatchCard
 var _center_tabs: TabContainer
+var _compare_opt: OptionButton
+var _scenario_dialog: ConfirmationDialog
+var _scenario_name: LineEdit
 var _matrix: ReactionMatrix
 var _transitions: TransitionMap
 var _rows: Dictionary = {} ## field key -> dot Label (shows when edited since the last save)
@@ -170,6 +173,47 @@ func _build() -> void:
 	loupe.tooltip_text = "Magnify the cells under the mouse 8x"
 	loupe.toggled.connect(func(on: bool) -> void: bench.show_loupe = on)
 	bench_bar.add_child(loupe)
+
+	# Second row: comparison, probes, saving the bench as a scenario.
+	var tools_bar := HBoxContainer.new()
+	center.add_child(tools_bar)
+	var cmp_label := Label.new()
+	cmp_label.text = "Compare"
+	tools_bar.add_child(cmp_label)
+	_compare_opt = OptionButton.new()
+	_compare_opt.focus_mode = Control.FOCUS_NONE
+	_compare_opt.tooltip_text = "A/B split: run the scenario twice, one above the other.\nSaved version: B uses the substance as it is on disk, so you see what your edits change.\nA substance: B runs that one instead (a mutant, a rival). Painting goes into both."
+	_compare_opt.item_selected.connect(func(i: int) -> void:
+		var mode := ""
+		if i == 1:
+			mode = "saved"
+		elif i >= 2:
+			mode = _compare_opt.get_item_text(i)
+		bench.set_split(mode)
+		_say("" if mode.is_empty() else "B is below A. Painting goes into both."))
+	tools_bar.add_child(_compare_opt)
+	tools_bar.add_child(_button("Clear probes", func() -> void: bench.clear_probes(),
+		"Ctrl+click the bench to pin a probe (up to 4); Ctrl+click it again to take it away.\nProbes graph temperature over the last 10 seconds, in A and B."))
+	var tools_spacer := Control.new()
+	tools_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tools_bar.add_child(tools_spacer)
+	tools_bar.add_child(_button("Save as scenario…", _ask_scenario_name,
+		"Save the bench as it is now as a new scenario in data/scenarios. The substance under test becomes slot A."))
+	_scenario_dialog = ConfirmationDialog.new()
+	_scenario_dialog.title = "Save as scenario"
+	var dlg_box := VBoxContainer.new()
+	var dlg_label := Label.new()
+	dlg_label.text = "Name for the new scenario:"
+	dlg_box.add_child(dlg_label)
+	_scenario_name = LineEdit.new()
+	_scenario_name.custom_minimum_size.x = 280
+	_scenario_name.text_submitted.connect(func(_t: String) -> void:
+		_scenario_dialog.hide()
+		_save_scenario())
+	dlg_box.add_child(_scenario_name)
+	_scenario_dialog.add_child(dlg_box)
+	_scenario_dialog.confirmed.connect(_save_scenario)
+	add_child(_scenario_dialog)
 
 	bench = Bench.new()
 	bench.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -810,6 +854,24 @@ func _duplicate() -> void:
 		select(Substances.create(selected, self))
 
 
+func _ask_scenario_name() -> void:
+	_scenario_name.text = "%s test" % selected
+	_scenario_dialog.popup_centered()
+	_scenario_name.grab_focus()
+	_scenario_name.select_all()
+
+
+func _save_scenario() -> void:
+	var id := bench.save_as_scenario(_scenario_name.text)
+	if id.is_empty():
+		_say("Not saved: " + bench.error)
+		bench.error = ""
+		return
+	_fill_scenarios()
+	_sync_bench_bar()
+	_say("Saved data/scenarios/%s.toml and .png. Edit the PNG in any paint program." % id)
+
+
 func _mutate() -> void:
 	if selected.is_empty() or selected == "empty":
 		return
@@ -892,6 +954,20 @@ func _sync_bench_bar() -> void:
 	var at := names.find(bench.slot_b)
 	if at >= 0:
 		_slot_b_opt.select(at)
+	_compare_opt.clear()
+	_compare_opt.add_item("off")
+	_compare_opt.add_item("saved version")
+	for n in names:
+		if n != selected:
+			_compare_opt.add_item(n)
+	if bench.split == "saved":
+		_compare_opt.select(1)
+	elif bench.split.is_empty():
+		_compare_opt.select(0)
+	else:
+		for i in range(2, _compare_opt.item_count):
+			if _compare_opt.get_item_text(i) == bench.split:
+				_compare_opt.select(i)
 
 
 func _process(delta: float) -> void:
