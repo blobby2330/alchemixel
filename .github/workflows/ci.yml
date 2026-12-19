@@ -1,0 +1,127 @@
+name: CI
+
+# Builds the sim core, the tests and the GDExtension on Windows (MSVC, the
+# compiler Visual Studio 2022 uses) and Linux (GCC), runs the headless sim
+# tests on both, and on Linux opens the Godot project headless for a few
+# hundred frames to catch script errors and a GDExtension that fails to load.
+#
+# godot-cpp is most of the compile time. A compiler cache (ccache on Linux,
+# sccache on Windows) keeps repeat builds to a minute or two. The cache is
+# keyed by the commits of all submodules (godot-cpp, and Box2D once it lands),
+# so bumping one pays for a fuller build once.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  GODOT_VERSION: "4.8"
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows (MSVC 2022)
+            os: windows-2022
+            cache: sccache
+            test: build/tests/alx_tests.exe
+          - name: Linux (GCC)
+            os: ubuntu-24.04
+            cache: ccache
+            test: build/tests/alx_tests
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Submodule commits
+        id: subs
+        shell: bash
+        run: echo "hash=$(git submodule status --recursive | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - name: Compiler cache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          variant: ${{ matrix.cache }}
+          key: ${{ matrix.os }}-subs-${{ steps.subs.outputs.hash }}
+          restore-keys: ${{ matrix.os }}-subs-
+          max-size: 500M
+
+      - name: Set up MSVC
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install Ninja (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y --no-install-recommends ninja-build
+
+      # Ninja instead of the Visual Studio generator so each file goes through
+      # the compiler cache; the compiler (cl.exe from VS 2022) and flags are
+      # the same, so compile errors match a local Visual Studio build.
+      - name: Configure
+        shell: bash
+        run: >
+          cmake -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_C_COMPILER_LAUNCHER=${{ matrix.cache }}
+          -DCMAKE_CXX_COMPILER_LAUNCHER=${{ matrix.cache }}
+
+      - name: Build
+        shell: bash
+        run: cmake --build build
+
+      - name: Compiler cache stats
+        shell: bash
+        run: ${{ matrix.cache }} --show-stats || true
+
+      - name: Sim tests
+        shell: bash
+        run: ${{ matrix.test }}
+
+      - name: Upload extension
+        uses: actions/upload-artifact@v4
+        with:
+          name: alchemixel-${{ runner.os }}
+          path: |
+            game/bin/alchemixel.*
+            !game/bin/*.exp
+            !game/bin/*.lib
+          retention-days: 7
+
+      - name: Cache Godot
+        if: runner.os == 'Linux'
+        id: godot-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/godot
+          key: godot-${{ env.GODOT_VERSION }}-linux
+
+      - name: Download Godot
+        if: runner.os == 'Linux' && steps.godot-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/godot
+          curl -fsSL -o /tmp/godot.zip \
+            "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          unzip -q /tmp/godot.zip -d ~/godot
+          mv ~/godot/Godot_v*_linux.x86_64 ~/godot/godot
+
+      - name: Godot smoke test
+        if: runner.os == 'Linux'
+        run: .github/scripts/godot_smoke.sh ~/godot/godot
