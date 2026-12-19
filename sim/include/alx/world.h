@@ -2,18 +2,26 @@
 // that sleep when nothing in them changes.
 #pragma once
 
+#include "alx/events.h"
 #include "alx/material.h"
 #include "alx/thread_pool.h"
 #include "alx/vessel.h"
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace alx {
+
+struct Physics; // Box2D state, private to the sim (src/physics.h)
+struct PhysicsDeleter {
+	void operator()(Physics *p) const;
+};
 
 constexpr int kChunkSize = 64;
 // Cells never move further than this per tick, so chunks two apart in the
@@ -35,6 +43,9 @@ struct StepStats {
 	double move_ms = 0.0;
 	double heat_ms = 0.0;
 	double vessel_ms = 0.0;
+	double physics_ms = 0.0; // Box2D's share of vessel_ms
+	int awake_bodies = 0;
+	int terrain_shapes = 0;  // static colliders Box2D currently holds for the grid
 };
 
 class World {
@@ -42,6 +53,9 @@ public:
 	// width must be a multiple of 2 * kChunkSize (ring wraps in x),
 	// height a multiple of kChunkSize.
 	World(int width, int height, unsigned threads = 0);
+	~World();
+	World(const World &) = delete;
+	World &operator=(const World &) = delete;
 
 	int width() const { return w_; }
 	int height() const { return h_; }
@@ -62,9 +76,12 @@ public:
 
 	float ambient_temp = 20.0f;
 
-	// Editing. x wraps; y outside the grid is ignored.
+	// Editing. x wraps; y outside the grid is ignored. Writing over a vessel
+	// wall breaks that wall pixel (WallLossCause::Erase).
 	void set_cell(int x, int y, MatId m);
 	void set_cell(int x, int y, MatId m, float temperature);
+	// Paints a disc. Vessel walls are left alone, except by the eraser
+	// (m == kEmpty), which breaks them.
 	void paint_circle(int cx, int cy, int radius, MatId m, bool only_empty);
 	void heat_circle(int cx, int cy, int radius, float delta);
 	void clear();
@@ -107,6 +124,16 @@ public:
 	int vessel_contents(int id, MatId m = kNoMat) const;
 	// Cells that vessel moves could not find room for and deleted (should stay 0).
 	int vessel_lost_cells() const { return vessel_lost_; }
+	// The world cells the vessel's walls and inside cover, as stamped into the
+	// grid now (see scan_vessel_shape). For renderers. False if no such vessel.
+	bool vessel_raster(int id, std::vector<VesselRasterCell> &out) const;
+	// Called for every lost wall pixel (see WallLoss), during step().
+	std::function<void(const WallLoss &)> on_wall_loss;
+
+	// ---------------------------------------------------------- events
+	// Things that happened, for sound and cosmetic effects. See events.h.
+	const EventRing &events() const { return events_; }
+	void push_event(const SimEvent &e) { events_.push(e); }
 
 	// 1 byte per chunk: bit0 awake (moving), bit1 hot (heat flowing).
 	int chunks_x() const { return cw_; }
@@ -126,13 +153,24 @@ private:
 		Pose pose;
 		Pose stamped_pose;
 		bool stamped = false;
-		double vx = 0, vy = 0, av = 0; // per tick
+		uint64_t body = 0;               // b2BodyId (b2StoreBodyId)
+		std::vector<uint64_t> shapes;    // b2ShapeIds of the wall colliders
 		bool held = false;
 		float grab_lx = 0, grab_ly = 0; // grab point, local mask coords
 		double tx = 0, ty = 0, ta = 0;   // hand target
-		bool resting = false;
+		bool resting = false;            // body asleep
 		int rest_check = 0;
-		int still_ticks = 0;
+		// Loads from the last update: mass and centre of mass (body local,
+		// relative to the wall centroid) and buoyancy.
+		double mass = 0, com_lx = 0, com_ly = 0, inertia = 0;
+		double buoy = 0, buoy_x = 0, buoy_y = 0; // lift and where it acts (world)
+		double submerged = 0, drag_visc = 0;
+		bool was_submerged = false;
+		MatId splash_mat = kEmpty;
+		double wall_mass = 0, wall_mx = 0, wall_my = 0, wall_mrr = 0; // walls only, mask coords
+		int wall_pixels = 0, wall_lost = 0;
+		float last_impact = 0, max_impact = 0;
+		double vx = 0, vy = 0, av = 0;   // from the body, per tick
 		double hist_x[2] = { 0, 0 }, hist_y[2] = { 0, 0 };
 		int hist_n = 0;
 		float qx = 0, qy = 0, qvx = 0, qvy = 0; // apparent gravity and its rate (slosh spring)
@@ -159,6 +197,14 @@ private:
 		int8_t fx, fy;
 	};
 
+	// A wall cell that changed material (melted, burnt, ...), queued by
+	// whichever thread changed it and handled on the stepping thread.
+	struct PendingLoss {
+		uint32_t cell;
+		uint8_t owner; // vessel id + 1
+		WallLossCause cause;
+	};
+
 	struct Chunk {
 		// Dirty rect for this tick (inclusive, chunk-local). Empty if min > max.
 		int x0 = 0, y0 = 0, x1 = -1, y1 = -1;
@@ -181,16 +227,37 @@ private:
 	// stamp_displaced = false lets whatever was at (nx, ny) still update this tick.
 	bool try_move(int x, int y, int nx, int ny, bool stamp_displaced = true);
 	void swap_cells(size_t a, size_t b);
-	void change_material(int x, int y, MatId into);
+	void change_material(int x, int y, MatId into, WallLossCause cause);
+	void note_wall_loss(size_t i, WallLossCause cause); // any thread
 	void heat_chunk(int cx, int cy);
 
 	// Vessels (vessels.cpp)
 	void update_vessels();
-	void update_vessel(int id, Vessel &v);
-	void advance_vessel(int id, Vessel &v, double dx, double dy, double da, bool pivot_grab,
-			double pivot_x, double pivot_y, bool &hit_x, bool &hit_y, bool &hit_a);
+	void drive_held_vessel(Vessel &v);
+	void settle_vessel_pose(int id, Vessel &v); // verify Box2D's pose against the grid, restamp, slosh
+	void update_slosh(int id, Vessel &v);
 	bool vessel_blocked(int id, const Vessel &v, const Pose &p) const;
-	bool vessel_supported(int id, const Vessel &v, const Pose &p, double *min_x, double *max_x, double *cy) const;
+	void compute_vessel_loads(int id, Vessel &v);
+	void apply_vessel_loads(Vessel &v);
+	void process_wall_losses();
+	void wall_shape_changed(int id, Vessel &v);
+
+	// Rigid bodies (physics.cpp)
+	void init_physics();
+	void physics_on_materials_changed();
+	void physics_create_body(int id, Vessel &v);
+	void physics_destroy_body(Vessel &v);
+	void physics_build_shapes(int id, Vessel &v);
+	void physics_set_held(Vessel &v, bool held);
+	void physics_refresh_terrain(double x0, double y0, double x1, double y1); // unwrapped cell AABB
+	void physics_clear_terrain();
+	void physics_wake_near(double x0, double y0, double x1, double y1);
+	void physics_set_mass(Vessel &v);
+	void physics_apply_feel();
+	void physics_step();
+	void physics_collect_events();
+	Pose body_pose(const Vessel &v) const;
+	void set_body_pose(Vessel &v, const Pose &p, double vx, double vy, double av); // per tick
 	void raster_vessel(const Vessel &v, const Pose &p, std::vector<uint32_t> *walls,
 			std::vector<uint32_t> *wall_local, std::vector<uint32_t> *inside) const;
 	void restamp_vessel(int id, Vessel &v);
@@ -223,6 +290,12 @@ private:
 	std::vector<uint8_t> region_;    // vessel id + 1 for cells inside a vessel (positional)
 
 	std::vector<Vessel> vessels_;
+	std::unique_ptr<Physics, PhysicsDeleter> phys_;
+	VesselFeel applied_feel_;          // feel the Box2D world was last set up with
+	std::vector<uint64_t> chunk_activity_tick_; // per chunk: last tick it was awake
+	std::mutex loss_mu_;
+	std::vector<PendingLoss> pending_losses_;
+	EventRing events_;
 	RegionGravity region_grav_[256];
 	int vessel_lost_ = 0;
 	std::vector<int> bfs_seen_; // scratch, tick stamp per cell

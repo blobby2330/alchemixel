@@ -18,10 +18,10 @@ through GDExtension.
 | `game/data/substances/` | One TOML file per substance. Edited by the substance designer; hand edits hot-reload too. |
 | `game/data/reactions.toml` | Reactions between substances. Hot-reloaded. |
 | `game/data/scenarios/` | Test bench scenarios: a PNG plus a few lines of TOML each. |
-| `game/data/vessels.toml` | Vessel types and how vessels feel (follow, sloshing, tilt). Hot-reloaded. |
+| `game/data/vessels.toml` | Vessel types and how vessels feel (follow, sloshing, tilt, friction, buoyancy). Hot-reloaded. |
 | `game/vessels/` | Vessel masks: white pixels = glass wall. Placeholder shapes. |
 | `game/shaders/cells.gdshader` | Turns cell data into color (placeholder look). |
-| `extern/` | `godot-cpp` (submodule) and `toml++` (vendored, MIT). |
+| `extern/` | `godot-cpp` and `box2d` v3.2 (submodules) and `toml++` (vendored, MIT). |
 
 ## Building on Windows
 

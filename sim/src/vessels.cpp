@@ -1,12 +1,13 @@
-// Vessels: rigid pixel-mask containers stamped into the world grid.
-// See alx/vessel.h for the model.
-#include "alx/world.h"
+// Vessels: rigid pixel-mask containers stamped into the world grid, moved by
+// Box2D bodies. See alx/vessel.h for the model and physics.cpp for the bodies.
+#include "physics.h"
 
 #define TOML_EXCEPTIONS 0
 #define TOML_HEADER_ONLY 1
 #include "toml.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 namespace alx {
@@ -22,51 +23,12 @@ inline uint32_t hash32v(uint32_t x) {
 	return x;
 }
 
-// Wall pixels are sampled at the cell centre and four inner corners, so a
-// rotated wall comes out at least as thick as it is in the mask and never
-// opens diagonal gaps that liquid could slip through.
-const double kWallSamples[4][2] = { { -0.3, -0.3 }, { 0.3, -0.3 }, { -0.3, 0.3 }, { 0.3, 0.3 } };
+// A vessel is only re-stamped into the grid when its pose has moved this much
+// (cells, or cells at its rim when turning). Box2D nudges resting bodies by
+// tiny amounts before they fall asleep; restamping for those would keep the
+// chunks around them awake for nothing.
+constexpr double kRestampDistance = 0.05;
 
-// Visits every world cell the vessel covers at pose (px, py, a). fn(x, y, cls,
-// local) gets x unwrapped, y possibly outside the world, cls kVesselWall or
-// kVesselInside and the mask pixel index. Returning true stops the scan.
-template <typename F>
-bool scan_vessel(const VesselShape &s, double px, double py, double a, F &&fn) {
-	const double r = s.radius + 1.5;
-	const int x0 = int(std::floor(px - r)), x1 = int(std::ceil(px + r));
-	const int y0 = int(std::floor(py - r)), y1 = int(std::ceil(py + r));
-	const double ca = std::cos(a), sa = std::sin(a);
-	for (int y = y0; y <= y1; y++) {
-		const double wy = y + 0.5 - py;
-		for (int x = x0; x <= x1; x++) {
-			const double wx = x + 0.5 - px;
-			const double lx = s.cx + ca * wx + sa * wy;
-			const double ly = s.cy - sa * wx + ca * wy;
-			const int ix = int(std::floor(lx)), iy = int(std::floor(ly));
-			const uint8_t c = s.at(ix, iy);
-			int wall = -1;
-			if (c == kVesselWall) {
-				wall = iy * s.w + ix;
-			} else {
-				for (const auto &o : kWallSamples) {
-					const double sx = wx + o[0], sy = wy + o[1];
-					const int jx = int(std::floor(s.cx + ca * sx + sa * sy));
-					const int jy = int(std::floor(s.cy - sa * sx + ca * sy));
-					if (s.at(jx, jy) == kVesselWall) {
-						wall = jy * s.w + jx;
-						break;
-					}
-				}
-			}
-			if (wall >= 0) {
-				if (fn(x, y, kVesselWall, wall)) return true;
-			} else if (c == kVesselInside) {
-				if (fn(x, y, kVesselInside, iy * s.w + ix)) return true;
-			}
-		}
-	}
-	return false;
-}
 
 // Cell offsets sorted by distance, for "nearest free cell" searches.
 const std::vector<std::pair<int, int>> &spiral() {
@@ -166,8 +128,12 @@ bool parse_vessel_config(std::string_view toml_text, VesselFeel &feel, std::vect
 		get("slosh_freq", f.slosh_freq);
 		get("slosh_damping", f.slosh_damping);
 		get("throw_scale", f.throw_scale);
-		get("ground_friction", f.ground_friction);
-		get("topple_accel", f.topple_accel);
+		get("friction", f.friction);
+		get("restitution", f.restitution);
+		get("rolling_resistance", f.rolling_resistance);
+		get("angular_damping", f.angular_damping);
+		get("buoyancy", f.buoyancy);
+		get("fluid_drag", f.fluid_drag);
 	}
 	f.gravity = std::max(0.001f, f.gravity);
 	f.follow = std::clamp(f.follow, 0.01f, 1.0f);
@@ -176,6 +142,12 @@ bool parse_vessel_config(std::string_view toml_text, VesselFeel &feel, std::vect
 	f.tilt_follow = std::clamp(f.tilt_follow, 0.01f, 1.0f);
 	f.slosh_damping = std::clamp(f.slosh_damping, 0.0f, 1.0f);
 	f.slosh_freq = std::clamp(f.slosh_freq, 0.05f, 5.0f);
+	f.friction = std::clamp(f.friction, 0.0f, 2.0f);
+	f.restitution = std::clamp(f.restitution, 0.0f, 1.0f);
+	f.rolling_resistance = std::clamp(f.rolling_resistance, 0.0f, 1.0f);
+	f.angular_damping = std::clamp(f.angular_damping, 0.0f, 50.0f);
+	f.buoyancy = std::clamp(f.buoyancy, 0.0f, 10.0f);
+	f.fluid_drag = std::clamp(f.fluid_drag, 0.0f, 50.0f);
 
 	std::vector<VesselTypeDef> out;
 	if (const toml::array *arr = root["vessel"].as_array()) {
@@ -196,6 +168,36 @@ bool parse_vessel_config(std::string_view toml_text, VesselFeel &feel, std::vect
 	feel = f;
 	types = std::move(out);
 	return true;
+}
+
+// ------------------------------------------------------------------ names, raster
+
+const char *wall_loss_cause_name(WallLossCause c) {
+	switch (c) {
+		case WallLossCause::Melt: return "melt";
+		case WallLossCause::Burn: return "burn";
+		case WallLossCause::React: return "react";
+		case WallLossCause::Decay: return "decay";
+		case WallLossCause::Erase: return "erase";
+		default: return "other";
+	}
+}
+
+const char *sim_event_type_name(SimEventType t) {
+	switch (t) {
+		case SimEventType::VesselImpact: return "vessel_impact";
+		case SimEventType::VesselWallLost: return "vessel_wall_lost";
+		case SimEventType::VesselDestroyed: return "vessel_destroyed";
+		case SimEventType::VesselSplash: return "vessel_splash";
+		default: return "none";
+	}
+}
+
+void raster_vessel_shape(const VesselShape &s, double px, double py, double a, std::vector<VesselRasterCell> &out) {
+	scan_vessel_shape(s, px, py, a, [&](int x, int y, uint8_t cls, int local) {
+		out.push_back(VesselRasterCell{ x, y, cls, local });
+		return false;
+	});
 }
 
 // ------------------------------------------------------------------ helpers
@@ -268,7 +270,7 @@ void World::clear_cell(size_t i) {
 
 void World::raster_vessel(const Vessel &v, const Pose &p, std::vector<uint32_t> *walls,
 		std::vector<uint32_t> *wall_local, std::vector<uint32_t> *inside) const {
-	scan_vessel(v.shape, p.x, p.y, p.a, [&](int x, int y, uint8_t cls, int local) {
+	scan_vessel_shape(v.shape, p.x, p.y, p.a, [&](int x, int y, uint8_t cls, int local) {
 		if (y < 0 || y >= h_) return false;
 		uint32_t i = uint32_t(idx(wrap_x(x), y));
 		if (cls == kVesselWall) {
@@ -281,10 +283,11 @@ void World::raster_vessel(const Vessel &v, const Pose &p, std::vector<uint32_t> 
 	});
 }
 
-// Would the vessel's walls at pose p overlap something solid?
+// Would the vessel's walls at pose p overlap something solid? This is the
+// grid's veto over Box2D: it uses the same raster the walls are stamped with.
 bool World::vessel_blocked(int id, const Vessel &v, const Pose &p) const {
 	const uint8_t me = uint8_t(id + 1);
-	return scan_vessel(v.shape, p.x, p.y, p.a, [&](int x, int y, uint8_t cls, int) {
+	return scan_vessel_shape(v.shape, p.x, p.y, p.a, [&](int x, int y, uint8_t cls, int) {
 		if (cls != kVesselWall) return false;
 		if (y < 0 || y >= h_) return true;
 		size_t i = idx(wrap_x(x), y);
@@ -297,41 +300,31 @@ bool World::vessel_blocked(int id, const Vessel &v, const Pose &p) const {
 	});
 }
 
-// Is anything solid right under the walls at pose p? Reports the x span and
-// height of the contacts.
-bool World::vessel_supported(int id, const Vessel &v, const Pose &p, double *min_x, double *max_x,
-		double *cy) const {
-	const uint8_t me = uint8_t(id + 1);
-	double lo = 1e30, hi = -1e30, yy = -1e30;
-	bool any = false;
-	scan_vessel(v.shape, p.x, p.y + 1.0, p.a, [&](int x, int y, uint8_t cls, int) {
-		if (cls != kVesselWall) return false;
-		bool solid = false;
-		if (y >= h_) {
-			solid = true;
-		} else if (y >= 0) {
-			size_t i = idx(wrap_x(x), y);
-			MatId m = mat_[i];
-			if (m != kEmpty && owner_[i] != me && region_[i] != me) {
-				Phase ph = mats_[m].phase;
-				solid = ph == Phase::Solid || ph == Phase::Powder;
-			}
+// ------------------------------------------------------------------ API
+
+namespace {
+
+// Mass properties of the wall pixels, relative to the wall centroid. Each
+// pixel's own inertia (m/6 for a unit square) is added later, with the
+// contents'.
+void wall_mass_props(const VesselShape &s, double density, double &m, double &mx, double &my, double &mrr,
+		int &count) {
+	m = mx = my = mrr = 0.0;
+	count = 0;
+	for (int y = 0; y < s.h; y++) {
+		for (int x = 0; x < s.w; x++) {
+			if (s.at(x, y) != kVesselWall) continue;
+			const double dx = x + 0.5 - s.cx, dy = y + 0.5 - s.cy;
+			m += density;
+			mx += density * dx;
+			my += density * dy;
+			mrr += density * (dx * dx + dy * dy);
+			count++;
 		}
-		if (solid) {
-			any = true;
-			lo = std::min(lo, double(x));
-			hi = std::max(hi, double(x) + 1.0);
-			yy = std::max(yy, double(y));
-		}
-		return false;
-	});
-	if (min_x) *min_x = lo;
-	if (max_x) *max_x = hi;
-	if (cy) *cy = yy;
-	return any;
+	}
 }
 
-// ------------------------------------------------------------------ API
+} // namespace
 
 int World::add_vessel(const VesselShape &shape, MatId wall_material, float x, float y) {
 	if (shape.w <= 0 || shape.h <= 0 || shape.px.empty() || wall_material >= mats_.size()) return -1;
@@ -344,6 +337,7 @@ int World::add_vessel(const VesselShape &shape, MatId wall_material, float x, fl
 		vessels_.emplace_back();
 		id = int(vessels_.size()) - 1;
 	}
+	if (phys_->table_size != mats_.size()) physics_on_materials_changed();
 	Vessel &v = vessels_[size_t(id)];
 	v = Vessel{};
 	v.alive = true;
@@ -355,6 +349,8 @@ int World::add_vessel(const VesselShape &shape, MatId wall_material, float x, fl
 	v.qx = 0.0f;
 	v.qy = vessel_feel.gravity;
 	region_grav_[id + 1] = RegionGravity{};
+	wall_shape_changed(id, v);
+	v.wall_lost = 0;
 	return id;
 }
 
@@ -380,6 +376,9 @@ void World::remove_vessel(int id) {
 	if (id < 0 || size_t(id) >= vessels_.size() || !vessels_[size_t(id)].alive) return;
 	Vessel &v = vessels_[size_t(id)];
 	unstamp_vessel(id, v);
+	physics_destroy_body(v);
+	physics_wake_near(v.pose.x - v.shape.radius - 2, v.pose.y - v.shape.radius - 2, v.pose.x + v.shape.radius + 2,
+			v.pose.y + v.shape.radius + 2);
 	v = Vessel{};
 	region_grav_[id + 1] = RegionGravity{};
 }
@@ -419,7 +418,10 @@ void World::grab_vessel(int id, float wx, float wy) {
 	v.tx = v.pose.x + dx;
 	v.ty = wy;
 	v.ta = v.pose.a;
-	v.vx = v.vy = v.av = 0.0;
+	physics_set_held(v, true);
+	const b2BodyId body = b2LoadBodyId(v.body);
+	b2Body_SetLinearVelocity(body, b2Vec2{ 0.0f, 0.0f });
+	b2Body_SetAngularVelocity(body, 0.0f);
 }
 
 void World::set_vessel_target(int id, float wx, float wy, float angle) {
@@ -436,9 +438,12 @@ void World::release_vessel(int id) {
 	if (!v.held) return;
 	v.held = false;
 	v.resting = false;
-	v.vx *= vessel_feel.throw_scale;
-	v.vy *= vessel_feel.throw_scale;
-	v.av = 0.0;
+	physics_set_held(v, false);
+	const b2BodyId body = b2LoadBodyId(v.body);
+	const float k = vessel_feel.throw_scale;
+	const b2Vec2 lv = b2Body_GetLinearVelocity(body);
+	b2Body_SetLinearVelocity(body, b2Vec2{ lv.x * k, lv.y * k });
+	b2Body_SetAngularVelocity(body, b2Body_GetAngularVelocity(body) * k);
 }
 
 bool World::vessel_info(int id, VesselInfo &out) const {
@@ -447,10 +452,10 @@ bool World::vessel_info(int id, VesselInfo &out) const {
 	out.x = float(v.pose.x);
 	out.y = float(v.pose.y);
 	out.angle = float(v.pose.a);
-	const double ca = std::cos(v.pose.a), sa = std::sin(v.pose.a);
-	const double gx = v.grab_lx - v.shape.cx, gy = v.grab_ly - v.shape.cy;
-	out.grab_x = float(v.pose.x + ca * gx - sa * gy);
-	out.grab_y = float(v.pose.y + sa * gx + ca * gy);
+	double gx, gy;
+	vessel_local_to_world(v.shape, v.pose.x, v.pose.y, v.pose.a, v.grab_lx, v.grab_ly, gx, gy);
+	out.grab_x = float(gx);
+	out.grab_y = float(gy);
 	out.held = v.held;
 	out.resting = v.resting;
 	out.sloshing = v.sloshing;
@@ -461,6 +466,20 @@ bool World::vessel_info(int id, VesselInfo &out) const {
 	out.cx = v.shape.cx;
 	out.cy = v.shape.cy;
 	out.contents = v.contents;
+	out.vx = float(v.vx);
+	out.vy = float(v.vy);
+	out.angular_velocity = float(v.av);
+	out.mass = float(v.mass);
+	double cx, cy;
+	vessel_local_to_world(v.shape, v.pose.x, v.pose.y, v.pose.a, v.shape.cx + v.com_lx, v.shape.cy + v.com_ly, cx, cy);
+	out.com_x = float(cx);
+	out.com_y = float(cy);
+	out.submerged = float(v.submerged);
+	out.wall_pixels = v.wall_pixels;
+	out.wall_lost = v.wall_lost;
+	out.damage = v.wall_pixels > 0 ? float(v.wall_lost) / float(v.wall_pixels) : 0.0f;
+	out.last_impact = v.last_impact;
+	out.max_impact = v.max_impact;
 	return true;
 }
 
@@ -482,171 +501,396 @@ std::vector<int> World::vessel_ids() const {
 	return ids;
 }
 
+bool World::vessel_raster(int id, std::vector<VesselRasterCell> &out) const {
+	if (id < 0 || size_t(id) >= vessels_.size() || !vessels_[size_t(id)].alive) return false;
+	const Vessel &v = vessels_[size_t(id)];
+	const Pose &p = v.stamped ? v.stamped_pose : v.pose;
+	raster_vessel_shape(v.shape, p.x, p.y, p.a, out);
+	return true;
+}
+
+// ------------------------------------------------------------------ damage
+
+// The wall mask changed (made, or pixels lost): new mass and colliders.
+void World::wall_shape_changed(int id, Vessel &v) {
+	int count = 0;
+	wall_mass_props(v.shape, double(mats_[v.wall_mat].density) / 1000.0, v.wall_mass, v.wall_mx, v.wall_my, v.wall_mrr,
+			count);
+	if (v.wall_pixels == 0) v.wall_pixels = count;
+	v.wall_lost = v.wall_pixels - count;
+	if (v.wall_mass <= 0.0) {
+		v.wall_mass = 0.05; // walls of weightless stuff: keep the body valid
+	}
+	if (!v.body) {
+		v.mass = v.wall_mass;
+		v.com_lx = v.wall_mx / v.wall_mass;
+		v.com_ly = v.wall_my / v.wall_mass;
+		v.inertia = v.wall_mrr - v.mass * (v.com_lx * v.com_lx + v.com_ly * v.com_ly) + v.mass / 6.0;
+		physics_create_body(id, v);
+	} else {
+		physics_build_shapes(id, v);
+	}
+}
+
+// Wall cells that the sim changed into something else since the last tick:
+// the mask pixel is gone for good, the vessel's colliders and mass follow, and
+// the loss is reported.
+void World::process_wall_losses() {
+	std::vector<PendingLoss> losses;
+	{
+		std::lock_guard<std::mutex> lock(loss_mu_);
+		if (pending_losses_.empty()) return;
+		losses.swap(pending_losses_);
+	}
+	std::vector<uint8_t> changed(vessels_.size(), 0);
+	std::vector<WallLoss> reports;
+	for (const PendingLoss &pl : losses) {
+		const int id = int(pl.owner) - 1;
+		if (id < 0 || size_t(id) >= vessels_.size() || !vessels_[size_t(id)].alive) continue;
+		Vessel &v = vessels_[size_t(id)];
+		size_t k = 0;
+		while (k < v.wall_cells.size() && v.wall_cells[k] != pl.cell) k++;
+		if (k == v.wall_cells.size()) continue;
+		const uint32_t local = v.wall_local[k];
+		if (v.shape.px[local] != kVesselWall) continue;
+		v.shape.px[local] = kVesselNone;
+		changed[size_t(id)] = 1;
+		// Other cells the same mask pixel was rasterized into go with it.
+		const uint8_t me = pl.owner;
+		size_t keep = 0;
+		for (size_t j = 0; j < v.wall_cells.size(); j++) {
+			const uint32_t c = v.wall_cells[j];
+			if (v.wall_local[j] == local) {
+				if (c != pl.cell && owner_[c] == me) {
+					if (mat_[c] == v.wall_mat) clear_cell(c);
+					owner_[c] = 0;
+				}
+				continue;
+			}
+			v.wall_cells[keep] = c;
+			v.wall_local[keep] = v.wall_local[j];
+			keep++;
+		}
+		v.wall_cells.resize(keep);
+		v.wall_local.resize(keep);
+		WallLoss wl;
+		wl.vessel = id;
+		wl.x = int(pl.cell % uint32_t(w_));
+		wl.y = int(pl.cell / uint32_t(w_));
+		wl.mask_x = int(local % uint32_t(v.shape.w));
+		wl.mask_y = int(local / uint32_t(v.shape.w));
+		wl.cause = pl.cause;
+		wl.became = mat_[pl.cell];
+		v.wall_lost++;
+		reports.push_back(wl);
+	}
+	for (size_t id = 0; id < changed.size(); id++) {
+		if (!changed[id]) continue;
+		Vessel &v = vessels_[id];
+		const bool any_wall = std::find(v.shape.px.begin(), v.shape.px.end(), uint8_t(kVesselWall)) != v.shape.px.end();
+		if (!any_wall) {
+			for (auto it = reports.rbegin(); it != reports.rend(); ++it) {
+				if (it->vessel == int(id)) {
+					it->destroyed = true;
+					break;
+				}
+			}
+		} else {
+			wall_shape_changed(int(id), v);
+		}
+	}
+	for (const WallLoss &wl : reports) {
+		const Vessel &v = vessels_[size_t(wl.vessel)];
+		SimEvent e;
+		e.tick = tick_;
+		e.type = SimEventType::VesselWallLost;
+		e.cause = uint8_t(wl.cause);
+		e.vessel = wl.vessel;
+		e.x = float(wl.x) + 0.5f;
+		e.y = float(wl.y) + 0.5f;
+		e.value = v.wall_pixels > 0 ? float(v.wall_lost) / float(v.wall_pixels) : 1.0f;
+		e.data = wl.became;
+		events_.push(e);
+		if (wl.destroyed) {
+			e.type = SimEventType::VesselDestroyed;
+			e.value = 1.0f;
+			events_.push(e);
+		}
+		if (on_wall_loss) on_wall_loss(wl);
+	}
+	for (const WallLoss &wl : reports)
+		if (wl.destroyed) remove_vessel(wl.vessel);
+}
+
 // ------------------------------------------------------------------ motion
 
 void World::update_vessels() {
+	process_wall_losses();
+	physics_apply_feel();
+	if (phys_->table_size != mats_.size()) physics_on_materials_changed();
+	const double g = double(vessel_feel.gravity) * kTicksPerSecond * kTicksPerSecond;
+
+	// 1. Before the step: hands, colliders around moving vessels, loads.
 	for (size_t k = 0; k < vessels_.size(); k++) {
-		if (vessels_[k].alive) update_vessel(int(k), vessels_[k]);
+		Vessel &v = vessels_[k];
+		if (!v.alive) continue;
+		const int id = int(k);
+		const b2BodyId body = b2LoadBodyId(v.body);
+		if (v.held) drive_held_vessel(v);
+		const double r = v.shape.radius + 2.0;
+		if (!b2Body_IsAwake(body)) {
+			// Asleep. Every few ticks, if anything changed around it, see
+			// whether that should wake it: its support, its contents, the
+			// liquid around it.
+			if (((tick_ + uint64_t(k)) & 3) != 0 || area_quiet(v.pose.x, v.pose.y, r)) continue;
+			physics_refresh_terrain(v.pose.x - r, v.pose.y - r, v.pose.x + r, v.pose.y + r);
+			const double m0 = v.mass, cx0 = v.com_lx, cy0 = v.com_ly, b0 = v.buoy;
+			compute_vessel_loads(id, v);
+			const bool changed = std::fabs(v.mass - m0) > 0.03 * m0 + 0.5 ||
+					std::hypot(v.com_lx - cx0, v.com_ly - cy0) > 0.3 ||
+					std::fabs(v.buoy - b0) > 0.05 * v.mass * g + 1e-6;
+			if (changed) b2Body_SetAwake(body, true);
+			if (!b2Body_IsAwake(body)) continue;
+		}
+		const b2Vec2 vel = b2Body_GetLinearVelocity(body);
+		const double reach = r + 2.0 + std::hypot(vel.x, vel.y) / kTicksPerSecond;
+		physics_refresh_terrain(v.pose.x - reach, v.pose.y - reach, v.pose.x + reach, v.pose.y + reach);
+		compute_vessel_loads(id, v);
+		physics_set_mass(v);
+		apply_vessel_loads(v);
+	}
+
+	// 2. Box2D.
+	const auto t0 = std::chrono::steady_clock::now();
+	physics_step();
+	stats_.physics_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	physics_collect_events();
+
+	// 3. After: check each new pose against the grid and stamp it.
+	for (size_t k = 0; k < vessels_.size(); k++) {
+		if (vessels_[k].alive) settle_vessel_pose(int(k), vessels_[k]);
 	}
 }
 
-// Moves the vessel by (dx, dy) and turns it by da, in small substeps that stop
-// at solid cells. Each blocked axis is reported. The turn pivots on the grab
-// point (pivot_grab), on (pivot_x, pivot_y) or, if pivot_x is NaN, the centroid.
-void World::advance_vessel(int id, Vessel &v, double dx, double dy, double da, bool pivot_grab,
-		double pivot_x, double pivot_y, bool &hit_x, bool &hit_y, bool &hit_a) {
-	hit_x = hit_y = hit_a = false;
-	const double len = std::max({ std::fabs(dx), std::fabs(dy), std::fabs(da) * double(v.shape.radius) });
-	if (len < 1e-9) return;
-	const int n = std::clamp(int(std::ceil(len / 0.7)), 1, 32);
-	double sx = dx / n, sy = dy / n, sa = da / n;
-	Pose cur = v.pose;
-	double fixed_px = pivot_x, fixed_py = pivot_y;
-
-	auto turned = [&](Pose p, double ang) {
-		double px, py;
-		if (pivot_grab) {
-			const double ca = std::cos(p.a), s = std::sin(p.a);
-			const double gx = v.grab_lx - v.shape.cx, gy = v.grab_ly - v.shape.cy;
-			px = p.x + ca * gx - s * gy;
-			py = p.y + s * gx + ca * gy;
-		} else if (std::isnan(fixed_px)) {
-			px = p.x;
-			py = p.y;
-		} else {
-			px = fixed_px;
-			py = fixed_py;
-		}
-		const double c = std::cos(ang), s = std::sin(ang);
-		const double ox = p.x - px, oy = p.y - py;
-		p.x = px + c * ox - s * oy;
-		p.y = py + s * ox + c * oy;
-		p.a += ang;
-		return p;
-	};
-
-	for (int step = 0; step < n; step++) {
-		Pose cand = cur;
-		cand.x += sx;
-		cand.y += sy;
-		if (sa != 0.0) cand = turned(cand, sa);
-		if (!vessel_blocked(id, v, cand)) {
-			cur = cand;
-			if (!std::isnan(fixed_px) && !pivot_grab) { fixed_px += sx; fixed_py += sy; }
-			continue;
-		}
-		if (sx != 0.0) {
-			Pose c = cur;
-			c.x += sx;
-			if (!vessel_blocked(id, v, c)) cur = c;
-			else { hit_x = true; sx = 0.0; }
-		}
-		if (sy != 0.0) {
-			Pose c = cur;
-			c.y += sy;
-			if (!vessel_blocked(id, v, c)) cur = c;
-			else { hit_y = true; sy = 0.0; }
-		}
-		if (sa != 0.0) {
-			Pose c = turned(cur, sa);
-			if (!vessel_blocked(id, v, c)) cur = c;
-			else { hit_a = true; sa = 0.0; }
-		}
-		if (sx == 0.0 && sy == 0.0 && sa == 0.0) break;
-	}
-	v.pose = cur;
-}
-
-void World::update_vessel(int id, Vessel &v) {
+// The hand: steer the body so the grab point follows the target with limited
+// speed and acceleration, and turn it towards the target angle.
+void World::drive_held_vessel(Vessel &v) {
 	const VesselFeel &f = vessel_feel;
-	const double nan = std::nan("");
-	bool hx = false, hy = false, ha = false;
+	const b2BodyId body = b2LoadBodyId(v.body);
+	const Pose p = body_pose(v);
+	double gwx, gwy;
+	vessel_local_to_world(v.shape, p.x, p.y, p.a, v.grab_lx, v.grab_ly, gwx, gwy);
+	const b2Vec2 gv = b2Body_GetWorldPointVelocity(body, b2Pos{ float(gwx), float(gwy) });
+	double vgx = gv.x / kTicksPerSecond, vgy = gv.y / kTicksPerSecond;
+	// Velocity the hand asks for, then limited acceleration towards it.
+	double dvx = wrap_dx(v.tx - gwx) * f.follow, dvy = (v.ty - gwy) * f.follow;
+	const double sp = std::hypot(dvx, dvy);
+	if (sp > f.max_speed) { dvx *= f.max_speed / sp; dvy *= f.max_speed / sp; }
+	double ax = dvx - vgx, ay = dvy - vgy;
+	const double am = std::hypot(ax, ay);
+	if (am > f.max_accel) { ax *= f.max_accel / am; ay *= f.max_accel / am; }
+	vgx += ax;
+	vgy += ay;
+	const double max_turn = double(f.tilt_speed) * kPi / 180.0;
+	const double da = std::clamp((v.ta - p.a) * f.tilt_follow, -max_turn, max_turn);
+	// Box2D wants the centre of mass's velocity: v_com = v_grab + w x (com - grab).
+	const b2Pos c = b2Body_GetWorldCenter(body);
+	const double rx = c.x - gwx, ry = c.y - gwy;
+	const double vcx = vgx - da * ry, vcy = vgy + da * rx;
+	b2Body_SetLinearVelocity(body, b2Vec2{ float(vcx * kTicksPerSecond), float(vcy * kTicksPerSecond) });
+	b2Body_SetAngularVelocity(body, float(da * kTicksPerSecond));
+	b2Body_SetAwake(body, true);
+}
 
-	if (v.held) {
-		const double ca = std::cos(v.pose.a), sa = std::sin(v.pose.a);
-		const double gx = v.grab_lx - v.shape.cx, gy = v.grab_ly - v.shape.cy;
-		const double gwx = v.pose.x + ca * gx - sa * gy, gwy = v.pose.y + sa * gx + ca * gy;
-		// Velocity the hand asks for, then limited acceleration towards it.
-		double dvx = wrap_dx(v.tx - gwx) * f.follow, dvy = (v.ty - gwy) * f.follow;
-		const double sp = std::hypot(dvx, dvy);
-		if (sp > f.max_speed) { dvx *= f.max_speed / sp; dvy *= f.max_speed / sp; }
-		double ax = dvx - v.vx, ay = dvy - v.vy;
-		const double am = std::hypot(ax, ay);
-		if (am > f.max_accel) { ax *= f.max_accel / am; ay *= f.max_accel / am; }
-		v.vx += ax;
-		v.vy += ay;
-		const double max_turn = double(f.tilt_speed) * kPi / 180.0;
-		const double da = std::clamp((v.ta - v.pose.a) * f.tilt_follow, -max_turn, max_turn);
-		const Pose before = v.pose;
-		advance_vessel(id, v, v.vx, v.vy, da, true, nan, nan, hx, hy, ha);
-		// Velocity is what actually happened, so a vessel pressed against the
-		// bench does not build up speed.
-		const double ca2 = std::cos(v.pose.a), sa2 = std::sin(v.pose.a);
-		v.vx = wrap_dx((v.pose.x + ca2 * gx - sa2 * gy) - gwx);
-		v.vy = (v.pose.y + sa2 * gx + ca2 * gy) - gwy;
-		v.av = v.pose.a - before.a;
-		v.resting = false;
-	} else {
-		// A resting vessel only needs its support re-checked when something
-		// around it changed: if every chunk it overlaps is asleep, skip.
-		if (v.resting && ++v.rest_check >= 4) {
-			v.rest_check = 0;
-			if (!area_quiet(v.pose.x, v.pose.y, v.shape.radius + 2.0) &&
-					!vessel_supported(id, v, v.pose, nullptr, nullptr, nullptr))
-				v.resting = false;
+// Mass, centre of mass and inertia from the walls plus whatever is inside
+// now, and the lift from liquids beside the hull.
+void World::compute_vessel_loads(int id, Vessel &v) {
+	const Physics &P = *phys_;
+	const uint8_t me = uint8_t(id + 1);
+	const Pose &sp = v.stamped ? v.stamped_pose : v.pose;
+	const double ca = std::cos(sp.a), sa = std::sin(sp.a);
+
+	double M = v.wall_mass, Sx = v.wall_mx, Sy = v.wall_my, Srr = v.wall_mrr;
+	for (uint32_t i : v.inside_cells) {
+		if (region_[i] != me || owner_[i] != 0) continue;
+		const MatId m = mat_[i];
+		if (m == kEmpty || m >= P.density.size()) continue;
+		const double dm = P.density[m];
+		if (dm <= 0.0) continue;
+		const int x = int(i % size_t(w_)), y = int(i / size_t(w_));
+		const double wx = wrap_dx(x + 0.5 - sp.x), wy = y + 0.5 - sp.y;
+		const double lx = ca * wx + sa * wy, ly = -sa * wx + ca * wy;
+		M += dm;
+		Sx += dm * lx;
+		Sy += dm * ly;
+		Srr += dm * (lx * lx + ly * ly);
+	}
+	v.mass = M;
+	v.com_lx = Sx / M;
+	v.com_ly = Sy / M;
+	v.inertia = std::max(Srr - M * (v.com_lx * v.com_lx + v.com_ly * v.com_ly), 0.0) + M / 6.0;
+
+	// Buoyancy (Archimedes, a row at a time): every row of the hull (walls
+	// and inside) with liquid just beside it is under the surface, and is
+	// pushed up by the weight of the liquid it displaces. An open beaker
+	// floats until liquid comes in over the rim; then its contents weigh it
+	// down and it sinks.
+	v.drag_visc = 0.0;
+	if (!v.stamped || (v.wall_cells.empty() && v.inside_cells.empty())) {
+		v.buoy = 0.0;
+		v.submerged = 0.0;
+		return;
+	}
+	int ymin = h_, ymax = -1;
+	for (uint32_t i : v.wall_cells) { const int y = int(i / size_t(w_)); ymin = std::min(ymin, y); ymax = std::max(ymax, y); }
+	for (uint32_t i : v.inside_cells) { const int y = int(i / size_t(w_)); ymin = std::min(ymin, y); ymax = std::max(ymax, y); }
+	if (ymax < ymin) {
+		v.buoy = 0.0;
+		v.submerged = 0.0;
+		return;
+	}
+	const int rows = ymax - ymin + 1;
+	const int base = int(std::floor(sp.x));
+	struct Row { int lo = 1 << 30, hi = -(1 << 30), n = 0; long sum = 0; };
+	std::vector<Row> R(static_cast<size_t>(rows));
+	auto add = [&](uint32_t i) {
+		int ox = int(i % size_t(w_)) - base;
+		if (ox > w_ / 2) ox -= w_;
+		else if (ox < -w_ / 2) ox += w_;
+		Row &r = R[size_t(int(i / size_t(w_)) - ymin)];
+		r.lo = std::min(r.lo, ox);
+		r.hi = std::max(r.hi, ox);
+		r.n++;
+		r.sum += ox;
+	};
+	for (uint32_t i : v.wall_cells) add(i);
+	for (uint32_t i : v.inside_cells) add(i);
+	const double g = double(vessel_feel.gravity) * kTicksPerSecond * kTicksPerSecond * vessel_feel.buoyancy;
+	double F = 0.0, Fx = 0.0, Fy = 0.0;
+	int hull_rows = 0, wet_rows = 0;
+	for (int r = 0; r < rows; r++) {
+		const Row &row = R[size_t(r)];
+		if (row.n == 0) continue;
+		hull_rows++;
+		const int y = ymin + r;
+		double dens = 0.0, visc = 0.0;
+		for (int side = 0; side < 2; side++) {
+			const size_t j = idx(wrap_x(base + (side == 0 ? row.lo - 1 : row.hi + 1)), y);
+			const MatId m = mat_[j];
+			if (m == kEmpty || m >= P.phase.size() || owner_[j] != 0 || region_[j] == me) continue;
+			if (P.phase[m] != uint8_t(Phase::Liquid)) continue;
+			if (P.density[m] > dens) {
+				dens = P.density[m];
+				visc = P.viscosity[m];
+				v.splash_mat = m;
+			}
 		}
-		if (!v.resting) {
-			v.vy += f.gravity;
-			v.vx *= 0.995;
-			v.vx = std::clamp(v.vx, -12.0, 12.0);
-			v.vy = std::clamp(v.vy, -12.0, 12.0);
-			double lo, hi, cy;
-			const bool sup = vessel_supported(id, v, v.pose, &lo, &hi, &cy);
-			double pivot_x = nan, pivot_y = nan;
-			if (sup) {
-				// Tip over the edge of the support when the centre of mass overhangs it.
-				const double com = v.pose.x;
-				if (com < lo || com > hi) {
-					pivot_x = com < lo ? lo : hi;
-					pivot_y = cy;
-					const double ox = v.pose.x - pivot_x, oy = v.pose.y - pivot_y, e = 0.01;
-					const double ny = pivot_y + std::sin(e) * ox + std::cos(e) * oy;
-					v.av += (ny > v.pose.y ? 1.0 : -1.0) * f.topple_accel;
-				} else {
-					v.av *= 0.5;
-					if (std::fabs(v.av) < 1e-4) v.av = 0.0;
-				}
-			}
-			advance_vessel(id, v, v.vx, v.vy, v.av, false, pivot_x, pivot_y, hx, hy, ha);
-			if (hy) {
-				if (v.vy > 0.0) v.vx *= f.ground_friction;
-				v.vy = 0.0;
-			}
-			if (hx) v.vx *= -0.2;
-			if (ha) v.av = 0.0;
-			// Wedged so it cannot move at all: count it as resting too.
-			const bool still = std::fabs(wrap_dx(v.pose.x - v.stamped_pose.x)) < 1e-6 &&
-					std::fabs(v.pose.y - v.stamped_pose.y) < 1e-6 && std::fabs(v.pose.a - v.stamped_pose.a) < 1e-7;
-			v.still_ticks = still ? v.still_ticks + 1 : 0;
-			if (v.stamped && v.still_ticks >= 8) {
-				v.resting = true;
-				v.vx = v.vy = v.av = 0.0;
-			} else if (hy && std::fabs(v.vx) < 0.02 && std::fabs(v.av) < 1e-4 &&
-					vessel_supported(id, v, v.pose, &lo, &hi, &cy) && v.pose.x >= lo && v.pose.x <= hi) {
-				v.resting = true;
-				v.vx = v.vy = v.av = 0.0;
-			}
+		if (dens <= 0.0) continue;
+		wet_rows++;
+		const double f = row.n * dens * g;
+		F += f;
+		Fx += f * (base + double(row.sum) / row.n + 0.5);
+		Fy += f * (y + 0.5);
+		v.drag_visc = std::max(v.drag_visc, visc);
+	}
+	// No smoothing over time here: a lagging lift pumps energy into the
+	// bobbing. The liquid drag (apply_vessel_loads) settles it instead.
+	v.buoy = F;
+	if (F > 0.0) {
+		v.buoy_x = Fx / F;
+		v.buoy_y = Fy / F;
+	}
+	v.submerged = hull_rows > 0 ? double(wet_rows) / hull_rows : 0.0;
+}
+
+void World::apply_vessel_loads(Vessel &v) {
+	const VesselFeel &f = vessel_feel;
+	const b2BodyId body = b2LoadBodyId(v.body);
+	if (!v.held && v.buoy > 0.0) {
+		const b2Pos bp = b2Body_GetPosition(body);
+		const double bx = bp.x + wrap_dx(v.buoy_x - bp.x);
+		b2Body_ApplyForce(body, b2Vec2{ 0.0f, float(-v.buoy) }, b2Pos{ float(bx), float(v.buoy_y) }, false);
+	}
+	const double drag = v.submerged * f.fluid_drag * (1.0 + 4.0 * v.drag_visc);
+	b2Body_SetLinearDamping(body, float(drag));
+	b2Body_SetAngularDamping(body, float(f.angular_damping + drag));
+	const bool wet = v.submerged > 0.0;
+	if (wet && !v.was_submerged) {
+		const b2Vec2 lv = b2Body_GetLinearVelocity(body);
+		const double speed = std::hypot(lv.x, lv.y) / kTicksPerSecond;
+		if (speed > 0.3) {
+			SimEvent e;
+			e.tick = tick_;
+			e.type = SimEventType::VesselSplash;
+			e.vessel = int(&v - vessels_.data());
+			e.x = float(v.pose.x);
+			e.y = float(v.buoy_y);
+			e.value = float(speed);
+			e.data = v.splash_mat;
+			events_.push(e);
 		}
 	}
-	v.pose.x = std::fmod(v.pose.x, double(w_));
-	if (v.pose.x < 0) v.pose.x += double(w_);
+	v.was_submerged = wet;
+}
 
-	const bool moved = !v.stamped || std::fabs(wrap_dx(v.pose.x - v.stamped_pose.x)) > 1e-6 ||
-			std::fabs(v.pose.y - v.stamped_pose.y) > 1e-6 || std::fabs(v.pose.a - v.stamped_pose.a) > 1e-7;
-	if (moved) restamp_vessel(id, v);
+// Takes the pose Box2D proposes, checks it against the grid and stamps it.
+// The grid has the last word: Box2D only knows the colliders it was given,
+// and those are rebuilt from cells that keep moving. If the walls would land
+// on anything solid, the vessel moves along the way only as far as it is
+// clear (in steps no longer than half a cell), and Box2D is told where it
+// ended up.
+void World::settle_vessel_pose(int id, Vessel &v) {
+	const b2BodyId body = b2LoadBodyId(v.body);
+	if (b2Body_IsAwake(body) || !v.stamped) {
+		Pose p = body_pose(v);
+		if (p.x < 0.0 || p.x >= double(w_)) {
+			p.x = std::fmod(p.x, double(w_));
+			if (p.x < 0.0) p.x += double(w_);
+			b2Body_SetTransform(body, b2Pos{ float(p.x), float(p.y) }, b2Body_GetRotation(body));
+		}
+		const b2Vec2 lv = b2Body_GetLinearVelocity(body);
+		v.vx = lv.x / kTicksPerSecond;
+		v.vy = lv.y / kTicksPerSecond;
+		v.av = b2Body_GetAngularVelocity(body) / kTicksPerSecond;
+		const Pose sp = v.stamped_pose;
+		const double dx = wrap_dx(p.x - sp.x), dy = p.y - sp.y, da = p.a - sp.a;
+		const double move = std::max({ std::fabs(dx), std::fabs(dy), std::fabs(da) * double(v.shape.radius) });
+		if (!v.stamped || move > kRestampDistance) {
+			if (v.stamped && vessel_blocked(id, v, p)) {
+				const int n = std::clamp(int(std::ceil(move / 0.5)), 1, 64);
+				Pose best = sp;
+				int k = 1;
+				for (; k <= n; k++) {
+					const double t = double(k) / n;
+					const Pose cand{ sp.x + dx * t, sp.y + dy * t, sp.a + da * t };
+					if (vessel_blocked(id, v, cand)) break;
+					best = cand;
+				}
+				best.x = std::fmod(best.x, double(w_));
+				if (best.x < 0.0) best.x += double(w_);
+				const double kept = double(k - 1) / n;
+				set_body_pose(v, best, v.vx * kept, v.vy * kept, v.av * kept);
+				v.vx *= kept;
+				v.vy *= kept;
+				v.av *= kept;
+				p = best;
+			}
+			const double moved = std::max({ std::fabs(wrap_dx(p.x - sp.x)), std::fabs(p.y - sp.y),
+					std::fabs(p.a - sp.a) * double(v.shape.radius) });
+			v.pose = p;
+			if (!v.stamped || moved > 1e-9) restamp_vessel(id, v);
+		} else {
+			v.pose = p;
+		}
+	}
+	v.resting = !v.held && !b2Body_IsAwake(body);
+	update_slosh(id, v);
+}
 
-	// Slosh: the contents feel gravity minus the vessel's acceleration, through
-	// a damped spring so they lag, overshoot and ring.
+// Slosh: the contents feel gravity minus the vessel's acceleration, through a
+// damped spring so they lag, overshoot and ring.
+void World::update_slosh(int id, Vessel &v) {
+	const VesselFeel &f = vessel_feel;
 	double ax = 0.0, ay = 0.0;
 	if (v.hist_n >= 2) {
 		ax = wrap_dx(v.pose.x - v.hist_x[0]) - wrap_dx(v.hist_x[0] - v.hist_x[1]);
@@ -884,8 +1128,17 @@ void World::place_displaced(int id, std::vector<CellData> &cells, std::vector<ui
 				const size_t j = idx(nx[k], ny[k]);
 				if (bfs_seen_[j] == mark) continue;
 				bfs_seen_[j] = mark;
-				if (owner_[j] != 0 || region_[j] == me) continue;
+				// The search may pass through this vessel (its inside and its
+				// walls), so cells displaced from inside a submerged or sealed
+				// vessel still find the nearest room, but it never fills cells
+				// there, nor passes through other vessels' walls.
+				const bool mine = owner_[j] == me || region_[j] == me;
+				if (owner_[j] != 0 && !mine) continue;
 				const MatId m = mat_[j];
+				if (mine) {
+					queue.push_back(uint32_t(j));
+					continue;
+				}
 				if (m == kEmpty) {
 					// Never on the rim or over the mouth: it would fall in.
 					if (ny[k] + 1 < h_) {
@@ -918,6 +1171,25 @@ void World::place_displaced(int id, std::vector<CellData> &cells, std::vector<ui
 				write_cell(j, d);
 				done = true;
 				break;
+			}
+		}
+		// Still nothing (the area is packed solid): widen the search to the
+		// whole world, ring by ring.
+		const int maxr = std::max(w_ / 2, h_);
+		for (int r = 17; r <= maxr && !done; r++) {
+			for (int k = -r; k <= r && !done; k++) {
+				const int cand[4][2] = { { x + k, y - r }, { x + k, y + r }, { x - r, y + k }, { x + r, y + k } };
+				for (const auto &c : cand) {
+					if (c[1] < 0 || c[1] >= h_) continue;
+					const size_t j = idx(wrap_x(c[0]), c[1]);
+					if (owner_[j] == 0 && region_[j] != me && mat_[j] == kEmpty) {
+						CellData d = cells[next];
+						d.fx = d.fy = 0;
+						write_cell(j, d);
+						done = true;
+						break;
+					}
+				}
 			}
 		}
 		if (!done) vessel_lost_++;

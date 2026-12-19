@@ -6,10 +6,18 @@
 // while it accelerates they feel an apparent gravity (gravity minus the
 // vessel's acceleration, with a little sloshing spring) so that swirling,
 // jerking and setting it down make the contents move.
+//
+// Motion comes from a Box2D rigid body per vessel. The body's mass and centre
+// of mass include whatever is inside it, liquids beside it push it up
+// (buoyancy), and solid and powder cells near moving vessels are turned into
+// static colliders. The grid stays the truth: every pose Box2D proposes is
+// checked against the grid with the same conservative raster used to stamp the
+// walls, and a pose that would overlap something solid is refused.
 #pragma once
 
 #include "alx/material.h"
 
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -53,8 +61,13 @@ struct VesselFeel {
 	float slosh_freq = 1.0f;     // multiplies the natural slosh frequency (from vessel width)
 	float slosh_damping = 0.2f;  // 0..1 damping ratio of the slosh spring
 	float throw_scale = 1.0f;    // velocity kept when let go
-	float ground_friction = 0.7f;
-	float topple_accel = 0.004f; // radians/tick^2 when the centre of mass overhangs the support
+	// Rigid body contact feel (Box2D).
+	float friction = 0.6f;            // against the bench and other vessels
+	float restitution = 0.05f;        // bounce, 0..1
+	float rolling_resistance = 0.02f; // slows round vessels rolling, 0..1
+	float angular_damping = 0.05f;    // per second, always on
+	float buoyancy = 1.0f;            // scales the lift liquids give (0 = vessels sink like stones)
+	float fluid_drag = 8.0f;          // per second of damping when fully submerged in a thin liquid
 };
 
 // A vessel type from vessels.toml: a name, a mask image and a wall material.
@@ -69,17 +82,135 @@ struct VesselTypeDef {
 bool parse_vessel_config(std::string_view toml_text, VesselFeel &feel, std::vector<VesselTypeDef> &types,
 		std::string &error);
 
+// Why a vessel lost a wall pixel.
+enum class WallLossCause : uint8_t {
+	Melt = 1,  // its temperature passed the wall material's melting point
+	Burn = 2,  // a flammable wall burnt away
+	React = 3, // a reaction turned it into something else (acid, ...)
+	Decay = 4, // a wall material with a lifetime ran out
+	Erase = 5, // edited away (erase brush, set_cell)
+	Other = 6,
+};
+const char *wall_loss_cause_name(WallLossCause c);
+
+// Reported once per lost wall pixel, on the thread that calls World::step(),
+// at the start of the tick after it happened (or of the next step, for edits
+// made between steps).
+struct WallLoss {
+	int vessel = -1;
+	int x = 0, y = 0;           // world cell that changed
+	int mask_x = 0, mask_y = 0; // the mask pixel it belonged to
+	WallLossCause cause = WallLossCause::Other;
+	MatId became = 0;           // what the cell is now
+	bool destroyed = false;     // that was the vessel's last wall pixel: the vessel is gone
+};
+
 struct VesselInfo {
 	float x = 0, y = 0;     // world position of the wall centroid
 	float angle = 0;        // radians, clockwise on screen
 	float grab_x = 0, grab_y = 0; // world position of the grab point (if held)
 	bool held = false;
-	bool resting = false;
+	bool resting = false;   // the rigid body is asleep
 	bool sloshing = false;
 	float gravity_x = 0, gravity_y = 0; // apparent gravity the contents feel
 	int w = 0, h = 0;
 	float cx = 0, cy = 0;   // centroid in the mask
 	int contents = 0;       // non-empty cells inside after the last move
+	// Rigid body state.
+	float vx = 0, vy = 0;       // centre of mass velocity, cells per tick
+	float angular_velocity = 0; // radians per tick
+	float mass = 0;             // walls + contents; one cell of water weighs 1
+	float com_x = 0, com_y = 0; // world position of the centre of mass
+	float submerged = 0;        // 0..1, share of the vessel's rows with liquid beside them
+	// Damage.
+	int wall_pixels = 0;    // wall pixels in the mask when the vessel was made
+	int wall_lost = 0;      // wall pixels lost since (melted, burnt, eaten, erased)
+	float damage = 0;       // wall_lost / wall_pixels
+	float last_impact = 0;  // approach speed of the hardest hit in the last tick, cells/tick
+	float max_impact = 0;   // hardest hit since the vessel was made, cells/tick
 };
+
+// ------------------------------------------------------------- rasterizing
+// The one rotate-and-rasterize used for vessels. The sim stamps walls with it,
+// and renderers should use it too (World::vessel_raster) so that plate pixels
+// line up with wall cells exactly.
+//
+// A pose is (px, py, a): (px, py) is the world position of the shape's wall
+// centroid (s.cx, s.cy) and a the angle in radians, clockwise on screen
+// (y points down).
+
+// Mask coordinates -> world coordinates.
+inline void vessel_local_to_world(const VesselShape &s, double px, double py, double a, double lx, double ly,
+		double &wx, double &wy) {
+	const double ca = std::cos(a), sa = std::sin(a);
+	const double dx = lx - s.cx, dy = ly - s.cy;
+	wx = px + ca * dx - sa * dy;
+	wy = py + sa * dx + ca * dy;
+}
+
+// World coordinates (unwrapped, near px) -> mask coordinates.
+inline void vessel_world_to_local(const VesselShape &s, double px, double py, double a, double wx, double wy,
+		double &lx, double &ly) {
+	const double ca = std::cos(a), sa = std::sin(a);
+	const double dx = wx - px, dy = wy - py;
+	lx = s.cx + ca * dx + sa * dy;
+	ly = s.cy - sa * dx + ca * dy;
+}
+
+// Wall pixels are sampled at the cell centre and four inner corners, so a
+// rotated wall comes out at least as thick as it is in the mask and never
+// opens diagonal gaps that liquid could slip through.
+constexpr double kVesselWallSamples[4][2] = { { -0.3, -0.3 }, { 0.3, -0.3 }, { -0.3, 0.3 }, { 0.3, 0.3 } };
+
+// Visits every world cell the vessel covers at pose (px, py, a). fn(x, y, cls,
+// local) gets x unwrapped, y possibly outside the world, cls kVesselWall or
+// kVesselInside and the mask pixel index (y * w + x). Returning true stops the
+// scan, and the function then returns true.
+template <typename F>
+bool scan_vessel_shape(const VesselShape &s, double px, double py, double a, F &&fn) {
+	const double r = s.radius + 1.5;
+	const int x0 = int(std::floor(px - r)), x1 = int(std::ceil(px + r));
+	const int y0 = int(std::floor(py - r)), y1 = int(std::ceil(py + r));
+	const double ca = std::cos(a), sa = std::sin(a);
+	for (int y = y0; y <= y1; y++) {
+		const double wy = y + 0.5 - py;
+		for (int x = x0; x <= x1; x++) {
+			const double wx = x + 0.5 - px;
+			const double lx = s.cx + ca * wx + sa * wy;
+			const double ly = s.cy - sa * wx + ca * wy;
+			const int ix = int(std::floor(lx)), iy = int(std::floor(ly));
+			const uint8_t c = s.at(ix, iy);
+			int wall = -1;
+			if (c == kVesselWall) {
+				wall = iy * s.w + ix;
+			} else {
+				for (const auto &o : kVesselWallSamples) {
+					const double sx = wx + o[0], sy = wy + o[1];
+					const int jx = int(std::floor(s.cx + ca * sx + sa * sy));
+					const int jy = int(std::floor(s.cy - sa * sx + ca * sy));
+					if (s.at(jx, jy) == kVesselWall) {
+						wall = jy * s.w + jx;
+						break;
+					}
+				}
+			}
+			if (wall >= 0) {
+				if (fn(x, y, uint8_t(kVesselWall), wall)) return true;
+			} else if (c == kVesselInside) {
+				if (fn(x, y, uint8_t(kVesselInside), iy * s.w + ix)) return true;
+			}
+		}
+	}
+	return false;
+}
+
+struct VesselRasterCell {
+	int x = 0, y = 0; // world cell; x unwrapped (may be < 0 or >= width near the ring seam)
+	uint8_t cls = 0;  // kVesselWall or kVesselInside
+	int local = 0;    // mask pixel index, y * w + x
+};
+
+// scan_vessel_shape, collected into a list.
+void raster_vessel_shape(const VesselShape &s, double px, double py, double a, std::vector<VesselRasterCell> &out);
 
 } // namespace alx

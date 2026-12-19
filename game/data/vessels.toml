@@ -24,8 +24,14 @@ slosh_gain = 1.0       # how much the vessel's acceleration tips its contents
 slosh_freq = 1.0       # multiplies the slosh frequency (natural one from width)
 slosh_damping = 0.2    # 0..1. Lower = contents keep sloshing longer
 throw_scale = 1.0      # how much of the hand's velocity a released vessel keeps
-ground_friction = 0.7  # velocity kept when a dropped vessel lands
-topple_accel = 0.004   # radians/tick^2 when it overhangs its support
+# Rigid bodies (Box2D). Mass comes from the wall material and whatever is
+# inside, so a full beaker is heavier and tips by where its contents sit.
+friction = 0.6            # against the bench and each other
+restitution = 0.05        # bounce, 0..1
+rolling_resistance = 0.02 # how quickly round flasks stop rolling, 0..1
+angular_damping = 0.05    # per second
+buoyancy = 1.0            # lift from liquids (0 = everything sinks)
+fluid_drag = 8.0          # per second, when fully under a thin liquid (thicker ones drag more)
 
 # Spawn with the number keys, in this order.
 [[vessel]]

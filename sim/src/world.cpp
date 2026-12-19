@@ -72,6 +72,12 @@ World::World(int width, int height, unsigned threads) :
 	owner_.assign(n, 0);
 	region_.assign(n, 0);
 	for (size_t i = 0; i < n; i++) seed_[i] = uint8_t(hash32(uint32_t(i)));
+	init_physics();
+}
+
+World::~World() {
+	vessels_.clear();
+	phys_.reset();
 }
 
 bool World::load_materials(std::string_view toml_text, std::string &error) {
@@ -89,6 +95,7 @@ bool World::load_library(const std::vector<std::string_view> &substances, std::s
 
 void World::on_materials_changed() {
 	fire_id_ = mats_.find("fire");
+	physics_on_materials_changed();
 	MatId limit = MatId(mats_.size());
 	for (size_t i = 0; i < mat_.size(); i++) {
 		MatId &m = mat_[i];
@@ -156,6 +163,7 @@ void World::set_cell(int x, int y, MatId m) {
 void World::set_cell(int x, int y, MatId m, float temperature) {
 	if (y < 0 || y >= h_ || m >= mats_.size()) return;
 	x = wrap_x(x);
+	if (owner_[idx(x, y)] != 0) note_wall_loss(idx(x, y), WallLossCause::Erase);
 	init_cell(idx(x, y), m, temperature);
 	wake(x, y);
 	if (std::fabs(temperature - ambient_temp) > 0.5f) chunk_at(x, y).hot_next = true;
@@ -169,6 +177,7 @@ void World::paint_circle(int cx, int cy, int radius, MatId m, bool only_empty) {
 			int x = wrap_x(cx + dx), y = cy + dy;
 			if (y < 0 || y >= h_) continue;
 			if (only_empty && mat_[idx(x, y)] != kEmpty) continue;
+			if (m != kEmpty && owner_[idx(x, y)] != 0) continue; // only the eraser breaks walls
 			set_cell(x, y, m);
 		}
 	}
@@ -189,7 +198,13 @@ void World::heat_circle(int cx, int cy, int radius, float delta) {
 }
 
 void World::clear() {
+	for (Vessel &v : vessels_) physics_destroy_body(v);
 	vessels_.clear();
+	physics_clear_terrain();
+	{
+		std::lock_guard<std::mutex> lock(loss_mu_);
+		pending_losses_.clear();
+	}
 	for (auto &g : region_grav_) g = RegionGravity{};
 	std::fill(owner_.begin(), owner_.end(), 0);
 	std::fill(region_.begin(), region_.end(), 0);
@@ -254,7 +269,10 @@ void World::step() {
 		if (c.hot) { // temperatures change everywhere in it: re-check every cell
 			c.x0 = 0; c.y0 = 0; c.x1 = kChunkSize - 1; c.y1 = kChunkSize - 1;
 		}
-		if (c.x0 <= c.x1) stats_.awake_chunks++;
+		if (c.x0 <= c.x1) {
+			stats_.awake_chunks++;
+			chunk_activity_tick_[size_t(i)] = tick_;
+		}
 		if (c.hot) stats_.hot_chunks++;
 	}
 
@@ -366,9 +384,18 @@ bool World::try_move(int x, int y, int nx, int ny, bool stamp_displaced) {
 	return true;
 }
 
-void World::change_material(int x, int y, MatId into) {
+void World::note_wall_loss(size_t i, WallLossCause cause) {
+	const uint8_t o = owner_[i];
+	if (o == 0) return;
+	owner_[i] = 0;
+	std::lock_guard<std::mutex> lock(loss_mu_);
+	pending_losses_.push_back(PendingLoss{ uint32_t(i), o, cause });
+}
+
+void World::change_material(int x, int y, MatId into, WallLossCause cause) {
 	size_t i = idx(x, y);
 	if (into == kNoMat) return;
+	if (owner_[i] != 0) note_wall_loss(i, cause);
 	float t = temp_[i];
 	const Material &M = mats_[into];
 	init_cell(i, into, M.fixed_temp ? M.spawn_temp : t);
@@ -389,7 +416,7 @@ void World::update_cell(int x, int y, uint32_t &rng) {
 	// Lifetime (fire, smoke).
 	if (M.lifetime > 0) {
 		if (life_[i] <= 1) {
-			change_material(x, y, M.decay_into);
+			change_material(x, y, M.decay_into, WallLossCause::Decay);
 			return;
 		}
 		life_[i]--;
@@ -417,7 +444,7 @@ void World::update_cell(int x, int y, uint32_t &rng) {
 				chunk_at(fx, fy).hot_next = true;
 			}
 			if (++life_[i] >= M.burn_duration) {
-				change_material(x, y, M.burn_into);
+				change_material(x, y, M.burn_into, WallLossCause::Burn);
 				return;
 			}
 		}
@@ -444,7 +471,7 @@ void World::update_cell(int x, int y, uint32_t &rng) {
 		default: break;
 	}
 	if (into != kNoMat) {
-		change_material(x, y, into);
+		change_material(x, y, into, WallLossCause::Melt);
 		return;
 	}
 
@@ -463,10 +490,10 @@ void World::update_cell(int x, int y, uint32_t &rng) {
 				candidate = true;
 				if (rand01(rng) >= r.chance) continue;
 				float tj = temp_[j];
-				if (r.b_into != kNoMat) change_material(ox, oy, r.b_into);
+				if (r.b_into != kNoMat) change_material(ox, oy, r.b_into, WallLossCause::React);
 				temp_[j] = tj + r.heat;
 				if (r.a_into != kNoMat) {
-					change_material(x, y, r.a_into);
+					change_material(x, y, r.a_into, WallLossCause::React);
 					temp_[i] = T + r.heat;
 					return;
 				}

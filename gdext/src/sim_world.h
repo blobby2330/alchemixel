@@ -59,10 +59,26 @@ public:
 	void set_vessel_target(int id, float x, float y, float angle);
 	void release_vessel(int id);
 	// {x, y, angle, grab_x, grab_y, held, resting, sloshing, gravity (Vector2),
-	//  w, h, cx, cy, contents}; empty if no such vessel.
+	//  w, h, cx, cy, contents, velocity (Vector2, cells/tick), angular_velocity,
+	//  mass, com (Vector2), submerged, wall_pixels, wall_lost, damage,
+	//  last_impact, max_impact}; empty if no such vessel.
 	Dictionary get_vessel_info(int id) const;
 	PackedInt32Array get_vessel_ids() const;
 	int get_vessel_lost_cells() const;
+	// The world cells the vessel covers as stamped now, 4 ints per cell:
+	// x (unwrapped), y, class (1 wall, 2 inside), mask pixel index (y * w + x).
+	// The same raster the sim stamps walls with, for drawing plates on them.
+	PackedInt32Array get_vessel_raster(int id) const;
+
+	// ---- sim events (see sim/include/alx/events.h)
+	// Sequence number of the newest event; start a reader's cursor here.
+	int64_t get_event_head() const;
+	// Events after cursor: {cursor (pass back next time), dropped, events:
+	// [{seq, tick, type (String), cause (String, wall events), vessel, x, y,
+	// value, data}]}. Each reader (sound, effects, ...) keeps its own cursor.
+	Dictionary poll_events(int64_t cursor, int max_events) const;
+	// Also: signal vessel_wall_lost(vessel, x, y, mask_x, mask_y, cause, destroyed),
+	// emitted during step().
 
 	// Index = material id. Unused ids (deleted substances) are "".
 	PackedStringArray get_material_names() const;

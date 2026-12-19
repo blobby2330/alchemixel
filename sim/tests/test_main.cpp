@@ -115,6 +115,63 @@ static void hold_glide(World &w, int id, float tx, float ty, int ticks, int sett
 	hold_move(w, id, tx, ty, info.angle, settle);
 }
 
+// An open-topped box with side walls `wall` thick and a bottom `bottom` thick.
+static VesselShape box_shape(int w, int h, int wall, int bottom) {
+	std::vector<uint8_t> rgba(size_t(w) * h * 4, 0);
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++) {
+			bool on = x < wall || x >= w - wall || y >= h - bottom;
+			if (!on) continue;
+			uint8_t *p = &rgba[(size_t(y) * w + x) * 4];
+			p[0] = p[1] = p[2] = p[3] = 255;
+		}
+	VesselShape s;
+	std::string err;
+	s.from_rgba(rgba.data(), w, h, err);
+	return s;
+}
+
+// A closed ring (a round flask without a neck), outer radius r.
+static VesselShape ring_shape(int r, int thick) {
+	const int d = 2 * r;
+	std::vector<uint8_t> rgba(size_t(d) * d * 4, 0);
+	for (int y = 0; y < d; y++)
+		for (int x = 0; x < d; x++) {
+			const double dx = x + 0.5 - r, dy = y + 0.5 - r, q = std::sqrt(dx * dx + dy * dy);
+			if (q > r || q < r - thick) continue;
+			uint8_t *p = &rgba[(size_t(y) * d + x) * 4];
+			p[0] = p[1] = p[2] = p[3] = 255;
+		}
+	VesselShape s;
+	std::string err;
+	s.from_rgba(rgba.data(), d, d, err);
+	return s;
+}
+
+// Fills the vessel's empty inside cells at or below world row min_y.
+static int fill_inside(World &w, int id, MatId m, int min_y = 0) {
+	std::vector<VesselRasterCell> cells;
+	w.vessel_raster(id, cells);
+	int n = 0;
+	for (const auto &c : cells) {
+		if (c.cls != kVesselInside || c.y < min_y || w.material_at(c.x, c.y) != kEmpty) continue;
+		w.set_cell(c.x, c.y, m);
+		n++;
+	}
+	return n;
+}
+
+// Every non-empty cell that is not a vessel wall, by material.
+static std::vector<int> census(const World &w, MatId wall) {
+	std::vector<int> n(w.materials().size(), 0);
+	for (int y = 0; y < w.height(); y++)
+		for (int x = 0; x < w.width(); x++) {
+			MatId m = w.material_at(x, y);
+			if (m != kEmpty && m != wall) n[m]++;
+		}
+	return n;
+}
+
 struct Test {
 	const char *name;
 	std::function<void()> fn;
@@ -416,7 +473,10 @@ int main() {
 				 auto w = make_world(256, 192);
 				 MatId glass = id(*w, "glass"), water = id(*w, "water"), stone = id(*w, "stone");
 				 for (int y = 150; y < 192; y++) for (int t = 0; t < 3; t++) { w->set_cell(40 + t, y, stone); w->set_cell(200 - t, y, stone); }
-				 for (int y = 176; y < 192; y++)
+				 // 10 deep: an empty 20x30 glass beaker floats once the water
+				 // is about 19 deep (it displaces its weight), and then it is
+				 // a different test (see "an empty vessel floats ...").
+				 for (int y = 182; y < 192; y++)
 					 for (int x = 43; x < 198; x++) w->set_cell(x, y, water);
 				 run(*w, 60);
 				 int v = w->add_vessel(beaker_shape(20, 30), glass, 80.0f + k * 23.0f, 40.0f + k * 31.0f);
@@ -425,7 +485,8 @@ int main() {
 				 lost += w->vessel_lost_cells();
 			 }
 			 std::printf("    water inside dropped beakers: %d\n", dry_total);
-			 CHECK(dry_total <= 2);
+			 // Landing from up to 80 cells up, a splash may throw a drop or two in.
+			 CHECK(dry_total <= 8);
 			 CHECK(lost == 0);
 		 } },
 		{ "a falling stream stays straight across chunk borders", [] {
@@ -440,6 +501,276 @@ int main() {
 			 }
 			 std::printf("    off-column stream cells: %d\n", scattered);
 			 CHECK(scattered == 0);
+		 } },
+		{ "a vessel tips over a ledge only when its centre of mass overhangs", [] {
+			 auto w = make_world(256, 192);
+			 MatId glass = id(*w, "glass"), stone = id(*w, "stone");
+			 for (int y = 100; y < 192; y++) for (int x = 0; x < 100; x++) w->set_cell(x, y, stone);
+			 for (int y = 100; y < 192; y++) for (int x = 150; x < 250; x++) w->set_cell(x, y, stone);
+			 int on = w->add_vessel(beaker_shape(20, 30), glass, 98, 80);   // 8 of its 20 cells past the edge
+			 int off = w->add_vessel(beaker_shape(20, 30), glass, 148, 80); // centre 2 cells past the edge
+			 run(*w, 400);
+			 VesselInfo a, b;
+			 w->vessel_info(on, a);
+			 w->vessel_info(off, b);
+			 std::printf("    on the ledge: y %.1f angle %.2f; over it: y %.1f angle %.2f\n", a.y, a.angle, b.y, b.angle);
+			 CHECK(std::fabs(a.angle) < 0.05f);
+			 CHECK(a.y < 100.0f);
+			 CHECK(b.y > 100.0f || std::fabs(b.angle) > 0.5f); // fell off or at least toppled
+			 CHECK(w->vessel_lost_cells() == 0);
+		 } },
+		{ "contents add to a vessel's mass and lower its centre of mass", [] {
+			 auto w = make_world();
+			 MatId glass = id(*w, "glass"), sand = id(*w, "sand");
+			 int v = w->add_vessel(beaker_shape(20, 30), glass, 100, 80);
+			 run(*w, 150);
+			 VesselInfo empty;
+			 w->vessel_info(v, empty);
+			 int n = fill_inside(*w, v, sand, 115);
+			 run(*w, 60);
+			 VesselInfo full;
+			 w->vessel_info(v, full);
+			 std::printf("    empty mass %.0f com y %.1f; +%d sand: mass %.0f com y %.1f\n", empty.mass, empty.com_y, n, full.mass, full.com_y);
+			 CHECK(std::fabs(empty.mass - 152 * 2.5f) < 1.0f); // 152 wall pixels of glass
+			 CHECK(full.mass > empty.mass + n * 1.6f * 0.9f);
+			 CHECK(full.com_y > empty.com_y + 1.0f);
+		 } },
+		{ "a round flask rolls down a slope", [] {
+			 auto w = make_world(512, 192);
+			 MatId glass = id(*w, "glass"), stone = id(*w, "stone");
+			 for (int x = 0; x < 512; x++) {
+				 int top = 70 + int(x * 0.3);
+				 for (int y = std::min(top, 191); y < 192; y++) w->set_cell(x, y, stone);
+			 }
+			 int v = w->add_vessel(ring_shape(12, 3), glass, 60, 50);
+			 run(*w, 30);
+			 VesselInfo a, b;
+			 w->vessel_info(v, a);
+			 run(*w, 120);
+			 w->vessel_info(v, b);
+			 const float dist = b.x - a.x, turned = b.angle - a.angle;
+			 std::printf("    rolled %.1f cells, turned %.2f rad (pure rolling: %.2f)\n", dist, turned, dist / 12.0f);
+			 CHECK(dist > 30.0f);
+			 CHECK(turned > 0.6f * dist / 12.0f); // mostly rolling, not sliding
+			 CHECK(w->vessel_lost_cells() == 0);
+		 } },
+		{ "an empty dish floats and a dish of sand sinks", [] {
+			 auto w = make_world(256, 192);
+			 MatId glass = id(*w, "glass"), water = id(*w, "water"), stone = id(*w, "stone"), sand = id(*w, "sand");
+			 for (int y = 100; y < 192; y++) for (int t = 0; t < 3; t++) { w->set_cell(20 + t, y, stone); w->set_cell(236 - t, y, stone); }
+			 for (int y = 130; y < 192; y++) for (int x = 23; x < 234; x++) w->set_cell(x, y, water);
+			 run(*w, 30);
+			 const int water_n = w->count(water);
+			 VesselShape dish = box_shape(30, 14, 2, 2); // wide and low: stable when floating
+			 int floater = w->add_vessel(dish, glass, 80, 123); // set down gently on the surface
+			 int sinker = w->add_vessel(dish, glass, 170, 60);
+			 // Fill the second one in the hand, then let go over the water.
+			 run(*w, 1);
+			 VesselInfo info;
+			 w->vessel_info(sinker, info);
+			 w->grab_vessel(sinker, info.x, info.y);
+			 hold_move(*w, sinker, info.x, info.y, 0, 5);
+			 int sand_n = fill_inside(*w, sinker, sand, 0);
+			 hold_move(*w, sinker, info.x, 110, 0, 60);
+			 w->release_vessel(sinker);
+			 run(*w, 500);
+			 VesselInfo f, s;
+			 w->vessel_info(floater, f);
+			 w->vessel_info(sinker, s);
+			 std::printf("    floater y %.1f submerged %.2f water in %d; sinker (%d sand) y %.1f\n", f.y, f.submerged,
+					 w->vessel_contents(floater, water), sand_n, s.y);
+			 CHECK(f.submerged > 0.2f && f.submerged < 0.95f);
+			 CHECK(f.y < 170.0f);                  // well off the bottom (192)
+			 CHECK(w->vessel_contents(floater, water) < 20);
+			 CHECK(s.y > 180.0f);                  // on the bottom
+			 CHECK(w->count(water) == water_n);
+			 CHECK(w->count(sand) == sand_n);
+			 CHECK(w->vessel_lost_cells() == 0);
+		 } },
+		{ "vessels stack", [] {
+			 auto w = make_world();
+			 MatId glass = id(*w, "glass");
+			 int a = w->add_vessel(beaker_shape(20, 30), glass, 100, 100);
+			 run(*w, 120);
+			 int b = w->add_vessel(box_shape(30, 14, 2, 2), glass, 101, 30);
+			 run(*w, 300);
+			 VesselInfo ia, ib;
+			 w->vessel_info(a, ia);
+			 w->vessel_info(b, ib);
+			 std::printf("    bottom y %.1f, top y %.1f angle %.2f\n", ia.y, ib.y, ib.angle);
+			 CHECK(ib.y < ia.y - 15.0f);
+			 CHECK(ia.resting && ib.resting);
+			 CHECK(w->vessel_lost_cells() == 0);
+		 } },
+		{ "cells are conserved through drops, collisions and floating", [] {
+			 auto w = make_world(512, 192);
+			 MatId glass = id(*w, "glass"), water = id(*w, "water"), stone = id(*w, "stone"), sand = id(*w, "sand"),
+				   oil = id(*w, "oil");
+			 for (int y = 110; y < 192; y++) for (int t = 0; t < 3; t++) { w->set_cell(30 + t, y, stone); w->set_cell(260 - t, y, stone); }
+			 for (int y = 140; y < 192; y++) for (int x = 33; x < 258; x++) w->set_cell(x, y, y < 150 ? oil : water);
+			 w->paint_circle(380, 170, 25, sand, false);
+			 run(*w, 60);
+			 // Things to land in, on and against each other.
+			 std::vector<int> ids;
+			 ids.push_back(w->add_vessel(beaker_shape(20, 30), glass, 80, 40));
+			 ids.push_back(w->add_vessel(beaker_shape(24, 30), glass, 150, 20));
+			 ids.push_back(w->add_vessel(box_shape(30, 14, 2, 2), glass, 200, 60));
+			 ids.push_back(w->add_vessel(ring_shape(10, 2), glass, 380, 30));
+			 ids.push_back(w->add_vessel(beaker_shape(20, 30), glass, 386, 0));
+			 ids.push_back(w->add_vessel(beaker_shape(16, 24), glass, 300, 150));
+			 run(*w, 1);
+			 fill_inside(*w, ids[5], water, 0);
+			 const std::vector<int> before = census(*w, glass);
+			 run(*w, 300);
+			 // And carry one, full, through the basin and across the ring seam.
+			 VesselInfo info;
+			 w->vessel_info(ids[5], info);
+			 w->grab_vessel(ids[5], info.x, info.y - 8);
+			 hold_glide(*w, ids[5], info.x, 60, 40, 10);
+			 hold_glide(*w, ids[5], 120, 60, 60, 10);
+			 hold_glide(*w, ids[5], 120, 160, 60, 20);
+			 hold_glide(*w, ids[5], 120, 60, 60, 10);
+			 hold_glide(*w, ids[5], -40, 60, 90, 10);
+			 w->release_vessel(ids[5]);
+			 run(*w, 300);
+			 const std::vector<int> after = census(*w, glass);
+			 for (MatId m : { water, sand, oil, stone }) {
+				 if (before[m] != after[m]) std::printf("    %s: %d -> %d\n", w->materials()[m].name.c_str(), before[m], after[m]);
+				 CHECK(before[m] == after[m]);
+			 }
+			 CHECK(w->vessel_lost_cells() == 0);
+			 for (int v : ids) CHECK(w->vessel_info(v, info));
+		 } },
+		{ "a melting wall is reported with its cause, and leaks", [] {
+			 auto w = make_world();
+			 MatId glass = id(*w, "glass"), water = id(*w, "water");
+			 int v = w->add_vessel(beaker_shape(20, 30), glass, 100, 80);
+			 run(*w, 150);
+			 fill_inside(*w, v, water, 110);
+			 run(*w, 30);
+			 const int full = w->vessel_contents(v, water);
+			 std::vector<WallLoss> losses;
+			 w->on_wall_loss = [&](const WallLoss &l) { losses.push_back(l); };
+			 uint64_t cursor = w->events().head();
+			 VesselInfo info;
+			 w->vessel_info(v, info);
+			 // Torch the right wall low down until the glass melts through.
+			 const int wx = int(info.x) + 9, wy = 122;
+			 for (int t = 0; t < 40 && losses.empty(); t++) {
+				 w->heat_circle(wx, wy, 1, 400);
+				 w->step();
+			 }
+			 w->step();
+			 CHECK(!losses.empty());
+			 bool melt = !losses.empty() && losses[0].cause == WallLossCause::Melt && losses[0].vessel == v;
+			 CHECK(melt);
+			 std::vector<SimEvent> ev;
+			 w->events().read(cursor, ev);
+			 bool event = false;
+			 for (auto &e : ev) event |= e.type == SimEventType::VesselWallLost && e.cause == uint8_t(WallLossCause::Melt);
+			 CHECK(event);
+			 w->vessel_info(v, info);
+			 std::printf("    %zu wall pixels lost, damage %.3f\n", losses.size(), info.damage);
+			 CHECK(info.wall_lost > 0 && info.damage > 0.0f);
+			 // Knock a hole low in the left wall with the eraser: the water runs out.
+			 losses.clear();
+			 w->paint_circle(int(info.x) - 9, int(info.y) + 7, 2, kEmpty, false); // a 1-pixel crack would stay sealed (see WallLoss)
+			 run(*w, 200);
+			 CHECK(!losses.empty() && losses[0].cause == WallLossCause::Erase);
+			 std::printf("    water inside %d -> %d\n", full, w->vessel_contents(v, water));
+			 CHECK(w->vessel_contents(v, water) < full / 2);
+		 } },
+		{ "painting does not overwrite vessel walls", [] {
+			 auto w = make_world();
+			 MatId glass = id(*w, "glass"), sand = id(*w, "sand");
+			 int v = w->add_vessel(beaker_shape(20, 30), glass, 100, 80);
+			 run(*w, 150);
+			 VesselInfo info;
+			 w->vessel_info(v, info);
+			 w->paint_circle(int(info.x) + 9, int(info.y), 4, sand, false);
+			 run(*w, 2);
+			 w->vessel_info(v, info);
+			 CHECK(info.wall_lost == 0);
+		 } },
+		{ "drops report impacts and splashes", [] {
+			 auto w = make_world(256, 192);
+			 MatId glass = id(*w, "glass"), water = id(*w, "water"), stone = id(*w, "stone");
+			 for (int y = 150; y < 192; y++) for (int t = 0; t < 3; t++) w->set_cell(130 + t, y, stone);
+			 for (int y = 165; y < 192; y++) for (int x = 133; x < 256; x++) w->set_cell(x, y, water);
+			 run(*w, 30);
+			 uint64_t cursor = w->events().head();
+			 w->add_vessel(beaker_shape(20, 30), glass, 60, 30);
+			 w->add_vessel(box_shape(30, 14, 2, 2), glass, 190, 60);
+			 run(*w, 200);
+			 std::vector<SimEvent> ev;
+			 w->events().read(cursor, ev);
+			 float hit = 0;
+			 bool splash = false;
+			 for (auto &e : ev) {
+				 if (e.type == SimEventType::VesselImpact) hit = std::max(hit, e.value);
+				 if (e.type == SimEventType::VesselSplash && e.data == water) splash = true;
+			 }
+			 std::printf("    %zu events, hardest hit %.2f cells/tick\n", ev.size(), hit);
+			 CHECK(hit > 1.0f);
+			 CHECK(splash);
+		 } },
+		{ "event ring: independent cursors, overflow is counted", [] {
+			 EventRing ring(4);
+			 for (int k = 0; k < 6; k++) {
+				 SimEvent e;
+				 e.type = SimEventType::VesselImpact;
+				 e.value = float(k);
+				 ring.push(e);
+			 }
+			 uint64_t a = 0, b = ring.head();
+			 std::vector<SimEvent> out;
+			 uint64_t dropped = ring.read(a, out);
+			 CHECK(dropped == 2);
+			 CHECK(out.size() == 4 && out.front().value == 2.0f && out.back().value == 5.0f);
+			 out.clear();
+			 CHECK(ring.read(b, out) == 0 && out.empty());
+			 ring.push(SimEvent{});
+			 CHECK(ring.read(b, out) == 0 && out.size() == 1);
+			 CHECK(a == 6 && b == 7);
+		 } },
+		{ "the shared raster matches the walls in the grid", [] {
+			 auto w = make_world();
+			 MatId glass = id(*w, "glass");
+			 int v = w->add_vessel(beaker_shape(20, 30), glass, 100, 60);
+			 VesselInfo info;
+			 w->vessel_info(v, info);
+			 w->grab_vessel(v, info.x, info.y);
+			 hold_move(*w, v, 100, 60, 0.6f, 60); // tilted, so the raster is not trivial
+			 std::vector<VesselRasterCell> cells;
+			 CHECK(w->vessel_raster(v, cells));
+			 int walls = 0, match = 0;
+			 for (auto &c : cells) {
+				 if (c.cls != kVesselWall) continue;
+				 walls++;
+				 match += w->material_at(c.x, c.y) == glass;
+			 }
+			 CHECK(walls > 0 && match == walls);
+			 CHECK(walls == w->count(glass));
+		 } },
+		{ "resting vessels go to sleep and cost next to nothing", [] {
+			 auto w = make_world(3840, 128);
+			 VesselShape s = beaker_shape(30, 40);
+			 for (int k = 0; k < 100; k++) w->add_vessel(s, id(*w, "glass"), 20.0f + k * 38.0f, 60.0f);
+			 run(*w, 300);
+			 auto t0 = std::chrono::steady_clock::now();
+			 double vms = 0;
+			 int awake = 0;
+			 for (int t = 0; t < 300; t++) {
+				 w->step();
+				 vms += w->last_stats().vessel_ms;
+				 awake = std::max(awake, w->last_stats().awake_bodies);
+			 }
+			 double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+			 std::printf("    100 resting vessels: %.3f ms/tick (vessels %.4f ms), awake bodies %d\n", ms / 300.0, vms / 300.0, awake);
+			 CHECK(awake == 0);
+#ifdef NDEBUG
+			 CHECK(vms / 300.0 < 0.05); // about 0.01 ms on a desktop; generous for slow CI machines
+#endif
 		 } },
 	};
 
@@ -462,19 +793,6 @@ int main() {
 		}
 		double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 		std::printf("bench: 512x320 pouring, 300 ticks, %.2f ms/tick (%u worker threads + caller)\n", ms / 300.0, std::thread::hardware_concurrency() - 1);
-	}
-
-	// Many vessels resting on the floor should cost next to nothing.
-	{
-		auto w = make_world(3840, 128);
-		VesselShape s = beaker_shape(30, 40);
-		for (int k = 0; k < 100; k++) w->add_vessel(s, id(*w, "glass"), 20.0f + k * 38.0f, 60.0f);
-		run(*w, 300);
-		auto t0 = std::chrono::steady_clock::now();
-		double vms = 0;
-		for (int t = 0; t < 300; t++) { w->step(); vms += w->last_stats().vessel_ms; }
-		double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-		std::printf("bench: 100 resting vessels, %.3f ms/tick (vessels %.3f ms)\n", ms / 300.0, vms / 300.0);
 	}
 
 	std::printf("%d checks, %d failed\n", g_checks, g_failed);
