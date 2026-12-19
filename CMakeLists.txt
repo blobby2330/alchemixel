@@ -22,6 +22,7 @@ add_library(alx_sim STATIC
   sim/src/material.cpp
   sim/src/thread_pool.cpp
   sim/src/world.cpp
+  sim/src/vessels.cpp
 )
 target_include_directories(alx_sim PUBLIC sim/include PRIVATE extern)
 find_package(Threads REQUIRED)

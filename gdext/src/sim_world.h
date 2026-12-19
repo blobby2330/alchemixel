@@ -9,8 +9,11 @@
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/packed_byte_array.hpp>
 #include <godot_cpp/variant/packed_string_array.hpp>
+#include <godot_cpp/variant/packed_int32_array.hpp>
+#include <godot_cpp/variant/array.hpp>
 
 #include <memory>
+#include <vector>
 
 namespace godot {
 
@@ -34,6 +37,26 @@ public:
 	int64_t get_tick() const;
 	int wrap_x(int x) const;
 
+	// ---- vessels (see sim/include/alx/vessel.h)
+	// Parses vessels.toml: feel tuning and the list of vessel types.
+	// Returns "" on success, otherwise the error message.
+	String load_vessel_config(const String &toml_text);
+	// [{name, mask, material}] from the last loaded config.
+	Array get_vessel_types() const;
+	// Adds a vessel from a mask image (white = wall, optional blue = inside)
+	// with its wall centroid at (x, y). Returns the id, or -1.
+	int add_vessel(const Ref<Image> &mask, int material, float x, float y);
+	void remove_vessel(int id);
+	int vessel_at(int x, int y) const;
+	void grab_vessel(int id, float x, float y);
+	void set_vessel_target(int id, float x, float y, float angle);
+	void release_vessel(int id);
+	// {x, y, angle, grab_x, grab_y, held, resting, sloshing, gravity (Vector2),
+	//  w, h, cx, cy, contents}; empty if no such vessel.
+	Dictionary get_vessel_info(int id) const;
+	PackedInt32Array get_vessel_ids() const;
+	int get_vessel_lost_cells() const;
+
 	PackedStringArray get_material_names() const;
 	int find_material(const String &name) const;
 	Dictionary get_cell_info(int x, int y) const;
@@ -55,6 +78,8 @@ protected:
 
 private:
 	std::unique_ptr<alx::World> world_;
+	alx::VesselFeel feel_;
+	std::vector<alx::VesselTypeDef> vessel_types_;
 };
 
 } // namespace godot

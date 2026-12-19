@@ -13,6 +13,7 @@ bool SimWorld::create(int width, int height, int threads) {
 	width = std::max(cw, (width + cw - 1) / cw * cw);
 	height = std::max(chh, (height + chh - 1) / chh * chh);
 	world_ = std::make_unique<alx::World>(width, height, unsigned(std::max(0, threads)));
+	world_->vessel_feel = feel_;
 	return true;
 }
 
@@ -47,6 +48,95 @@ int SimWorld::get_width() const { return world_ ? world_->width() : 0; }
 int SimWorld::get_height() const { return world_ ? world_->height() : 0; }
 int64_t SimWorld::get_tick() const { return world_ ? int64_t(world_->tick()) : 0; }
 int SimWorld::wrap_x(int x) const { return world_ ? world_->wrap_x(x) : x; }
+
+String SimWorld::load_vessel_config(const String &toml_text) {
+	CharString utf8 = toml_text.utf8();
+	std::string err;
+	alx::VesselFeel feel;
+	std::vector<alx::VesselTypeDef> types;
+	if (!alx::parse_vessel_config(std::string_view(utf8.get_data(), size_t(utf8.length())), feel, types, err)) {
+		return String::utf8(err.c_str());
+	}
+	feel_ = feel;
+	vessel_types_ = std::move(types);
+	if (world_) world_->vessel_feel = feel_;
+	return "";
+}
+
+Array SimWorld::get_vessel_types() const {
+	Array out;
+	for (const auto &t : vessel_types_) {
+		Dictionary d;
+		d["name"] = String::utf8(t.name.c_str());
+		d["mask"] = String::utf8(t.mask.c_str());
+		d["material"] = String::utf8(t.material.c_str());
+		out.push_back(d);
+	}
+	return out;
+}
+
+int SimWorld::add_vessel(const Ref<Image> &mask, int material, float x, float y) {
+	if (!world_ || mask.is_null() || material < 0) return -1;
+	Ref<Image> img = mask->duplicate();
+	if (img->is_compressed()) img->decompress();
+	img->convert(Image::FORMAT_RGBA8);
+	PackedByteArray data = img->get_data();
+	alx::VesselShape shape;
+	std::string err;
+	if (!shape.from_rgba(data.ptr(), img->get_width(), img->get_height(), err)) {
+		UtilityFunctions::push_warning(String("vessel mask: ") + String::utf8(err.c_str()));
+		return -1;
+	}
+	return world_->add_vessel(shape, alx::MatId(material), x, y);
+}
+
+void SimWorld::remove_vessel(int id) {
+	if (world_) world_->remove_vessel(id);
+}
+
+int SimWorld::vessel_at(int x, int y) const { return world_ ? world_->vessel_at(x, y) : -1; }
+
+void SimWorld::grab_vessel(int id, float x, float y) {
+	if (world_) world_->grab_vessel(id, x, y);
+}
+
+void SimWorld::set_vessel_target(int id, float x, float y, float angle) {
+	if (world_) world_->set_vessel_target(id, x, y, angle);
+}
+
+void SimWorld::release_vessel(int id) {
+	if (world_) world_->release_vessel(id);
+}
+
+Dictionary SimWorld::get_vessel_info(int id) const {
+	Dictionary d;
+	alx::VesselInfo v;
+	if (!world_ || !world_->vessel_info(id, v)) return d;
+	d["x"] = v.x;
+	d["y"] = v.y;
+	d["angle"] = v.angle;
+	d["grab_x"] = v.grab_x;
+	d["grab_y"] = v.grab_y;
+	d["held"] = v.held;
+	d["resting"] = v.resting;
+	d["sloshing"] = v.sloshing;
+	d["gravity"] = Vector2(v.gravity_x, v.gravity_y);
+	d["w"] = v.w;
+	d["h"] = v.h;
+	d["cx"] = v.cx;
+	d["cy"] = v.cy;
+	d["contents"] = v.contents;
+	return d;
+}
+
+PackedInt32Array SimWorld::get_vessel_ids() const {
+	PackedInt32Array out;
+	if (!world_) return out;
+	for (int id : world_->vessel_ids()) out.push_back(id);
+	return out;
+}
+
+int SimWorld::get_vessel_lost_cells() const { return world_ ? world_->vessel_lost_cells() : 0; }
 
 PackedStringArray SimWorld::get_material_names() const {
 	PackedStringArray out;
@@ -87,6 +177,7 @@ Dictionary SimWorld::get_stats() const {
 	d["hot_chunks"] = s.hot_chunks;
 	d["move_ms"] = s.move_ms;
 	d["heat_ms"] = s.heat_ms;
+	d["vessel_ms"] = s.vessel_ms;
 	d["total_chunks"] = world_->chunks_x() * world_->chunks_y();
 	return d;
 }
@@ -143,6 +234,17 @@ void SimWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_height"), &SimWorld::get_height);
 	ClassDB::bind_method(D_METHOD("get_tick"), &SimWorld::get_tick);
 	ClassDB::bind_method(D_METHOD("wrap_x", "x"), &SimWorld::wrap_x);
+	ClassDB::bind_method(D_METHOD("load_vessel_config", "toml_text"), &SimWorld::load_vessel_config);
+	ClassDB::bind_method(D_METHOD("get_vessel_types"), &SimWorld::get_vessel_types);
+	ClassDB::bind_method(D_METHOD("add_vessel", "mask", "material", "x", "y"), &SimWorld::add_vessel);
+	ClassDB::bind_method(D_METHOD("remove_vessel", "id"), &SimWorld::remove_vessel);
+	ClassDB::bind_method(D_METHOD("vessel_at", "x", "y"), &SimWorld::vessel_at);
+	ClassDB::bind_method(D_METHOD("grab_vessel", "id", "x", "y"), &SimWorld::grab_vessel);
+	ClassDB::bind_method(D_METHOD("set_vessel_target", "id", "x", "y", "angle"), &SimWorld::set_vessel_target);
+	ClassDB::bind_method(D_METHOD("release_vessel", "id"), &SimWorld::release_vessel);
+	ClassDB::bind_method(D_METHOD("get_vessel_info", "id"), &SimWorld::get_vessel_info);
+	ClassDB::bind_method(D_METHOD("get_vessel_ids"), &SimWorld::get_vessel_ids);
+	ClassDB::bind_method(D_METHOD("get_vessel_lost_cells"), &SimWorld::get_vessel_lost_cells);
 	ClassDB::bind_method(D_METHOD("get_material_names"), &SimWorld::get_material_names);
 	ClassDB::bind_method(D_METHOD("find_material", "name"), &SimWorld::find_material);
 	ClassDB::bind_method(D_METHOD("get_cell_info", "x", "y"), &SimWorld::get_cell_info);
