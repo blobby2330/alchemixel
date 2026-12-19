@@ -1,0 +1,76 @@
+// Sim events: a fixed-size ring buffer of things that happened in the sim
+// (a vessel hit something, lost a wall pixel, splashed into a liquid). Meant
+// for anything that reacts to the sim without changing it: sound, cosmetic
+// effects, the alchemist's portrait, tutorials.
+//
+// One writer (the sim, during World::step) and any number of readers, each
+// with its own cursor. Readers that fall more than the capacity behind lose
+// the oldest events and are told how many. Not thread-safe: read between
+// steps, on the thread that steps the world.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace alx {
+
+enum class SimEventType : uint16_t {
+	None = 0,
+	VesselImpact = 1,    // value = approach speed (cells/tick), data = other vessel id + 1 (0 = the world)
+	VesselWallLost = 2,  // value = damage after (0..1), cause = WallLossCause, data = material it became
+	VesselDestroyed = 3, // the last wall pixel went; cause = WallLossCause
+	VesselSplash = 4,    // entered a liquid; value = speed (cells/tick), data = liquid material id
+};
+const char *sim_event_type_name(SimEventType t);
+
+struct SimEvent {
+	uint64_t seq = 0;   // 1, 2, 3, ... in order of writing
+	uint64_t tick = 0;  // World::tick() when it happened
+	SimEventType type = SimEventType::None;
+	uint8_t cause = 0;  // type specific (WallLossCause for wall events)
+	int32_t vessel = -1;
+	float x = 0, y = 0; // world position (cells)
+	float value = 0;    // type specific
+	uint32_t data = 0;  // type specific
+};
+
+class EventRing {
+public:
+	explicit EventRing(size_t capacity = 4096) : buf_(capacity ? capacity : 1) {}
+
+	void push(SimEvent e) {
+		e.seq = ++head_;
+		buf_[size_t(e.seq % buf_.size())] = e;
+	}
+
+	// Sequence number of the newest event (0 if none yet). A new reader that
+	// only wants future events starts its cursor here.
+	uint64_t head() const { return head_; }
+	size_t capacity() const { return buf_.size(); }
+
+	// Appends to out the events after cursor (at most max_events) and moves the
+	// cursor past them. Returns how many events were lost because the reader
+	// fell too far behind.
+	uint64_t read(uint64_t &cursor, std::vector<SimEvent> &out, size_t max_events = SIZE_MAX) const {
+		uint64_t dropped = 0;
+		const uint64_t oldest = head_ >= buf_.size() ? head_ - buf_.size() + 1 : 1;
+		if (cursor + 1 < oldest) {
+			dropped = oldest - (cursor + 1);
+			cursor = oldest - 1;
+		}
+		if (cursor > head_) cursor = head_;
+		while (cursor < head_ && max_events > 0) {
+			cursor++;
+			out.push_back(buf_[size_t(cursor % buf_.size())]);
+			max_events--;
+		}
+		return dropped;
+	}
+
+private:
+	std::vector<SimEvent> buf_;
+	uint64_t head_ = 0;
+};
+
+} // namespace alx
