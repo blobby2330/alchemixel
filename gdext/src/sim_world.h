@@ -72,6 +72,8 @@ public:
 
 	// RGBA8 image, one pixel per cell: R,G = material id, B = seed, A = temperature.
 	Ref<Image> get_view_image(int x0, int y0, int w, int h) const;
+	// RGBA8 image of the same window: the four essences of each cell.
+	Ref<Image> get_view_essence_image(int x0, int y0, int w, int h) const;
 	// 5 x N image: columns 0..3 are a material's colors, column 4 holds
 	// (glow, phase, 0, 255). Row = material id.
 	Ref<Image> get_palette_image() const;

@@ -39,6 +39,7 @@ var _slot_b_opt: OptionButton
 var _play_btn: Button
 var _speed_opt: OptionButton
 var _bench_info: Label
+var _swatch: SwatchCard
 var _rows: Dictionary = {} ## field key -> dot Label (shows when edited since the last save)
 var _icons: Dictionary = {} ## substance name -> swatch texture
 
@@ -152,6 +153,13 @@ func _build() -> void:
 	_speed_opt.tooltip_text = "Bench speed"
 	_speed_opt.item_selected.connect(func(i: int) -> void: bench.speed = SPEEDS[i])
 	bench_bar.add_child(_speed_opt)
+	var loupe := CheckBox.new()
+	loupe.text = "loupe"
+	loupe.button_pressed = true
+	loupe.focus_mode = Control.FOCUS_NONE
+	loupe.tooltip_text = "Magnify the cells under the mouse 8x"
+	loupe.toggled.connect(func(on: bool) -> void: bench.show_loupe = on)
+	bench_bar.add_child(loupe)
 
 	bench = Bench.new()
 	bench.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -179,6 +187,8 @@ func _build() -> void:
 	_id_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.5))
 	head.add_child(_id_label)
 	head.add_child(_button("Use in sandbox", func() -> void: send_to_sandbox.emit(selected), "Put this substance in the sandbox brush"))
+	_swatch = SwatchCard.new()
+	insp.add_child(_swatch)
 	_tabs = TabContainer.new()
 	_tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	insp.add_child(_tabs)
@@ -239,6 +249,7 @@ func select(name: String) -> void:
 		return
 	selected = name
 	bench.slot_a = name
+	_swatch.show_substance(name)
 	if bench.slot_b.is_empty() or not Substances.has(bench.slot_b):
 		bench.slot_b = "water" if Substances.has("water") else name
 	bench.restart()
@@ -254,6 +265,7 @@ func _on_library_changed(origin: Object) -> void:
 		var names := Substances.names_sorted()
 		selected = names[0] if not names.is_empty() else ""
 		bench.slot_a = selected
+		_swatch.show_substance(selected)
 	_fill_list()
 	if origin != self:
 		_rebuild_inspector()
@@ -303,13 +315,11 @@ func _icon(n: String) -> Texture2D:
 	if _icons.has(n):
 		return _icons[n]
 	var img := Image.create(16, 16, false, Image.FORMAT_RGBA8)
-	var cols: Array = Substances.get_value(n, "colors")
-	if cols.is_empty():
-		cols = ["#ff00ff"]
+	var cols := Substances.ramp_of(n)
 	var bg := Color(0.11, 0.09, 0.07)
 	for y in 16:
 		for x in 16:
-			var c := Color.html(str(cols[(x / 4 + y / 4 * 3) % cols.size()]))
+			var c: Color = cols[(x / 4 + y / 4 * 3) % cols.size()]
 			img.set_pixel(x, y, bg.lerp(Color(c, 1.0), c.a))
 	var tex := ImageTexture.create_from_image(img)
 	_icons[n] = tex
@@ -459,6 +469,37 @@ func _add_row(box: VBoxContainer, f: Dictionary) -> void:
 			row.add_child(opt)
 		"colors":
 			_add_color_row(row, key, value)
+		"choice":
+			var opt := OptionButton.new()
+			opt.focus_mode = Control.FOCUS_NONE
+			opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			for o in f.options:
+				opt.add_item(o)
+			opt.select(maxi(0, f.options.find(str(value))))
+			opt.item_selected.connect(func(i: int) -> void: Substances.set_value(selected, key, f.options[i], self))
+			row.add_child(opt)
+		"color":
+			var on := CheckBox.new()
+			on.text = "on"
+			on.focus_mode = Control.FOCUS_NONE
+			on.button_pressed = not str(value).is_empty()
+			var pick := ColorPickerButton.new()
+			pick.custom_minimum_size = Vector2(48, 24)
+			pick.focus_mode = Control.FOCUS_NONE
+			pick.edit_alpha = false
+			pick.color = Color.html(str(value)) if not str(value).is_empty() else Color(1, 0.85, 0.5)
+			pick.disabled = str(value).is_empty()
+			on.toggled.connect(func(b: bool) -> void:
+				pick.disabled = not b
+				Substances.set_value(selected, key, "#" + pick.color.to_html(false) if b else "", self))
+			pick.color_changed.connect(func(c: Color) -> void:
+				if on.button_pressed:
+					Substances.set_value(selected, key, "#" + c.to_html(false), self))
+			row.add_child(on)
+			row.add_child(pick)
+			var sp := Control.new()
+			sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			row.add_child(sp)
 		"text":
 			var le := LineEdit.new()
 			le.text = str(value)
@@ -526,9 +567,12 @@ func _add_essence_rows(box: VBoxContainer, f: Dictionary) -> void:
 
 func _add_color_row(row: HBoxContainer, key: String, value: Variant) -> void:
 	var cols: Array = value if value is Array else []
+	var flow := HFlowContainer.new()
+	flow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(flow)
 	for i in cols.size():
 		var pick := ColorPickerButton.new()
-		pick.custom_minimum_size = Vector2(36, 24)
+		pick.custom_minimum_size = Vector2(30, 24)
 		pick.color = Color.html(str(cols[i]))
 		pick.edit_alpha = true
 		pick.focus_mode = Control.FOCUS_NONE
@@ -538,20 +582,22 @@ func _add_color_row(row: HBoxContainer, key: String, value: Variant) -> void:
 				now[i] = "#" + c.to_html(c.a < 0.999)
 				Substances.set_value(selected, key, now, self)
 				_icons.erase(selected))
-		row.add_child(pick)
-	if cols.size() < 4:
-		row.add_child(_button("+", func() -> void:
+		flow.add_child(pick)
+	if cols.size() < 8:
+		flow.add_child(_button("+", func() -> void:
 			var now: Array = Substances.get_value(selected, key).duplicate()
 			now.append(now.back() if not now.is_empty() else "#808080")
 			Substances.set_value(selected, key, now, null), "Add a color"))
 	if cols.size() > 1:
-		row.add_child(_button("−", func() -> void:
+		flow.add_child(_button("−", func() -> void:
 			var now: Array = Substances.get_value(selected, key).duplicate()
 			now.pop_back()
 			Substances.set_value(selected, key, now, null), "Remove the last color"))
-	var spacer := Control.new()
-	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row.add_child(spacer)
+	if cols.size() > 1:
+		flow.add_child(_button("sort", func() -> void:
+			var now: Array = Substances.get_value(selected, key).duplicate()
+			now.sort_custom(func(a, b) -> bool: return Color.html(str(a)).get_luminance() < Color.html(str(b)).get_luminance())
+			Substances.set_value(selected, key, now, null), "Order the ramp dark to light"))
 
 
 func _build_reactions() -> void:
@@ -600,6 +646,7 @@ func _rename(t: String) -> void:
 		return
 	selected = t.strip_edges().to_lower().replace(" ", "_")
 	bench.slot_a = selected
+	_swatch.show_substance(selected)
 	if bench.slot_b == old:
 		bench.slot_b = selected
 	_rebuild_inspector()

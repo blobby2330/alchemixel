@@ -82,6 +82,8 @@ public:
 	// Writes 4 bytes per cell for the renderer: material id (lo, hi),
 	// seed, temperature (-50..1500 C mapped to 0..255). x0 wraps.
 	void write_render_data(int x0, int y0, int w, int h, uint8_t *out) const;
+	// The same window, 4 bytes per cell: the cell's four essences.
+	void write_render_essences(int x0, int y0, int w, int h, uint8_t *out) const;
 
 	// ---------------------------------------------------------- vessels
 	// See vessel.h. Ids are small integers, reused after removal.

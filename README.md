@@ -20,7 +20,7 @@ through GDExtension.
 | `game/data/scenarios/` | Test bench scenarios: a PNG plus a few lines of TOML each. |
 | `game/data/vessels.toml` | Vessel types and how vessels feel (follow, sloshing, tilt). Hot-reloaded. |
 | `game/vessels/` | Vessel masks: white pixels = glass wall. Placeholder shapes. |
-| `game/shaders/cells.gdshader` | Turns cell data into color (placeholder look). |
+| `game/shaders/cells.gdshader` | Turns cell data into color with each substance's look layers. |
 | `extern/` | `godot-cpp` (submodule) and `toml++` (vendored, MIT). |
 
 ## Building on Windows
@@ -113,6 +113,30 @@ tooltips and in `game/scripts/substance_schema.gd`.
 
 You can still edit the files by hand: they hot-reload, unless the same
 substance has unsaved edits in the designer.
+
+The Look tab is a fixed stack of pixel-art layers, all drawn by one shared
+shader (`game/shaders/cells.gdshader`), so a hundred substances cost the same
+as one:
+
+- **Palette**: a ramp of 1 to 8 colors, dark to light. Every other layer picks
+  steps on it. `lock to palette` snaps this substance's ramp to the project
+  palette in `game/data/palette.toml` (per substance); `quantize` snaps the
+  final color, after glow and heat, back onto the ramp.
+- **Grain**: speckle, blotches, strata, veins or stripes, stuck to the cells
+  (the pattern travels with them: cells carry a smooth noise seed) or to the
+  world (the substance flows through a fixed pattern).
+- **Surface**: top highlight (meniscus, crust), edge darken, outline.
+- **Depth**: darker the deeper a cell sits under more of itself.
+- **Glow**: amount, flicker, flicker speed, light color.
+- **Heat response**: incandescence (on by default from 450 °C), frost tint,
+  heat shimmer.
+- **Sparkle**: twinkling cells; rising bubbles in liquids.
+- **Mixture**: tints cells by their essences (colors in `game/data/essences.toml`).
+- **Relief**: experimental fake lighting from the ramp step.
+
+The swatch card above the inspector shows the substance as a pool or pile, a
+stream, a block and a hot block. The loupe in the corner of the bench magnifies
+the cells under the mouse.
 
 Reactions ("a next to b becomes a_into and b_into") are in
 `game/data/reactions.toml` and show, read-only for now, on the Reactions tab.

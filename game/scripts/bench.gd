@@ -32,7 +32,13 @@ var error := ""
 var _view: TextureRect
 var _overlay: Control
 var _tex: ImageTexture
-var _palette: ImageTexture
+var _ess: ImageTexture
+var show_loupe := true
+var _loupe: TextureRect
+var _loupe_tex: ImageTexture
+var _loupe_shader: ShaderMaterial
+const LOUPE_CELLS := Vector2i(20, 14)
+const LOUPE_SCALE := 8
 var _shader: ShaderMaterial
 var _accum := 0.0
 var _shader_time := 0.0
@@ -52,8 +58,21 @@ func _ready() -> void:
 	_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_shader = ShaderMaterial.new()
 	_shader.shader = load("res://shaders/cells.gdshader")
+	_shader.set_shader_parameter("world_width", W)
+	_shader.set_shader_parameter("use_essences", true)
 	_view.material = _shader
 	add_child(_view)
+	_loupe = TextureRect.new()
+	_loupe.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_loupe.stretch_mode = TextureRect.STRETCH_SCALE
+	_loupe.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_loupe.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_loupe_shader = ShaderMaterial.new()
+	_loupe_shader.shader = _shader.shader
+	_loupe_shader.set_shader_parameter("world_width", W)
+	_loupe.material = _loupe_shader
+	_loupe.visible = false
+	add_child(_loupe)
 	_overlay = Control.new()
 	_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -276,11 +295,16 @@ func _process(delta: float) -> void:
 		if n == 8:
 			_accum = 0.0
 	var img := sim.get_view_image(0, 0, W, H)
+	var ess := sim.get_view_essence_image(0, 0, W, H)
 	if _tex == null:
 		_tex = ImageTexture.create_from_image(img)
 		_view.texture = _tex
+		_ess = ImageTexture.create_from_image(ess)
+		_shader.set_shader_parameter("essences", _ess)
 	else:
 		_tex.update(img)
+		_ess.update(ess)
+	_update_loupe()
 	_shader_time += delta
 	_shader.set_shader_parameter("time", _shader_time)
 	_overlay.queue_redraw()
@@ -296,10 +320,30 @@ func _on_library_changed(_origin: Object) -> void:
 
 
 func _refresh_palette() -> void:
-	if sim == null:
+	Substances.setup_shader(_shader)
+	if _loupe_shader:
+		Substances.setup_shader(_loupe_shader)
+
+
+## The loupe: the cells around the mouse at 8x, in the bench's top-right corner.
+func _update_loupe() -> void:
+	var on := show_loupe and mouse_in_view()
+	_loupe.visible = on
+	if not on:
 		return
-	_palette = ImageTexture.create_from_image(sim.get_palette_image())
-	_shader.set_shader_parameter("palette", _palette)
+	var c := mouse_cell() - LOUPE_CELLS / 2
+	var img := sim.get_view_image(c.x, c.y, LOUPE_CELLS.x, LOUPE_CELLS.y)
+	if _loupe_tex == null:
+		_loupe_tex = ImageTexture.create_from_image(img)
+		_loupe.texture = _loupe_tex
+	else:
+		_loupe_tex.update(img)
+	_loupe_shader.set_shader_parameter("world_offset", c)
+	_loupe_shader.set_shader_parameter("time", _shader_time)
+	_loupe.size = Vector2(LOUPE_CELLS * LOUPE_SCALE)
+	# Keep it in the corner away from the mouse.
+	var right := get_local_mouse_position().x < size.x * 0.5
+	_loupe.position = Vector2(size.x - _loupe.size.x - 8 if right else 8.0, 8)
 
 
 func _layout() -> void:
@@ -357,6 +401,11 @@ func _gui_input(event: InputEvent) -> void:
 func _draw_overlay() -> void:
 	if not mouse_in_view():
 		return
+	if _loupe.visible:
+		var r := Rect2(_loupe.position, _loupe.size)
+		_overlay.draw_rect(r.grow(1), Color(1, 1, 1, 0.6), false, 1.0)
+		var mid := r.position + Vector2(LOUPE_CELLS / 2) * LOUPE_SCALE
+		_overlay.draw_rect(Rect2(mid, Vector2(LOUPE_SCALE, LOUPE_SCALE)), Color(1, 1, 1, 0.8), false, 1.0)
 	var c := mouse_cell()
 	var center := _view.position + (Vector2(c) + Vector2(0.5, 0.5)) * view_scale
 	_overlay.draw_arc(center, (brush_radius + 0.5) * view_scale, 0, TAU, 32, Color(1, 1, 1, 0.5), 1.0)

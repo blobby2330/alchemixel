@@ -20,11 +20,18 @@ signal show_requested(name: String)
 const SUBSTANCES_DIR := "res://data/substances"
 const REACTIONS_PATH := "res://data/reactions.toml"
 const ESSENCES_PATH := "res://data/essences.toml"
+const PALETTE_PATH := "res://data/palette.toml"
+const LOOK_COLUMNS := 16 ## see shaders/cells.gdshader for the layout
 const MERGE_SECONDS := 1.0 ## edits to one field this close together undo as one
 
 var subs: Dictionary = {} ## name -> substance dictionary (the live, edited state)
 var reactions: Array = [] ## [{name, a, b, a_into, b_into, chance, min_temp, heat}]
 var essence_names: PackedStringArray = ["essence 1", "essence 2", "essence 3", "essence 4"]
+var essence_colors: PackedColorArray = [Color.GREEN, Color.ORANGE_RED, Color.LIGHT_YELLOW, Color.PURPLE]
+var palette: PackedColorArray = [] ## the project palette that palette_lock snaps to
+## One row per substance id with its ramp and look layers, for the cell shader.
+## Shared by every view; rebuilt after each change.
+var look_texture: ImageTexture
 var error := "" ## the last load or apply error, "" if all is well
 
 var _saved: Dictionary = {} ## name -> substance as last read from or written to disk
@@ -71,6 +78,84 @@ func texts() -> PackedStringArray:
 	for n in subs:
 		out.append(SubstanceSchema.to_toml(subs[n]))
 	return out
+
+
+## Points a cell shader at the shared look data. Views call this after each
+## change (the texture object can be replaced when substances are added).
+func setup_shader(mat: ShaderMaterial) -> void:
+	mat.set_shader_parameter("look", look_texture)
+	var cols: Array[Vector4] = []
+	for c in essence_colors:
+		cols.append(Vector4(c.r, c.g, c.b, 1.0))
+	mat.set_shader_parameter("essence_colors", cols)
+
+
+## The ramp actually drawn: the substance's colors, snapped to the project
+## palette if it is locked.
+func ramp_of(name: String) -> Array[Color]:
+	var out: Array[Color] = []
+	for s in get_value(name, "colors"):
+		out.append(Color.html(str(s)))
+	if out.is_empty():
+		out.append(Color.MAGENTA)
+	if bool(get_value(name, "palette_lock")) and not palette.is_empty():
+		for i in out.size():
+			out[i] = _nearest(out[i])
+	return out
+
+
+func _nearest(c: Color) -> Color:
+	var best := c
+	var bd := INF
+	for p in palette:
+		var d := Vector3(p.r - c.r, p.g - c.g, p.b - c.b).length_squared()
+		if d < bd:
+			bd = d
+			best = Color(p, c.a)
+	return best
+
+
+func _temp_byte(t: Variant) -> int:
+	if t == null:
+		return 0
+	return clampi(int(round((float(t) + 50.0) * 255.0 / 1550.0)), 1, 255)
+
+
+func _build_look() -> void:
+	var rows := 1
+	for n in subs:
+		rows = maxi(rows, int(subs[n].get("id", 0)) + 1)
+	var img := Image.create(LOOK_COLUMNS, rows, false, Image.FORMAT_RGBA8)
+	var by_id := {}
+	for n in subs:
+		by_id[int(subs[n].get("id", 0))] = n
+	for id in rows:
+		var n: String = by_id.get(id, by_id.get(0, ""))
+		if n.is_empty():
+			continue
+		var ramp := ramp_of(n)
+		ramp.resize(mini(ramp.size(), 8))
+		for i in 8:
+			img.set_pixel(i, id, ramp[mini(i, ramp.size() - 1)])
+		var g := func(k: String) -> Variant: return get_value(n, k)
+		var b8 := func(v: float) -> float: return clampf(v, 0.0, 255.0) / 255.0
+		img.set_pixel(8, id, Color(b8.call(ramp.size()), b8.call(SubstanceSchema.GRAINS.find(str(g.call("grain")))),
+			b8.call(int(g.call("grain_scale"))), 1.0 / 255.0 if str(g.call("grain_sticks")) == "world" else 0.0))
+		img.set_pixel(9, id, Color(b8.call(int(g.call("top_highlight"))), b8.call(int(g.call("edge_darken"))),
+			1.0 / 255.0 if bool(g.call("outline")) else 0.0, b8.call(int(g.call("depth_darken")))))
+		img.set_pixel(10, id, Color(clampf(float(g.call("glow")), 0, 1), clampf(float(g.call("flicker")) / 3.0, 0, 1),
+			b8.call(float(g.call("flicker_speed")) * 10.0), 1.0 if bool(g.call("quantize")) else 0.0))
+		var gc := str(g.call("glow_color"))
+		img.set_pixel(11, id, Color(Color.html(gc), 1.0) if not gc.is_empty() else Color(0, 0, 0, 0))
+		img.set_pixel(12, id, Color(b8.call(_temp_byte(g.call("incandescent_from")) if bool(g.call("incandescent")) else 0),
+			b8.call(_temp_byte(g.call("frost_below"))), b8.call(_temp_byte(g.call("shimmer_above"))), b8.call(int(g.call("depth_cells")))))
+		img.set_pixel(13, id, Color(clampf(float(g.call("sparkle")), 0, 1), clampf(float(g.call("bubbles")), 0, 1),
+			clampf(float(g.call("essence_tint")), 0, 1), clampf(float(g.call("relief")), 0, 1)))
+		img.set_pixel(14, id, Color(b8.call(SubstanceSchema.PHASES.find(str(g.call("phase"))) + 1), 0, 0, 0))
+	if look_texture == null or look_texture.get_height() != rows:
+		look_texture = ImageTexture.create_from_image(img)
+	else:
+		look_texture.update(img)
 
 
 func _apply_all() -> void:
@@ -299,6 +384,7 @@ func _restore(s: Dictionary) -> void:
 
 
 func _changed(origin: Object) -> void:
+	_build_look()
 	_apply_all()
 	changed.emit(origin)
 
@@ -369,6 +455,7 @@ func reload_from_disk() -> void:
 		_read_substance(file)
 	_read_reactions()
 	_read_essences()
+	_read_palette()
 	_undo.clear()
 	_redo.clear()
 	_changed(null)
@@ -437,6 +524,18 @@ func _read_essences() -> void:
 		var n: Array = parsed.data.names
 		for i in mini(4, n.size()):
 			essence_names[i] = str(n[i])
+	if parsed.ok and parsed.data.get("colors") is Array:
+		var c: Array = parsed.data.colors
+		for i in mini(4, c.size()):
+			essence_colors[i] = Color.html(str(c[i]))
+
+
+func _read_palette() -> void:
+	palette.clear()
+	var parsed := _parser.parse_toml(FileAccess.get_file_as_string(PALETTE_PATH))
+	if parsed.ok and parsed.data.get("colors") is Array:
+		for c in parsed.data.colors:
+			palette.append(Color.html(str(c)))
 
 
 ## Picks up files changed by hand (or by git) while running.

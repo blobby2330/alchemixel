@@ -1,0 +1,11 @@
+# The project palette. Substances with palette_lock = true snap their ramps to
+# the nearest of these colors. Placeholder programmer palette: the art pass
+# replaces it.
+colors = [
+	"#140f0c", "#2a1f19", "#45332a", "#66503f", "#8c7358", "#b59a76", "#dcc6a0", "#f4ead2",
+	"#1d2433", "#2e3d5a", "#3f6190", "#5d8cc4", "#93c0e8", "#cfe6f5",
+	"#1f3324", "#2f5a35", "#4f8a43", "#86b85a", "#c4df8a",
+	"#3a1616", "#6e2420", "#a83a24", "#d9642e", "#f29a3e", "#fbd06b", "#fff3b8",
+	"#2b1a3a", "#4d2f66", "#7c4f9e", "#b083d1", "#ddc2f0",
+	"#5a5a5a", "#9a9a9a",
+]
