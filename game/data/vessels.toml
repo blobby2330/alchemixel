@@ -1,0 +1,54 @@
+# Alchemixel vessels. Edit while the game runs: the sandbox reloads this file
+# when it changes (or press R). Feel changes apply at once; new or changed
+# vessel types apply to vessels spawned afterwards.
+#
+# A vessel mask is a PNG drawn at 1 pixel = 1 cell:
+#   opaque white (or any light colour) = glass wall
+#   transparent                        = nothing
+#   opaque blue (optional)             = inside, where contents are carried.
+#     Leave it out and the inside is found automatically: any cell with wall
+#     to its left, right and below it (in the upright vessel). Paint it blue
+#     for shapes where that guess is wrong, like a retort's sideways neck.
+# Keep walls at least 2 pixels thick so liquid cannot slip through when the
+# vessel is rotated.
+
+# Units are cells and sim ticks (60 per second).
+[feel]
+gravity = 0.2          # how fast dropped vessels fall; also the contents' gravity
+follow = 0.35          # held: fraction of the way to the mouse covered per tick
+max_speed = 5.0        # held: cells per tick
+max_accel = 0.6        # held: cells per tick^2. Lower = heavier, gentler hand
+tilt_follow = 0.25     # held: fraction of the way to the target angle per tick
+tilt_speed = 4.0       # held: max degrees per tick
+slosh_gain = 1.0       # how much the vessel's acceleration tips its contents
+slosh_freq = 1.0       # multiplies the slosh frequency (natural one from width)
+slosh_damping = 0.2    # 0..1. Lower = contents keep sloshing longer
+throw_scale = 1.0      # how much of the hand's velocity a released vessel keeps
+ground_friction = 0.7  # velocity kept when a dropped vessel lands
+topple_accel = 0.004   # radians/tick^2 when it overhangs its support
+
+# Spawn with the number keys, in this order.
+[[vessel]]
+name = "beaker"
+mask = "vessels/beaker.png"
+material = "glass"
+
+[[vessel]]
+name = "test tube"
+mask = "vessels/test_tube.png"
+material = "glass"
+
+[[vessel]]
+name = "erlenmeyer flask"
+mask = "vessels/erlenmeyer.png"
+material = "glass"
+
+[[vessel]]
+name = "round flask"
+mask = "vessels/round_flask.png"
+material = "glass"
+
+[[vessel]]
+name = "ladle"
+mask = "vessels/ladle.png"
+material = "stone"

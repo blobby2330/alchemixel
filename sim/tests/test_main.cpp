@@ -3,6 +3,7 @@
 #include "alx/world.h"
 
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -55,6 +56,56 @@ static MatId id(const World &w, const char *name) {
 
 static void run(World &w, int ticks) {
 	for (int i = 0; i < ticks; i++) w.step();
+}
+
+// An open-topped beaker mask: 2-pixel glass walls, w x h.
+static VesselShape beaker_shape(int w, int h) {
+	std::vector<uint8_t> rgba(size_t(w) * h * 4, 0);
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++) {
+			bool wall = x < 2 || x >= w - 2 || y >= h - 2;
+			if (!wall) continue;
+			uint8_t *p = &rgba[(size_t(y) * w + x) * 4];
+			p[0] = p[1] = p[2] = p[3] = 255;
+		}
+	VesselShape s;
+	std::string err;
+	s.from_rgba(rgba.data(), w, h, err);
+	return s;
+}
+
+static int count_inside(const World &w, int id, MatId m) {
+	(void)id;
+	VesselInfo info;
+	w.vessel_info(id, info);
+	int n = 0;
+	// The beaker's inside: cells within the rotated mask bounds that hold m and
+	// are not walls. Approximate with a box around the centroid.
+	int r = int(std::max(info.w, info.h));
+	for (int y = int(info.y) - r; y <= int(info.y) + r; y++)
+		for (int x = int(info.x) - r; x <= int(info.x) + r; x++)
+			if (w.vessel_at(x, y) == id && w.material_at(x, y) == m) n++;
+	return n;
+}
+
+static void hold_move(World &w, int id, float tx, float ty, float angle, int ticks) {
+	for (int i = 0; i < ticks; i++) {
+		w.set_vessel_target(id, tx, ty, angle);
+		w.step();
+	}
+}
+
+// Moves the hand steadily from where the grab point is now, like a mouse.
+static void hold_glide(World &w, int id, float tx, float ty, int ticks, int settle = 60) {
+	VesselInfo info;
+	w.vessel_info(id, info);
+	for (int i = 1; i <= ticks; i++) {
+		float k = float(i) / float(ticks);
+		k = k * k * (3.0f - 2.0f * k);
+		w.set_vessel_target(id, info.grab_x + (tx - info.grab_x) * k, info.grab_y + (ty - info.grab_y) * k, info.angle);
+		w.step();
+	}
+	hold_move(w, id, tx, ty, info.angle, settle);
 }
 
 struct Test {
@@ -181,6 +232,129 @@ int main() {
 			 w->step();
 			 CHECK(w->last_stats().awake_chunks == 0);
 			 CHECK(w->last_stats().hot_chunks == 0);
+		 } },
+		{ "vessel shape finds its inside", [] {
+			 VesselShape s = beaker_shape(20, 30);
+			 CHECK(s.inside_count == 16 * 28);
+			 CHECK(s.at(10, 10) == kVesselInside);
+			 CHECK(s.at(0, 10) == kVesselWall);
+			 CHECK(s.at(10, 29) == kVesselWall);
+		 } },
+		{ "dropped vessel lands on the floor", [] {
+			 auto w = make_world();
+			 MatId glass = id(*w, "glass");
+			 int v = w->add_vessel(beaker_shape(20, 30), glass, 100, 40);
+			 CHECK(v >= 0);
+			 run(*w, 200);
+			 VesselInfo info;
+			 CHECK(w->vessel_info(v, info));
+			 CHECK(info.resting);
+			 CHECK(w->material_at(100, 127) == glass);   // bottom wall on the last row
+			 CHECK(std::fabs(info.angle) < 1e-6);
+			 CHECK(w->count(glass) > 0);
+			 w->step();
+			 std::printf("    awake %d hot %d sloshing %d\n", w->last_stats().awake_chunks, w->last_stats().hot_chunks, int(info.sloshing));
+			 CHECK(w->last_stats().awake_chunks == 0);   // and goes to sleep
+		 } },
+		{ "carried water stays in the vessel", [] {
+			 auto w = make_world();
+			 MatId glass = id(*w, "glass"), water = id(*w, "water");
+			 int v = w->add_vessel(beaker_shape(24, 30), glass, 100, 112);
+			 run(*w, 60);
+			 for (int y = 105; y < 125; y++)
+				 for (int x = 92; x < 108; x++) w->set_cell(x, y, water);
+			 run(*w, 120);
+			 int n = w->count(water);
+			 int in0 = count_inside(*w, v, water);
+			 CHECK(in0 == n);
+			 VesselInfo info;
+			 w->vessel_info(v, info);
+			 w->grab_vessel(v, info.x, info.y - 10);
+			 // Lift it, carry it sideways, put it back down, gently.
+			 hold_glide(*w, v, info.x, info.y - 50, 60);
+			 hold_glide(*w, v, info.x + 60, info.y - 50, 90);
+			 hold_glide(*w, v, info.x + 60, info.y - 8, 60);
+			 std::printf("    inside before drop %d of %d\n", count_inside(*w, v, water), n);
+			 w->release_vessel(v);
+			 run(*w, 200);
+			 std::printf("    inside after %d of %d\n", count_inside(*w, v, water), n);
+			 CHECK(w->count(water) == n);
+			 CHECK(w->vessel_lost_cells() == 0);
+			 CHECK(count_inside(*w, v, water) >= n * 9 / 10);
+		 } },
+		{ "tilting a vessel pours it out", [] {
+			 auto w = make_world();
+			 MatId glass = id(*w, "glass"), water = id(*w, "water");
+			 int v = w->add_vessel(beaker_shape(24, 30), glass, 100, 112);
+			 run(*w, 60);
+			 for (int y = 105; y < 125; y++)
+				 for (int x = 92; x < 108; x++) w->set_cell(x, y, water);
+			 run(*w, 120);
+			 int n = w->count(water);
+			 VesselInfo info;
+			 w->vessel_info(v, info);
+			 w->grab_vessel(v, info.x, info.y - 12);
+			 hold_move(*w, v, info.x, info.y - 50, 0, 60);
+			 hold_move(*w, v, info.x, info.y - 50, 2.2f, 400);
+			 CHECK(w->count(water) == n);
+			 CHECK(w->vessel_lost_cells() == 0);
+			 CHECK(count_inside(*w, v, water) < n / 4);
+		 } },
+		{ "dipping a vessel in a basin scoops water", [] {
+			 auto w = make_world(256, 192);
+			 MatId glass = id(*w, "glass"), water = id(*w, "water"), stone = id(*w, "stone");
+			 // Stone basin x 40..160, water 50 deep.
+			 for (int y = 120; y < 192; y++) { for (int t = 0; t < 3; t++) { w->set_cell(40 + t, y, stone); w->set_cell(160 - t, y, stone); } }
+			 for (int y = 140; y < 192; y++)
+				 for (int x = 43; x < 158; x++) w->set_cell(x, y, water);
+			 int v = w->add_vessel(beaker_shape(20, 26), glass, 200, 120);
+			 run(*w, 100);
+			 int n = w->count(water);
+			 VesselInfo info;
+			 w->vessel_info(v, info);
+			 w->grab_vessel(v, info.x, info.y - 10);
+			 hold_move(*w, v, info.x, 90, 0, 60);        // up
+			 hold_move(*w, v, 100, 90, 0, 120);          // over the basin
+			 hold_move(*w, v, 100, 165, 0, 200);         // down, rim under the surface
+			 hold_move(*w, v, 100, 80, 0, 150);          // and out
+			 CHECK(w->count(water) == n);
+			 CHECK(w->vessel_lost_cells() == 0);
+			 int scooped = count_inside(*w, v, water);
+			 std::printf("    scooped %d cells\n", scooped);
+			 CHECK(scooped > 200);
+		 } },
+		{ "vessel cannot be pushed through stone", [] {
+			 auto w = make_world();
+			 MatId glass = id(*w, "glass"), stone = id(*w, "stone");
+			 for (int y = 0; y < 128; y++) for (int x = 150; x < 156; x++) w->set_cell(x, y, stone);
+			 int v = w->add_vessel(beaker_shape(20, 30), glass, 100, 60);
+			 VesselInfo info;
+			 w->vessel_info(v, info);
+			 w->grab_vessel(v, info.x, info.y);
+			 hold_move(*w, v, 220, 60, 0, 200);
+			 w->vessel_info(v, info);
+			 CHECK(info.x < 150);
+			 CHECK(w->count(stone) == 6 * 128);
+		 } },
+		{ "jerking a vessel sloshes its contents", [] {
+			 auto w = make_world();
+			 MatId glass = id(*w, "glass"), water = id(*w, "water");
+			 int v = w->add_vessel(beaker_shape(40, 30), glass, 100, 112);
+			 run(*w, 60);
+			 for (int y = 112; y < 125; y++)
+				 for (int x = 82; x < 118; x++) w->set_cell(x, y, water);
+			 run(*w, 150);
+			 VesselInfo info;
+			 w->vessel_info(v, info);
+			 w->grab_vessel(v, info.x, info.y);
+			 hold_move(*w, v, info.x + 60, info.y - 30, 0, 12);
+			 VesselInfo now;
+			 w->vessel_info(v, now);
+			 CHECK(now.sloshing);
+			 CHECK(std::fabs(now.gravity_x) > 0.01f);
+			 hold_move(*w, v, info.x + 60, info.y - 30, 0, 600);
+			 w->vessel_info(v, now);
+			 CHECK(!now.sloshing);   // and settles again
 		 } },
 	};
 

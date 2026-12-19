@@ -56,6 +56,10 @@ World::World(int width, int height, unsigned threads) :
 	seed_.resize(n);
 	stamp_.assign(n, 0);
 	ess_.assign(n, Essences{});
+	fx_.assign(n, 0);
+	fy_.assign(n, 0);
+	owner_.assign(n, 0);
+	region_.assign(n, 0);
 	for (size_t i = 0; i < n; i++) seed_[i] = uint8_t(hash32(uint32_t(i)));
 }
 
@@ -116,6 +120,8 @@ void World::init_cell(size_t i, MatId m, float temperature) {
 	temp_[i] = temperature;
 	temp_next_[i] = temperature;
 	ess_[i] = M.essences;
+	fx_[i] = 0;
+	fy_[i] = 0;
 	uint32_t h = hash32(uint32_t(i) ^ uint32_t(tick_ * 2654435761u));
 	life_[i] = M.lifetime > 0 ? uint8_t(std::max(1, M.lifetime - int(h % unsigned(M.lifetime / 3 + 1)))) : 0;
 }
@@ -161,6 +167,12 @@ void World::heat_circle(int cx, int cy, int radius, float delta) {
 }
 
 void World::clear() {
+	vessels_.clear();
+	for (auto &g : region_grav_) g = RegionGravity{};
+	std::fill(owner_.begin(), owner_.end(), 0);
+	std::fill(region_.begin(), region_.end(), 0);
+	std::fill(fx_.begin(), fx_.end(), 0);
+	std::fill(fy_.begin(), fy_.end(), 0);
 	std::fill(mat_.begin(), mat_.end(), kEmpty);
 	std::fill(temp_.begin(), temp_.end(), ambient_temp);
 	std::fill(temp_next_.begin(), temp_next_.end(), ambient_temp);
@@ -204,6 +216,12 @@ void World::step() {
 	tick_++;
 	const int n_chunks = cw_ * ch_;
 	stats_ = StepStats{};
+
+	// Vessels move first (single-threaded): their walls and carried contents
+	// are in place before cells update, and the cells they touch wake up.
+	auto tv = Clock::now();
+	update_vessels();
+	stats_.vessel_ms = ms_since(tv);
 
 	// Promote next-tick dirty rects to this tick.
 	for (int i = 0; i < n_chunks; i++) {
@@ -309,6 +327,8 @@ void World::swap_cells(size_t a, size_t b) {
 	std::swap(life_[a], life_[b]);
 	std::swap(seed_[a], seed_[b]);
 	std::swap(ess_[a], ess_[b]);
+	std::swap(fx_[a], fx_[b]);
+	std::swap(fy_[a], fy_[b]);
 }
 
 // Moves the cell at (x, y) to (nx, ny) by swapping. nx must already be wrapped.
@@ -446,12 +466,13 @@ void World::update_cell(int x, int y, uint32_t &rng) {
 
 	if (!M.moves()) return;
 
-	// Movement. Direction of "fall": down for powders/liquids and heavy gases.
+	// Movement. Cells fall along gravity: straight down in the open world, or
+	// along the apparent gravity of a sloshing vessel they are inside. Light
+	// gases "fall" upwards.
 	const float air_density = mats_[kEmpty].density;
-	int fall = 1;
-	if (M.phase == Phase::Gas && M.density < air_density) fall = -1;
+	const bool light_gas = M.phase == Phase::Gas && M.density < air_density;
 
-	auto displaceable = [&](int tx, int ty, int dy) -> bool {
+	auto displaceable = [&](int tx, int ty, bool along) -> bool {
 		if (ty < 0 || ty >= h_) return false;
 		MatId t = mat_[idx(tx, ty)];
 		if (t == kEmpty) return true;
@@ -459,28 +480,64 @@ void World::update_cell(int x, int y, uint32_t &rng) {
 		const Material &Tm = mats_[t];
 		if (Tm.phase == Phase::Solid || Tm.phase == Phase::Powder) return false;
 		if (stamp_[idx(tx, ty)] == stamp) return false;
-		if (dy > 0) {
-			if (M.density <= Tm.density) return false;
-			// Liquids settle through each other gradually.
-			return Tm.phase == Phase::Gas || rand01(rng) < 0.25f;
+		if (along) {
+			if (!light_gas) {
+				if (M.density <= Tm.density) return false;
+				// Liquids settle through each other gradually.
+				return Tm.phase == Phase::Gas || rand01(rng) < 0.25f;
+			}
+			return M.density < Tm.density && (Tm.phase == Phase::Gas || rand01(rng) < 0.35f);
 		}
-		if (dy < 0) return M.density < Tm.density && (Tm.phase == Phase::Gas || rand01(rng) < 0.35f);
 		return M.phase == Phase::Liquid && Tm.phase == Phase::Gas;
 	};
 
 	const int dir = (next_rand(rng) & 1) ? 1 : -1;
-	const int ny = y + fall;
+	// Fall direction, the two diagonals and the two sideways directions.
+	int fdx, fdy, d1x, d1y, d2x, d2y, s1x, s1y, s2x, s2y;
+	const uint8_t reg = region_[i];
+	if (reg != 0 && region_grav_[reg].active) {
+		static const int D8x[8] = { 1, 1, 0, -1, -1, -1, 0, 1 };
+		static const int D8y[8] = { 0, 1, 1, 1, 0, -1, -1, -1 };
+		const RegionGravity &g = region_grav_[reg];
+		wake(x, y); // sloshing contents keep moving
+		// Weaker apparent gravity (a falling vessel) moves contents less often.
+		float strength = std::sqrt(g.gx * g.gx + g.gy * g.gy) / std::max(1e-6f, vessel_feel.gravity);
+		if (strength < 1.0f && rand01(rng) >= strength) return;
+		float ang = std::atan2(g.gy, g.gx);
+		if (light_gas) ang += 3.14159265f;
+		// Dither between the two nearest of the 8 directions so the average
+		// motion follows the exact angle.
+		float oct = ang * (4.0f / 3.14159265f);
+		float lo = std::floor(oct);
+		int k = (int(lo) + (rand01(rng) < oct - lo ? 1 : 0)) & 7;
+		fdx = D8x[k]; fdy = D8y[k];
+		d1x = D8x[(k + dir) & 7]; d1y = D8y[(k + dir) & 7];
+		d2x = D8x[(k - dir) & 7]; d2y = D8y[(k - dir) & 7];
+		s1x = D8x[(k + 2 * dir) & 7]; s1y = D8y[(k + 2 * dir) & 7];
+		s2x = D8x[(k - 2 * dir) & 7]; s2y = D8y[(k - 2 * dir) & 7];
+	} else {
+		const int fall = light_gas ? -1 : 1;
+		fdx = 0; fdy = fall;
+		d1x = dir; d1y = fall;
+		d2x = -dir; d2y = fall;
+		s1x = dir; s1y = 0;
+		s2x = -dir; s2y = 0;
+	}
 
-	// Straight down (or up for light gases).
-	if (displaceable(x, ny, fall)) {
-		try_move(x, y, x, ny);
-		return;
+	// Along gravity.
+	{
+		int tx = wrap_x(x + fdx), ty = y + fdy;
+		if (displaceable(tx, ty, true)) {
+			try_move(x, y, tx, ty);
+			return;
+		}
 	}
 	// Diagonals.
 	{
-		int ax = wrap_x(x + dir), bx2 = wrap_x(x - dir);
-		if (displaceable(ax, ny, fall)) { try_move(x, y, ax, ny); return; }
-		if (displaceable(bx2, ny, fall)) { try_move(x, y, bx2, ny); return; }
+		int ax = wrap_x(x + d1x), ay = y + d1y;
+		if (displaceable(ax, ay, true)) { try_move(x, y, ax, ay); return; }
+		int bx2 = wrap_x(x + d2x), by2 = y + d2y;
+		if (displaceable(bx2, by2, true)) { try_move(x, y, bx2, by2); return; }
 	}
 	if (M.phase == Phase::Powder) return;
 
@@ -491,18 +548,19 @@ void World::update_cell(int x, int y, uint32_t &rng) {
 	}
 	const int reach = std::min(M.dispersion, kMaxReach);
 	for (int side = 0; side < 2; side++) {
-		int d = side == 0 ? dir : -dir;
+		const int sx = side == 0 ? s1x : s2x, sy = side == 0 ? s1y : s2y;
 		int best = 0;
 		for (int s = 1; s <= reach; s++) {
-			int tx = wrap_x(x + d * s);
-			MatId t = mat_[idx(tx, y)];
+			int tx = wrap_x(x + sx * s), ty = y + sy * s;
+			if (ty < 0 || ty >= h_) break;
+			MatId t = mat_[idx(tx, ty)];
 			if (t != kEmpty && !(M.phase == Phase::Liquid && mats_[t].phase == Phase::Gas)) break;
 			best = s;
 			// Stop early above a hole so liquid pours instead of skating over it.
-			if (displaceable(tx, ny, fall)) break;
+			if (displaceable(wrap_x(tx + fdx), ty + fdy, true)) break;
 		}
 		if (best > 0) {
-			try_move(x, y, wrap_x(x + d * best), y);
+			try_move(x, y, wrap_x(x + sx * best), y + sy * best);
 			return;
 		}
 	}

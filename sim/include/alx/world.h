@@ -4,6 +4,7 @@
 
 #include "alx/material.h"
 #include "alx/thread_pool.h"
+#include "alx/vessel.h"
 
 #include <atomic>
 #include <cstdint>
@@ -33,6 +34,7 @@ struct StepStats {
 	int hot_chunks = 0;
 	double move_ms = 0.0;
 	double heat_ms = 0.0;
+	double vessel_ms = 0.0;
 };
 
 class World {
@@ -76,12 +78,79 @@ public:
 	// seed, temperature (-50..1500 C mapped to 0..255). x0 wraps.
 	void write_render_data(int x0, int y0, int w, int h, uint8_t *out) const;
 
+	// ---------------------------------------------------------- vessels
+	// See vessel.h. Ids are small integers, reused after removal.
+	VesselFeel vessel_feel;
+
+	// Adds a vessel whose wall centroid sits at (x, y). If that spot is
+	// blocked it is moved up until it fits. Returns the id, or -1 if the
+	// shape is empty or 255 vessels already exist.
+	int add_vessel(const VesselShape &shape, MatId wall_material, float x, float y);
+	// Removes the walls; whatever was inside stays (and spills).
+	void remove_vessel(int id);
+	void clear_vessels();
+	// The vessel whose wall or inside covers the cell, or -1.
+	int vessel_at(int x, int y) const;
+	// Picks the vessel up by the world point (wx, wy).
+	void grab_vessel(int id, float wx, float wy);
+	// Where the held vessel's grab point should go, and its target angle (radians).
+	void set_vessel_target(int id, float wx, float wy, float angle);
+	void release_vessel(int id);
+	bool vessel_info(int id, VesselInfo &out) const;
+	std::vector<int> vessel_ids() const;
+	// Cells that vessel moves could not find room for and deleted (should stay 0).
+	int vessel_lost_cells() const { return vessel_lost_; }
+
 	// 1 byte per chunk: bit0 awake (moving), bit1 hot (heat flowing).
 	int chunks_x() const { return cw_; }
 	int chunks_y() const { return ch_; }
 	void write_chunk_activity(uint8_t *out) const;
 
 private:
+	struct Pose {
+		double x = 0, y = 0; // world position of the shape's centroid (x unwrapped)
+		double a = 0;        // angle, radians
+	};
+
+	struct Vessel {
+		bool alive = false;
+		VesselShape shape;
+		MatId wall_mat = kEmpty;
+		Pose pose;
+		Pose stamped_pose;
+		bool stamped = false;
+		double vx = 0, vy = 0, av = 0; // per tick
+		bool held = false;
+		float grab_lx = 0, grab_ly = 0; // grab point, local mask coords
+		double tx = 0, ty = 0, ta = 0;   // hand target
+		bool resting = false;
+		int rest_check = 0;
+		double hist_x[2] = { 0, 0 }, hist_y[2] = { 0, 0 };
+		int hist_n = 0;
+		float qx = 0, qy = 0, qvx = 0, qvy = 0; // apparent gravity and its rate (slosh spring)
+		bool sloshing = false;
+		std::vector<float> wall_temp;       // per mask pixel
+		std::vector<uint32_t> wall_cells;   // world cell indices stamped as walls
+		std::vector<uint32_t> wall_local;   // matching mask pixel index
+		std::vector<uint32_t> inside_cells; // world cells marked inside
+		int contents = 0;
+	};
+
+	// Apparent gravity for cells inside each vessel (index = vessel id + 1).
+	struct RegionGravity {
+		bool active = false;
+		float gx = 0, gy = 0;
+	};
+
+	// A lifted cell: everything that moves with it.
+	struct CellData {
+		MatId mat;
+		float temp;
+		uint8_t life, seed;
+		Essences ess;
+		int8_t fx, fy;
+	};
+
 	struct Chunk {
 		// Dirty rect for this tick (inclusive, chunk-local). Empty if min > max.
 		int x0 = 0, y0 = 0, x1 = -1, y1 = -1;
@@ -106,6 +175,24 @@ private:
 	void change_material(int x, int y, MatId into);
 	void heat_chunk(int cx, int cy);
 
+	// Vessels (vessels.cpp)
+	void update_vessels();
+	void update_vessel(int id, Vessel &v);
+	void advance_vessel(int id, Vessel &v, double dx, double dy, double da, bool pivot_grab,
+			double pivot_x, double pivot_y, bool &hit_x, bool &hit_y, bool &hit_a);
+	bool vessel_blocked(int id, const Vessel &v, const Pose &p) const;
+	bool vessel_supported(int id, const Vessel &v, const Pose &p, double *min_x, double *max_x, double *cy) const;
+	void raster_vessel(const Vessel &v, const Pose &p, std::vector<uint32_t> *walls,
+			std::vector<uint32_t> *wall_local, std::vector<uint32_t> *inside) const;
+	void restamp_vessel(int id, Vessel &v);
+	void unstamp_vessel(int id, Vessel &v);
+	void place_displaced(int id, std::vector<CellData> &cells, std::vector<uint32_t> &origins);
+	CellData read_cell(size_t i) const;
+	void write_cell(size_t i, const CellData &d);
+	void clear_cell(size_t i);
+	double wrap_dx(double dx) const;
+	void wake_box(double x, double y, double r);
+
 	int w_, h_, cw_, ch_;
 	uint64_t tick_ = 0;
 	MaterialTable mats_;
@@ -121,6 +208,15 @@ private:
 	std::vector<uint8_t> seed_;
 	std::vector<uint8_t> stamp_; // tick stamp of the last move, so a cell moves once per tick
 	std::vector<Essences> ess_;
+	std::vector<int8_t> fx_, fy_;    // sub-cell offset (1/256 cell) so carried cells move smoothly
+	std::vector<uint8_t> owner_;     // vessel id + 1 for stamped wall cells (positional)
+	std::vector<uint8_t> region_;    // vessel id + 1 for cells inside a vessel (positional)
+
+	std::vector<Vessel> vessels_;
+	RegionGravity region_grav_[256];
+	int vessel_lost_ = 0;
+	std::vector<int> bfs_seen_; // scratch, tick stamp per cell
+	int bfs_stamp_ = 0;
 
 	StepStats stats_;
 };

@@ -2,8 +2,9 @@ extends Control
 ## Developer sandbox for the falling-sand sim.
 ##
 ## Paint materials, heat and cool, pan around the ring, inspect cells and
-## watch which chunks are awake. Edit res://data/materials.toml while this
-## runs: it reloads automatically.
+## watch which chunks are awake. Grab vessels with the mouse to carry, swirl,
+## tilt and pour them. Edit res://data/materials.toml and
+## res://data/vessels.toml while this runs: they reload automatically.
 
 const VIEW_W := 480 ## internal view in cells; 1 cell = 1 art pixel
 const VIEW_H := 270
@@ -13,6 +14,9 @@ const TICK_HZ := 60.0
 const MAX_TICKS_PER_FRAME := 4
 const PAN_SPEED := 240.0 ## cells per second
 const MATERIALS_PATH := "res://data/materials.toml"
+const VESSELS_PATH := "res://data/vessels.toml"
+const TILT_KEY_SPEED := 150.0 ## degrees per second with Q / E
+const TILT_WHEEL_STEP := 12.0 ## degrees per wheel notch while holding
 const TOOL_HEAT := -2
 const TOOL_COOL := -3
 
@@ -47,12 +51,22 @@ var reload_check := 0.0
 var materials_error := ""
 var shader_time := 0.0
 
+var vessel_types: Array = [] ## [{name, mask, material}] from vessels.toml
+var vessel_masks: Array[Image] = []
+var vessels_mtime := 0
+var vessels_error := ""
+var held_vessel := -1
+var held_angle := 0.0
+var hover_vessel := -1
+var grab_stroke := false ## the current left press started on a vessel: do not paint
+
 
 func _ready() -> void:
 	sim = SimWorld.new()
 	sim.create(WORLD_W, WORLD_H, 0)
 	_build_ui()
 	_load_materials()
+	_load_vessels()
 	_build_workbench()
 	cam_y = WORLD_H - VIEW_H
 	get_viewport().size_changed.connect(_layout)
@@ -105,8 +119,8 @@ func _build_ui() -> void:
 	help_label = Label.new()
 	help_label.add_theme_color_override("font_shadow_color", Color.BLACK)
 	help_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.75))
-	help_label.text = "LMB paint   RMB erase   Shift+LMB fill empty only   wheel brush size\n" \
-		+ "A/D or arrows pan   W/S up/down   Space pause   . step   O overlay   R reload   X reset"
+	help_label.text = "LMB paint (or grab a vessel: drag to carry, wheel or Q/E to tilt, release to drop)   RMB erase   Shift+LMB fill empty only   wheel brush size\n" \
+		+ "1-9 spawn vessel   Del remove vessel   A/D or arrows pan   W/S up/down   Space pause   . step   O overlay   R reload   X reset"
 	add_child(help_label)
 
 
@@ -137,6 +151,47 @@ func _load_materials() -> void:
 	palette_tex = ImageTexture.create_from_image(sim.get_palette_image())
 	shader_mat.set_shader_parameter("palette", palette_tex)
 	_fill_material_list()
+
+
+func _load_vessels() -> void:
+	var text := FileAccess.get_file_as_string(VESSELS_PATH)
+	vessels_mtime = FileAccess.get_modified_time(VESSELS_PATH)
+	if text.is_empty():
+		vessels_error = "could not read " + VESSELS_PATH
+		return
+	var err := sim.load_vessel_config(text)
+	vessels_error = err
+	if not err.is_empty():
+		push_warning("vessels.toml: " + err)
+		return
+	vessel_types = sim.get_vessel_types()
+	vessel_masks.clear()
+	for t in vessel_types:
+		var img := _load_mask("res://" + str(t.mask))
+		if img == null:
+			vessels_error = "could not load mask " + str(t.mask)
+		vessel_masks.append(img)
+
+
+## Reads a mask PNG straight from disk so edits show up without a reimport
+## (falls back to the imported texture in exported builds).
+func _load_mask(path: String) -> Image:
+	var img := Image.load_from_file(ProjectSettings.globalize_path(path))
+	if img == null or img.is_empty():
+		var tex := load(path) as Texture2D
+		if tex == null:
+			return null
+		img = tex.get_image()
+	return img
+
+
+func spawn_vessel(type_index: int, x: float, y: float) -> int:
+	if type_index < 0 or type_index >= vessel_types.size() or vessel_masks[type_index] == null:
+		return -1
+	var mat := sim.find_material(str(vessel_types[type_index].material))
+	if mat < 0:
+		mat = sim.find_material("glass")
+	return sim.add_vessel(vessel_masks[type_index], mat, x, y)
 
 
 func _fill_material_list() -> void:
@@ -177,24 +232,45 @@ func _build_workbench() -> void:
 		for x in range(leg_x, leg_x + 8):
 			for y in range(bench_y + 6, WORLD_H - 8):
 				sim.paint(x, y, 0, wood)
-	# Beakers: open-topped glass U shapes, 2 cells thick.
-	for b in [[100, 30, 40], [170, 24, 56], [240, 36, 30], [320, 20, 46]]:
-		var bx: int = b[0]
-		var bw: int = b[1]
-		var bh: int = b[2]
-		for y in range(bench_y - bh, bench_y):
-			for t in 2:
-				sim.paint(bx + t, y, 0, glass)
-				sim.paint(bx + bw - 1 - t, y, 0, glass)
-		for x in range(bx, bx + bw):
-			for t in 2:
-				sim.paint(x, bench_y - 1 - t, 0, glass)
+	# A stone basin of water to scoop from, and a heap of sand.
+	var water := sim.find_material("water")
+	var sand := sim.find_material("sand")
+	var tub_x0 := 72
+	var tub_x1 := 178
+	var tub_top := bench_y - 44
+	for y in range(tub_top, bench_y):
+		for t in 3:
+			sim.paint(tub_x0 + t, y, 0, stone)
+			sim.paint(tub_x1 - t, y, 0, stone)
+	for x in range(tub_x0, tub_x1 + 1):
+		for t in 3:
+			sim.paint(x, bench_y - 1 - t, 0, stone)
+	if water >= 0:
+		for y in range(tub_top + 8, bench_y - 3):
+			for x in range(tub_x0 + 3, tub_x1 - 2):
+				sim.paint(x, y, 0, water)
+	if sand >= 0: # on the floor, right of the bench
+		for i in 22:
+			var hw := 24 - i
+			for x in range(454 - hw, 454 + hw):
+				sim.paint(x, WORLD_H - 9 - i, 0, sand)
+	# One of each vessel along the bench.
+	var x := 190.0
+	for i in vessel_types.size():
+		var m := vessel_masks[i]
+		if m == null:
+			continue
+		var w := m.get_width()
+		var id := spawn_vessel(i, x + w * 0.5, bench_y - m.get_height() * 0.5 - 2)
+		if id >= 0:
+			x += w + 8
 
 
 # ------------------------------------------------------------------ loop
 
 func _process(delta: float) -> void:
 	_handle_pan(delta)
+	_handle_vessel(delta)
 	_handle_painting()
 
 	if not paused:
@@ -215,6 +291,8 @@ func _process(delta: float) -> void:
 		reload_check = 0.0
 		if FileAccess.get_modified_time(MATERIALS_PATH) != materials_mtime:
 			_load_materials()
+		if FileAccess.get_modified_time(VESSELS_PATH) != vessels_mtime:
+			_load_vessels()
 
 	_upload_view()
 	shader_time += delta
@@ -248,6 +326,47 @@ func _handle_pan(delta: float) -> void:
 	cam_y = clampf(cam_y + dy * PAN_SPEED * delta, 0.0, float(WORLD_H - VIEW_H))
 
 
+## Mouse position in world cells, with sub-cell precision (x not wrapped).
+func _mouse_world() -> Vector2:
+	var local := (get_viewport().get_mouse_position() - view_origin) / float(pixel_scale)
+	return local + Vector2(cam_x, cam_y)
+
+
+func _handle_vessel(delta: float) -> void:
+	hover_vessel = -1
+	if held_vessel >= 0:
+		if not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or sim.get_vessel_info(held_vessel).is_empty():
+			sim.release_vessel(held_vessel)
+			held_vessel = -1
+		else:
+			if Input.is_physical_key_pressed(KEY_Q):
+				held_angle -= deg_to_rad(TILT_KEY_SPEED) * delta
+			if Input.is_physical_key_pressed(KEY_E):
+				held_angle += deg_to_rad(TILT_KEY_SPEED) * delta
+			var m := _mouse_world()
+			sim.set_vessel_target(held_vessel, m.x, m.y, held_angle)
+			hover_vessel = held_vessel
+			return
+	if _mouse_in_view() and not _mouse_over_ui():
+		var c := _mouse_cell()
+		hover_vessel = sim.vessel_at(c.x, c.y)
+
+
+func _try_grab() -> bool:
+	if not _mouse_in_view() or _mouse_over_ui():
+		return false
+	var c := _mouse_cell()
+	var id := sim.vessel_at(c.x, c.y)
+	if id < 0:
+		return false
+	var m := _mouse_world()
+	sim.grab_vessel(id, m.x, m.y)
+	held_vessel = id
+	held_angle = sim.get_vessel_info(id).angle
+	last_paint_cell = Vector2i(-99999, -99999)
+	return true
+
+
 func _mouse_cell() -> Vector2i:
 	var local := (get_viewport().get_mouse_position() - view_origin) / float(pixel_scale)
 	return Vector2i(int(floor(local.x + cam_x)), int(floor(local.y + cam_y)))
@@ -261,6 +380,8 @@ func _mouse_in_view() -> bool:
 func _handle_painting() -> void:
 	var lmb := Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
 	var rmb := Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
+	if held_vessel >= 0 or grab_stroke:
+		lmb = false
 	if (not lmb and not rmb) or not _mouse_in_view() or _mouse_over_ui():
 		last_paint_cell = Vector2i(-99999, -99999)
 		return
@@ -291,11 +412,22 @@ func _mouse_over_ui() -> bool:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		if event.pressed:
+			grab_stroke = _try_grab()
+		else:
+			grab_stroke = false
 	if event is InputEventMouseButton and event.pressed:
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
-			brush_radius = mini(brush_radius + 1, 40)
+			if held_vessel >= 0:
+				held_angle += deg_to_rad(TILT_WHEEL_STEP)
+			else:
+				brush_radius = mini(brush_radius + 1, 40)
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			brush_radius = maxi(brush_radius - 1, 0)
+			if held_vessel >= 0:
+				held_angle -= deg_to_rad(TILT_WHEEL_STEP)
+			else:
+				brush_radius = maxi(brush_radius - 1, 0)
 	elif event is InputEventKey and event.pressed and not event.echo:
 		match event.physical_keycode:
 			KEY_SPACE:
@@ -307,9 +439,22 @@ func _unhandled_input(event: InputEvent) -> void:
 				overlay_mode = (overlay_mode + 1) % 3
 			KEY_R:
 				_load_materials()
+				_load_vessels()
 			KEY_X:
+				held_vessel = -1
 				sim.clear()
 				_build_workbench()
+			KEY_DELETE, KEY_BACKSPACE:
+				if hover_vessel >= 0:
+					if hover_vessel == held_vessel:
+						held_vessel = -1
+					sim.remove_vessel(hover_vessel)
+					hover_vessel = -1
+			_:
+				var k: int = event.physical_keycode
+				if k >= KEY_1 and k <= KEY_9 and _mouse_in_view():
+					var m := _mouse_world()
+					spawn_vessel(k - KEY_1, m.x, m.y)
 
 
 # ------------------------------------------------------------------ display
@@ -323,23 +468,58 @@ func _update_labels() -> void:
 			lines.append("cell (%d, %d)  %s  [%s]" % [sim.wrap_x(c.x), c.y, info.material, info.phase])
 			lines.append("temp %.1f C   life %d   essences %s" % [info.temperature, info.life, str(info.essences)])
 			lines.append("chunk %s" % ("awake" if info.chunk_awake else "asleep"))
+	if hover_vessel >= 0:
+		var v := sim.get_vessel_info(hover_vessel)
+		if not v.is_empty():
+			var g: Vector2 = v.gravity
+			lines.append("vessel %d  angle %.0f deg  contents %d cells  %s%s" % [hover_vessel, rad_to_deg(v.angle), v.contents,
+				"held" if v.held else ("resting" if v.resting else "moving"),
+				("  sloshing (gravity tipped %.0f deg)" % rad_to_deg(atan2(g.x, g.y))) if v.sloshing else ""])
 	if not materials_error.is_empty():
 		lines.append("materials.toml error: " + materials_error)
+	if not vessels_error.is_empty():
+		lines.append("vessels.toml error: " + vessels_error)
 	info_label.text = "\n".join(lines)
-	info_label.add_theme_color_override("font_color", Color(1, 0.5, 0.5) if not materials_error.is_empty() else Color.WHITE)
+	var has_error := not materials_error.is_empty() or not vessels_error.is_empty()
+	info_label.add_theme_color_override("font_color", Color(1, 0.5, 0.5) if has_error else Color.WHITE)
 
 	var s := sim.get_stats()
 	var overlay_names := ["none", "temperature", "chunks"]
-	status_label.text = "tick %d   %s   sim %.2f ms (move %.2f, heat %.2f)   awake %d / hot %d of %d chunks   brush %d   overlay %s   %d fps" % [
+	var lost := sim.get_vessel_lost_cells()
+	status_label.text = "tick %d   %s   sim %.2f ms (move %.2f, heat %.2f, vessels %.2f)   awake %d / hot %d of %d chunks   vessels %d%s   brush %d   overlay %s   %d fps" % [
 		sim.get_tick(), "PAUSED" if paused else "running",
-		s.move_ms + s.heat_ms, s.move_ms, s.heat_ms,
-		s.awake_chunks, s.hot_chunks, s.total_chunks, brush_radius,
-		overlay_names[overlay_mode], Engine.get_frames_per_second()]
+		s.move_ms + s.heat_ms + s.vessel_ms, s.move_ms, s.heat_ms, s.vessel_ms,
+		s.awake_chunks, s.hot_chunks, s.total_chunks,
+		sim.get_vessel_ids().size(), ("  (%d cells lost!)" % lost) if lost > 0 else "",
+		brush_radius, overlay_names[overlay_mode], Engine.get_frames_per_second()]
+
+
+## Picks the copy of a wrapped world x that is nearest the view.
+func _near_view(x: float) -> float:
+	var mid := cam_x + VIEW_W * 0.5
+	return mid + wrapf(x - mid, -WORLD_W * 0.5, WORLD_W * 0.5)
 
 
 func _draw_overlay() -> void:
+	# Hovered or held vessel: a faint outline of its mask bounds, and the hand.
+	if hover_vessel >= 0:
+		var v := sim.get_vessel_info(hover_vessel)
+		if not v.is_empty():
+			var center := Vector2(v.x, v.y)
+			var rot := Transform2D(float(v.angle), Vector2.ZERO)
+			var corners: PackedVector2Array = []
+			for c in [Vector2(0, 0), Vector2(v.w, 0), Vector2(v.w, v.h), Vector2(0, v.h), Vector2(0, 0)]:
+				var p: Vector2 = center + rot * (c - Vector2(v.cx, v.cy))
+				p.x = _near_view(p.x)
+				corners.append(view_origin + (p - Vector2(cam_x, cam_y)) * pixel_scale)
+			var col := Color(1, 0.9, 0.5, 0.55) if v.held else Color(1, 1, 1, 0.25)
+			overlay_layer.draw_polyline(corners, col, 1.0)
+			if v.held:
+				var g := Vector2(v.grab_x, v.grab_y)
+				g.x = _near_view(g.x)
+				overlay_layer.draw_circle(view_origin + (g - Vector2(cam_x, cam_y)) * pixel_scale, 3.0, col)
 	# Brush outline.
-	if _mouse_in_view():
+	if held_vessel < 0 and hover_vessel < 0 and _mouse_in_view():
 		var c := _mouse_cell()
 		var center := view_origin + (Vector2(c) - Vector2(cam_x, cam_y) + Vector2(0.5, 0.5)) * pixel_scale
 		overlay_layer.draw_arc(center, (brush_radius + 0.5) * pixel_scale, 0, TAU, 32, Color(1, 1, 1, 0.5), 1.0)
