@@ -62,6 +62,11 @@ var grab_stroke := false ## the current left press started on a vessel: do not p
 
 
 func _ready() -> void:
+	# This root Control covers the whole window. With the default mouse filter
+	# (STOP) it would swallow every click and wheel event as GUI input, so
+	# _unhandled_input below would never see them. IGNORE lets them through;
+	# the material list still gets its own clicks.
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	sim = SimWorld.new()
 	sim.create(WORLD_W, WORLD_H, 0)
 	_build_ui()
