@@ -148,6 +148,20 @@ bool parse_material(const toml::table &t, Material &m, std::string &error) {
 	int64_t bd = 0; get(t, "burn_duration", bd); m.burn_duration = int(std::clamp<int64_t>(bd, 0, 255));
 	get_f(t, "burn_temp", m.burn_temp);
 
+	auto unit = [&](const char *key, float &out) {
+		get_f(t, key, out);
+		out = std::clamp(out, 0.0f, 1.0f);
+	};
+	unit("stickiness", m.stickiness);
+	unit("slick", m.slick);
+	unit("clumping", m.clumping);
+	unit("wet_clumping", m.wet_clumping);
+	unit("corrosion", m.corrosion);
+	unit("corrosion_cost", m.corrosion_cost);
+	unit("corrosion_resistance", m.corrosion_resistance);
+	get(t, "spent_into", m.spent_name);
+	get(t, "corroded_into", m.corroded_name);
+
 	int64_t life = 0; get(t, "lifetime", life); m.lifetime = int(std::clamp<int64_t>(life, 0, 255));
 	get(t, "decay_into", m.decay_name);
 	get(t, "fixed_temp", m.fixed_temp);
@@ -196,7 +210,8 @@ bool MaterialTable::finish(const void *reactions_arr, std::string &error) {
 		if (!m.present) continue;
 		if (!resolve(m, m.melt_name, m.melt_into) || !resolve(m, m.boil_name, m.boil_into) ||
 				!resolve(m, m.freeze_name, m.freeze_into) || !resolve(m, m.condense_name, m.condense_into) ||
-				!resolve(m, m.burn_name, m.burn_into) || !resolve(m, m.decay_name, m.decay_into)) {
+				!resolve(m, m.burn_name, m.burn_into) || !resolve(m, m.decay_name, m.decay_into) ||
+				!resolve(m, m.spent_name, m.spent_into) || !resolve(m, m.corroded_name, m.corroded_into)) {
 			return false;
 		}
 		if (m.flammable() && m.burn_into == kNoMat) m.burn_into = kEmpty;
