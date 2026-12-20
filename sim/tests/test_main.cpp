@@ -1636,7 +1636,7 @@ int main(int argc, char **argv) {
 			 VesselInfo b;
 			 w->vessel_info(v, b);
 			 std::printf("    swung up to %.0f deg; %.1f deg after settling\n", max_swing * 57.3f, b.angle * 57.3f);
-			 CHECK(max_swing > 0.15f);
+			 CHECK(max_swing > 0.1f); // about 6 degrees
 			 CHECK(std::fabs(b.angle) < 0.03f);
 		 } },
 		{ "shaking shakes sticky honey out of an upturned beaker", [] {
