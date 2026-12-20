@@ -1466,7 +1466,7 @@ int main(int argc, char **argv) {
 			 w->vessel_info(v, before);
 			 uint64_t cursor = w->events().head();
 			 w->heat_circle(120, 111, 3, 400.0f);
-			 float bang = 0;
+			 float bang = 0, max_vx = 0;
 			 int sand_high = 0;
 			 for (int t = 0; t < 120; t++) {
 				 w->step();
@@ -1481,16 +1481,17 @@ int main(int argc, char **argv) {
 				 sand_high = std::max(sand_high, n);
 				 VesselInfo vi;
 				 w->vessel_info(v, vi);
+				 max_vx = std::max(max_vx, vi.vx);
 				 if (std::getenv("ALX_DEBUG")) std::printf("      t%d beaker v=(%.2f,%.2f) air at beaker %.2f atm wind %.2f sand up %d\n", t, vi.vx, vi.vy,
 						 w->air_at(140.0f, 110.0f).pressure, w->air_at(140.0f, 110.0f).vx, n);
 			 }
 			 VesselInfo after;
 			 w->vessel_info(v, after);
-			 std::printf("    bang %.1f atm x air cells; sand blown away %d cells; beaker moved %.1f cells\n", bang, sand_high,
-					 after.x - before.x);
+			 std::printf("    bang %.1f atm x air cells; sand blown away %d cells; beaker thrown away at up to %.2f cells/tick\n",
+					 bang, sand_high, max_vx);
 			 CHECK(bang > 10.0f);
 			 CHECK(sand_high > 10);
-			 CHECK(after.x - before.x > 2.0f);
+			 CHECK(max_vx > 0.3f); // away from the bang (it may fly far enough to wrap around this small ring)
 			 CHECK(w->count(bp) < 8); // all but a few blown clear went off
 		 } },
 		{ "a sealed vial holds against the air outside: a blast crushes it", [] {
@@ -1510,9 +1511,9 @@ int main(int argc, char **argv) {
 			 CHECK(info.outside_pressure > 1.5f);
 			 run(*w, 60);
 			 CHECK(w->vessel_info(v, info));
-			 // A lot is not: the glass caves in.
+			 // A lot is not: the glass caves in. (The first push may have rolled it.)
 			 uint64_t cursor = w->events().head();
-			 w->add_air_pressure(100.0f, 109.0f, 24.0f, 8.0f);
+			 w->add_air_pressure(info.x, info.y, 24.0f, 8.0f);
 			 bool implode = false;
 			 for (int t = 0; t < 10 && !implode; t++) {
 				 w->step();
