@@ -166,6 +166,8 @@ bool parse_material(const toml::table &t, Material &m, std::string &error) {
 	m.gas_expansion = std::clamp(m.gas_expansion, 0.0f, 100.0f);
 	get_f(t, "burst_pressure", m.burst_pressure);
 	m.burst_pressure = std::clamp(m.burst_pressure, 0.0f, 1000.0f);
+	get_f(t, "explosive", m.explosive);
+	m.explosive = std::clamp(m.explosive, 0.0f, 100.0f);
 	get(t, "shatter_into", m.shatter_name);
 	get_f(t, "shatter_speed", m.shatter_speed);
 	m.shatter_speed = std::clamp(m.shatter_speed, 0.0f, 100.0f);

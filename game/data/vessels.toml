@@ -42,6 +42,28 @@ boil_shift = 15.0      # degrees C liquids boil later (and gases condense sooner
 pop_speed = 2.5        # cells per tick a stopper flies off at 1 atm over (grows with the square root)
 blast = 1.0            # how hard pops and bursts throw the contents and nearby things
 
+# The open air: a coarse grid of pressure and wind (one air cell per 4 x 4
+# cells). Pressure spreads as a wave and blows from high to low, hot air rises,
+# the wind carries heat, gas, smoke and fire, and strong winds move powders,
+# liquids and bodies. Sealed vessels hold against the air around them. In the
+# sandbox, O cycles to the air overlay and [bellows] blows. A substance's
+# `explosive` field (Pressure card) is how hard it bangs.
+[air]
+enabled = true
+wave_speed = 0.45      # how fast pressure spreads, air cells per tick (keep under 0.65)
+pressure_loss = 0.006  # share of over/underpressure the room soaks up per tick (more for strong bangs)
+wind_loss = 0.012      # share of the wind lost per tick
+advect = 0.4           # 0..1, how much the wind carries itself (swirls, plumes); high values can ring
+buoyancy = 0.006       # how hard hot air rises and cold air sinks
+heat_carry = 1.0       # 0..1, how much the wind carries the air's heat
+gas_drift = 1.0        # how readily gas, smoke and fire go with the wind
+powder_drift = 1.0     # ... powders, once the wind passes powder_wind
+liquid_drift = 1.0     # ... liquids, once the wind passes liquid_wind
+powder_wind = 1.2      # cells/tick of wind before it lifts a powder of density 1000 (sand 1600 needs ~1.9)
+liquid_wind = 2.0      # same for liquids
+body_push = 1.0        # how hard pressure fronts and wind push vessels and chunks
+vent = 1.0             # how big a puff a popped stopper or a burst vessel lets into the room
+
 # Vessel types for test bench scenarios ([[vessel]] in data/scenarios). The
 # sandbox's palette places objects from data/objects instead, which are drawn
 # in the object editor (Devkit F3).

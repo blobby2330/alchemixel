@@ -34,6 +34,7 @@ add_library(alx_sim STATIC
   sim/src/physics.cpp
   sim/src/pressure.cpp
   sim/src/glass.cpp
+  sim/src/air.cpp
 )
 target_include_directories(alx_sim PUBLIC sim/include PRIVATE extern sim/src)
 find_package(Threads REQUIRED)

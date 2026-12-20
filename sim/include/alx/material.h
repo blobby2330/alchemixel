@@ -90,6 +90,11 @@ struct Material {
 	float gas_expansion = 1.0f;
 	float burst_pressure = 0.0f;
 	MatId shatter_into = kEmpty;
+	// Explosive: when a cell of it burns away or reacts into something else
+	// it adds explosive / (kAirCell^2) atm to the open air around it, so a
+	// solid patch of it the size of one air cell leaves `explosive` atm of
+	// overpressure behind: a bang that throws powders and knocks things over.
+	float explosive = 0.0f;
 
 	// Breaking (vessel walls and other rigid bodies). A body of it shatters
 	// into rigid shards when something hits it at shatter_speed cells per
