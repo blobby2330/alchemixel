@@ -1017,18 +1017,18 @@ int main() {
 			 }
 			 CHECK(w->vessel_lost_cells() == 0);
 		 } },
-		{ "a stone stopper holds, so the glass bursts", [] {
+		{ "a stone stopper holds, so the glass bursts into shards", [] {
 			 auto w = make_world();
-			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), water = id(*w, "water"), shards = id(*w, "glass_shards");
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), water = id(*w, "water");
 			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
 			 int v = w->add_vessel(box_shape(10, 40, 2, 2), glass, 100.0f, 99.0f);
 			 run(*w, 60);
 			 fill_inside(*w, v, water, 104);
 			 w->stopper_vessel(v, stone, 3);
 			 run(*w, 30);
-			 const int glass_before = w->count(glass);
 			 uint64_t cursor = w->events().head();
 			 bool burst = false, pop = false;
+			 int shards = 0;
 			 int t = 0;
 			 for (; t < 2500 && !burst; t++) {
 				 w->heat_circle(100, 112, 4, 3.0f);
@@ -1038,19 +1038,98 @@ int main() {
 				 for (auto &e : ev) {
 					 burst |= e.type == SimEventType::VesselBurst;
 					 pop |= e.type == SimEventType::VesselPop;
+					 if (e.type == SimEventType::VesselShatter) shards = int(e.data);
 				 }
 			 }
-			 run(*w, 2);
-			 VesselInfo info;
-			 w->vessel_info(v, info);
-			 std::printf("    burst after %d ticks; %d glass pixels lost, %d shards\n", t, info.wall_lost, w->count(shards));
+			 std::printf("    burst after %d ticks into %d bodies (%d bodies now)\n", t, shards, int(w->vessel_ids().size()));
 			 CHECK(burst);
 			 CHECK(!pop);
-			 CHECK(info.wall_lost > 0);
-			 CHECK(!info.sealed);
-			 CHECK(w->count(shards) > 0);
-			 CHECK(w->count(glass) < glass_before);
+			 CHECK(shards >= 3);                       // glass shards and the stone stopper
+			 CHECK(int(w->vessel_ids().size()) == shards);
+			 run(*w, 400);
+			 for (int o : w->vessel_ids()) {
+				 VesselInfo info;
+				 w->vessel_info(o, info);
+				 CHECK(!info.sealed);
+				 CHECK(info.y > 60.0f && info.y < 120.0f); // all came down on the floor
+			 }
 			 CHECK(w->vessel_lost_cells() == 0);
+		 } },
+		{ "a hard drop shatters a glass beaker into shards", [] {
+			 auto w = make_world(256, 256);
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), sand = id(*w, "sand"), shards = id(*w, "glass_shards");
+			 for (int x = 0; x < 256; x++) for (int y = 248; y < 256; y++) w->set_cell(x, y, stone);
+			 // A low drop first: it survives.
+			 int v = w->add_vessel(beaker_shape(30, 40), glass, 60.0f, 200.0f);
+			 run(*w, 200);
+			 VesselInfo info;
+			 CHECK(w->vessel_info(v, info));
+			 CHECK(w->vessel_ids().size() == 1);
+			 // Now from high up, onto a heap of sand (which must not get lost).
+			 for (int x = 150; x < 170; x++) for (int y = 240; y < 248; y++) w->set_cell(x, y, sand);
+			 int d = w->add_vessel(beaker_shape(30, 40), glass, 160.0f, 40.0f);
+			 run(*w, 1);
+			 const int sand_before = w->count(sand);
+			 const int glass_before = w->count(glass);
+			 uint64_t cursor = w->events().head();
+			 int bodies = 0;
+			 uint8_t cause = 0;
+			 float speed = 0;
+			 for (int t = 0; t < 300 && bodies == 0; t++) {
+				 w->step();
+				 std::vector<SimEvent> ev;
+				 w->events().read(cursor, ev);
+				 for (auto &e : ev)
+					 if (e.type == SimEventType::VesselShatter) { bodies = int(e.data); cause = e.cause; speed = e.value; }
+			 }
+			 run(*w, 300);
+			 std::printf("    hit at %.1f cells/tick: %d shards, glass %d -> %d cells + %d shards, sand %d -> %d\n", speed, bodies,
+					 glass_before, w->count(glass), w->count(shards), sand_before, w->count(sand));
+			 CHECK(bodies >= 3);
+			 CHECK(cause == uint8_t(WallLossCause::Impact));
+			 CHECK(w->count(sand) == sand_before); // spilt or held, none lost
+			 CHECK(w->count(glass) + w->count(shards) >= glass_before * 8 / 10);
+			 CHECK(w->vessel_info(v, info)); // the first beaker is still whole
+			 CHECK(w->vessel_lost_cells() == 0);
+		 } },
+		{ "hot glass sags before it melts", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), molten = id(*w, "molten_glass");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 int v = w->add_vessel(beaker_shape(30, 40), glass, 100.0f, 99.0f);
+			 run(*w, 60);
+			 auto rim = [&]() {
+				 std::vector<VesselRasterCell> cells;
+				 w->vessel_raster(v, cells);
+				 int top = 1 << 30;
+				 for (auto &c : cells)
+					 if (c.cls == kVesselWall) top = std::min(top, c.y);
+				 return top;
+			 };
+			 const int rim0 = rim();
+			 for (int t = 0; t < 900; t++) {
+				 VesselInfo vi;
+				 w->vessel_info(v, vi);
+				 // Keep the walls at about 800 C (glass softens at 630, melts at 900).
+				 float hottest = 0, coolest = 1e9f;
+				 std::vector<VesselRasterCell> cells;
+				 w->vessel_raster(v, cells);
+				 for (auto &c : cells) {
+					 if (c.cls != kVesselWall) continue;
+					 hottest = std::max(hottest, w->temperature_at(c.x, c.y));
+					 coolest = std::min(coolest, w->temperature_at(c.x, c.y));
+				 }
+				 if (coolest < 800.0f && hottest < 860.0f)
+					 for (auto &c : cells)
+						 if (c.cls == kVesselWall && w->temperature_at(c.x, c.y) < 800.0f) w->heat_circle(c.x, c.y, 0, 6.0f);
+				 w->step();
+			 }
+			 VesselInfo info;
+			 CHECK(w->vessel_info(v, info));
+			 std::printf("    rim %d -> %d\n", rim0, rim());
+			 CHECK(rim() >= rim0 + 3);   // it slumped
+			 CHECK(info.wall_lost == 0); // without losing glass
+			 CHECK(w->count(molten) == 0);
 		 } },
 		{ "under pressure water boils later", [] {
 			 auto w = make_world();

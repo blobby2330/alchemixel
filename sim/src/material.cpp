@@ -167,6 +167,9 @@ bool parse_material(const toml::table &t, Material &m, std::string &error) {
 	get_f(t, "burst_pressure", m.burst_pressure);
 	m.burst_pressure = std::clamp(m.burst_pressure, 0.0f, 1000.0f);
 	get(t, "shatter_into", m.shatter_name);
+	get_f(t, "shatter_speed", m.shatter_speed);
+	m.shatter_speed = std::clamp(m.shatter_speed, 0.0f, 100.0f);
+	unit("sag", m.sag);
 
 	int64_t life = 0; get(t, "lifetime", life); m.lifetime = int(std::clamp<int64_t>(life, 0, 255));
 	get(t, "decay_into", m.decay_name);

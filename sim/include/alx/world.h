@@ -214,10 +214,14 @@ private:
 		uint32_t weak_wall = 0, weak_stopper = 0; // the cells that give first
 		std::vector<uint32_t> pocket;       // sealed inside cells (world indices)
 		uint64_t pressure_tick = 0;         // last tick the pocket was measured
-		// A body that came out of another vessel (a popped stopper) ignores
-		// that vessel's walls until it is clear of them.
-		int parent = -1;
+		// Bodies that just came apart (a popped stopper and its vessel, the
+		// shards of a shattered one) share a group and pass through each
+		// other's walls until ignore_until, so they can separate.
+		int parent = -1;  // the vessel this body came out of (informational)
+		int group = -1;
 		uint64_t ignore_until = 0;
+		uint64_t sag_tick = 0;     // last tick hot walls were let sag
+		float hit_x = 0, hit_y = 0; // where the hardest hit of the last tick landed
 	};
 
 	// Apparent gravity for cells inside each vessel (index = vessel id + 1).
@@ -291,6 +295,15 @@ private:
 	void wall_shape_changed(int id, Vessel &v);
 	int alloc_vessel_id();
 	bool ignoring(const Vessel &v, uint8_t owner) const; // v passes through that vessel's walls for now
+	void set_group(int id, Vessel &v, int group, uint64_t until);
+
+	// Breaking (glass.cpp)
+	void update_breakage();
+	void sag_vessel(int id, Vessel &v);
+	// Splits the vessel into rigid shards around (x, y), each thrown outwards
+	// at up to `kick` cells per tick on top of the vessel's own motion. Bits
+	// too small to be bodies become the wall's shatter_into.
+	void shatter_vessel(int id, double x, double y, double kick, WallLossCause cause, float value);
 
 	// Pressure (pressure.cpp)
 	void update_pressures();
@@ -303,7 +316,9 @@ private:
 	int new_bfs_mark();
 	// Lifts the given cells (all solid, of one body's worth) out of the grid
 	// and turns them into a new rigid body. Returns its id or -1.
-	int detach_body(const std::vector<uint32_t> &cells, int parent, double vx, double vy, double av);
+	int detach_body(const std::vector<uint32_t> &cells, int parent, double vx, double vy, double av,
+			bool auto_inside = false);
+	int next_group_ = 0;
 
 	// Rigid bodies (physics.cpp)
 	void init_physics();

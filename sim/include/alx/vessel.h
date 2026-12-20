@@ -78,7 +78,6 @@ struct VesselFeel {
 	float boil_shift = 15.0f;   // degrees C a liquid's boiling point (and a gas's condensing point) rises per atm of overpressure
 	float pop_speed = 2.5f;     // cells per tick a popped stopper leaves with at 1 atm of overpressure (grows with its square root)
 	float blast = 1.0f;         // scales how hard a pop or burst throws contents and nearby things
-	float burst_hole = 3.0f;    // radius in cells of the hole a burst blows in a wall
 };
 
 // A vessel type from vessels.toml: a name, a mask image and a wall material.
@@ -101,7 +100,8 @@ enum class WallLossCause : uint8_t {
 	Decay = 4, // a wall material with a lifetime ran out
 	Erase = 5, // edited away (erase brush, set_cell)
 	Other = 6,
-	Burst = 7, // overpressure blew it out
+	Burst = 7,  // overpressure blew it out
+	Impact = 8, // it shattered when something hit it hard
 };
 const char *wall_loss_cause_name(WallLossCause c);
 

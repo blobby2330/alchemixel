@@ -46,13 +46,14 @@ b2Filter vessel_filter(bool held) {
 	return f;
 }
 
-// Bodies that came out of a vessel (popped stoppers) do not collide with it
-// until they are clear.
+// Bodies that just came apart (a popped stopper and its vessel, shards) do
+// not collide with each other until they are clear.
 bool custom_filter(b2ShapeId a, b2ShapeId b, void *ctx) {
 	const Physics *P = static_cast<const Physics *>(ctx);
 	const int ia = vessel_id_of(b2Shape_GetBody(a)), ib = vessel_id_of(b2Shape_GetBody(b));
 	if (ia < 0 || ib < 0 || ia > 255 || ib > 255) return true;
-	return P->ignore_parent[size_t(ia)] != ib && P->ignore_parent[size_t(ib)] != ia;
+	const int32_t g = P->group[size_t(ia)];
+	return g < 0 || g != P->group[size_t(ib)];
 }
 
 } // namespace
@@ -362,6 +363,10 @@ void World::physics_collect_events() {
 			const int me = side == 0 ? a : b, other = side == 0 ? b : a;
 			if (me < 0 || size_t(me) >= vessels_.size() || !vessels_[size_t(me)].alive) continue;
 			Vessel &v = vessels_[size_t(me)];
+			if (speed > v.last_impact) {
+				v.hit_x = float(h.point.x);
+				v.hit_y = float(h.point.y);
+			}
 			v.last_impact = std::max(v.last_impact, speed);
 			v.max_impact = std::max(v.max_impact, speed);
 			SimEvent e;

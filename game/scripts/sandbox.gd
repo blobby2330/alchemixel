@@ -574,7 +574,7 @@ func _limits_text(v: Dictionary) -> String:
 	return ", ".join(parts)
 
 
-## Pops and bursts flash on the overlay (placeholder until the cosmetic FX layer).
+## Pops, bursts and shatters flash on the overlay (placeholder until the cosmetic FX layer).
 func _poll_events(delta: float) -> void:
 	var r := sim.poll_events(event_cursor, 256)
 	event_cursor = int(r.cursor)
@@ -584,6 +584,8 @@ func _poll_events(delta: float) -> void:
 				flashes.append({pos = Vector2(e.x, e.y), age = 0.0, size = 6.0, color = Color(1, 0.95, 0.7)})
 			"vessel_burst":
 				flashes.append({pos = Vector2(e.x, e.y), age = 0.0, size = 14.0, color = Color(1, 0.75, 0.4)})
+			"vessel_shatter":
+				flashes.append({pos = Vector2(e.x, e.y), age = 0.0, size = 10.0, color = Color(0.8, 0.95, 1.0)})
 	for f in flashes:
 		f.age += delta
 	flashes = flashes.filter(func(f: Dictionary) -> bool: return f.age < 0.35)

@@ -98,7 +98,11 @@ const FIELDS: Array[Dictionary] = [
 	{key = "burst_pressure", label = "holds (atm)", card = "Pressure", type = "float", default = 0.0, min = 0.0, max = 50.0,
 		phases = ["solid"], help = "Overpressure (atm above the room) it holds back as a stopper or a vessel wall before it gives: a cork pops out, glass bursts. Weaker when hot. 0 = never gives."},
 	{key = "shatter_into", label = "shatters into", card = "Pressure", type = "material", default = "",
-		phases = ["solid"], help = "What a wall of it leaves behind when it bursts, thrown out with the blast. None = nothing."},
+		phases = ["solid"], help = "What the bits of it too small to be shards become when it shatters (glass shards). None = nothing."},
+	{key = "shatter_speed", label = "shatters at", card = "Pressure", type = "float", default = 0.0, min = 0.0, max = 30.0,
+		phases = ["solid"], help = "Cells per tick: a vessel (or chunk) of it breaks into rigid shards when it hits something this fast. A drop from a shelf is about 6. 0 = never shatters."},
+	{key = "sag", label = "sag when hot", card = "Pressure", type = "float", default = 0.0, min = 0.0, max = 1.0,
+		phases = ["solid"], help = "0 to 1: how fast vessel walls of it slump under their own weight once hotter than 70% of the melting point. Glass sags in a fire before it melts."},
 
 	{key = "lifetime", label = "lifetime (ticks)", card = "Lifetime", type = "int", default = 0, min = 0, max = 255,
 		help = "Ticks until it decays. 0 = lives forever. 60 ticks is one second."},

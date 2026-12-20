@@ -237,7 +237,7 @@ void World::clear() {
 	}
 	for (auto &g : region_grav_) g = RegionGravity{};
 	std::fill(std::begin(region_pressure_), std::end(region_pressure_), 1.0f);
-	phys_->ignore_parent.fill(-1);
+	phys_->group.fill(-1);
 	std::fill(owner_.begin(), owner_.end(), 0);
 	std::fill(region_.begin(), region_.end(), 0);
 	std::fill(fx_.begin(), fx_.end(), 0);

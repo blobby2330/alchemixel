@@ -41,7 +41,6 @@ fluid_drag = 8.0          # per second, when fully under a thin liquid (thicker 
 boil_shift = 15.0      # degrees C liquids boil later (and gases condense sooner) per atm of overpressure
 pop_speed = 2.5        # cells per tick a stopper flies off at 1 atm over (grows with the square root)
 blast = 1.0            # how hard pops and bursts throw the contents and nearby things
-burst_hole = 3.0       # radius in cells of the hole a burst blows in a wall
 
 # Spawn with the number keys, in this order.
 [[vessel]]
