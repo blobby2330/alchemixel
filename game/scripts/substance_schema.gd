@@ -14,7 +14,7 @@ const PHASES := ["solid", "powder", "liquid", "gas"]
 
 ## The cards of the Behavior tab, in order. A field's "phases" limits where it
 ## is shown (and so where it matters).
-const BEHAVIOR_CARDS := ["Phase", "Flow", "Sticking", "Clumping", "Heat", "State changes", "Burning", "Corrosion", "Pressure", "Lifetime", "Essences"]
+const BEHAVIOR_CARDS := ["Phase", "Flow", "Sticking", "Clumping", "Heat", "State changes", "Burning", "Corrosion", "Pressure", "Tools", "Lifetime", "Essences"]
 const LOOK_CARDS := ["Palette", "Grain", "Surface", "Depth", "Glow", "Heat response", "Sparkle", "Mixture", "Relief", "Label"]
 const SOUND_CARDS := ["Voice"]
 const GRAINS := ["speckle", "blotches", "strata", "veins", "stripes"]
@@ -107,6 +107,15 @@ const FIELDS: Array[Dictionary] = [
 		phases = ["solid"], help = "Cells per tick: a vessel (or chunk) of it breaks into rigid shards when it hits something this fast. A drop from a shelf is about 6. 0 = never shatters."},
 	{key = "sag", label = "sag when hot", card = "Pressure", type = "float", default = 0.0, min = 0.0, max = 1.0,
 		phases = ["solid"], help = "0 to 1: how fast vessel walls of it slump under their own weight once hotter than 70% of the melting point. Glass sags in a fire before it melts."},
+
+	{key = "hardness", label = "hardness", card = "Tools", type = "float", default = 3.0, min = 0.0, max = 10.0,
+		phases = ["solid", "powder"], help = "0 to 10: a held tool only grinds, squeezes or cracks what is no harder than itself. Stone 6, glass 5, wood 3, salt 2.5, wax 1. Harder things also take longer to grind."},
+	{key = "grind_into", label = "grinds into", card = "Tools", type = "material", default = "",
+		phases = ["solid", "powder"], help = "What a tool rubbing or pressing on it wears it into, a pixel at a time (stone into grit, wood into sawdust, glass shards into glass dust). Powder pixels of a lump come loose without it."},
+	{key = "squeeze_into", label = "squeezes into", card = "Tools", type = "material", default = "",
+		phases = ["solid", "powder"], help = "The liquid a tool pressing hard on it squeezes out (herbs give herb juice). Needs an empty cell next to it for the juice."},
+	{key = "squeeze_left", label = "leaves behind", card = "Tools", type = "material", default = "",
+		phases = ["solid", "powder"], help = "What a squeezed cell becomes (herbs leave pulp). None = the cell turns into the juice itself."},
 
 	{key = "lifetime", label = "lifetime (ticks)", card = "Lifetime", type = "int", default = 0, min = 0, max = 255,
 		help = "Ticks until it decays. 0 = lives forever. 60 ticks is one second."},

@@ -905,7 +905,8 @@ func _update_labels() -> void:
 			lines.append("vessel %d  angle %.0f deg  contents %d cells  %s%s" % [hover_vessel, rad_to_deg(v.angle), v.contents,
 				"held" if v.held else ("resting" if v.resting else "moving"),
 				("  sloshing (gravity tipped %.0f deg)" % rad_to_deg(atan2(g.x, g.y))) if v.sloshing else ""])
-			lines.append("mass %.0f   %s" % [v.mass, ("shaking %.1f   swing %.0f deg%s" % [v.agitation, rad_to_deg(v.swing),
+			lines.append("mass %.0f   %s" % [v.mass, ("shaking %.1f   swing %.0f deg   push %.1f%s%s" % [v.agitation, rad_to_deg(v.swing),
+				v.push, ("   grinding %d" % int(v.grinding)) if float(v.grinding) > 0.0 else "",
 				("   fizz %.0f" % v.fizz) if float(v.fizz) > 0.5 else ""]) if v.held else ""])
 			if v.sealed:
 				lines.append("sealed: %.2f atm inside, %.2f outside   %s" % [v.pressure, v.outside_pressure, _limits_text(v)])

@@ -73,7 +73,8 @@ public:
 	//  stopper_rating, wall_rating (atm of overpressure; 0 = never gives),
 	//  stopper_material, parent, outside_pressure (atm of the air around it),
 	//  agitation (how hard it is being shaken: ~1 brisk), swing (radians),
-	//  fizz (gas shaken loose in it, cells of air)};
+	//  fizz (gas shaken loose in it, cells of air), push (0..1.5: how hard the
+	//  hand presses it on), grinding (pixels it ground or squeezed last tick)};
 	//  empty if no such vessel.
 	Dictionary get_vessel_info(int id) const;
 	// ---- the hotbar: bodies taken out of the world whole

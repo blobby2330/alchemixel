@@ -88,16 +88,26 @@ struct VesselFeel {
 	// mass about the grab point (swing), and the wrist pulls it back
 	// (swing_spring, swing_damping).
 	float hand_mass = 300.0f;    // in water cells (an empty 16 x 22 glass beaker weighs ~280, full of water ~520)
-	float swing = 0.35f;         // 0 = rigid wrist
+	float swing = 0.2f;          // 0 = rigid wrist
 	float swing_spring = 0.03f;  // per tick^2: how quickly the wrist straightens it
 	float swing_damping = 0.35f; // 0..1 damping ratio of the swing
-	float max_swing = 40.0f;     // degrees either way
+	float max_swing = 25.0f;     // degrees either way
 	// Shaking: a held body jiggled back and forth builds up agitation (about
 	// 1 for a brisk shake, up to 4). Agitation above shake_threshold loosens
 	// clumped powders and sticky liquids inside, and liquids with `fizz`
 	// release gas into a sealed vessel (fizz_rate scales how fast).
 	float shake_threshold = 0.4f;
 	float fizz_rate = 0.02f;
+	// Tools ([tools] in vessels.toml): how fast a held body wears down what it
+	// rubs and presses against (grind_rate), squeezes liquid out of it
+	// (squeeze_rate), and how hard a press cracks glass (crush_press: the
+	// push, 0..1.5, at which a body of something that shatters breaks under
+	// a tool at least as hard). The push is how far the hand is ahead of the
+	// grab point, over push_reach cells.
+	float grind_rate = 0.1f;
+	float squeeze_rate = 0.06f;
+	float crush_press = 1.2f;
+	float push_reach = 8.0f;
 	// Rigid body contact feel (Box2D).
 	float friction = 0.6f;            // against the bench and other vessels
 	float restitution = 0.05f;        // bounce, 0..1
@@ -152,6 +162,7 @@ enum class WallLossCause : uint8_t {
 	Other = 6,
 	Burst = 7,  // overpressure blew it out
 	Impact = 8, // it shattered when something hit it hard
+	Grind = 9,  // a tool wore it away, squeezed it or crushed it
 };
 const char *wall_loss_cause_name(WallLossCause c);
 
@@ -203,6 +214,8 @@ struct VesselInfo {
 	float agitation = 0;    // how hard it is being shaken (0 still, ~1 brisk, up to 4)
 	float swing = 0;        // radians the hand's jerks swing it off the target angle
 	float fizz = 0;         // gas shaken out of fizzy liquids, in cells of air (sealed only)
+	float push = 0;         // held: how hard the hand pushes it on (0..1.5): what tools press with
+	float grinding = 0;     // held: pixels it wore down or squeezed in the last tick
 };
 
 // A body taken out of the world whole (into the player's hotbar): its shape,

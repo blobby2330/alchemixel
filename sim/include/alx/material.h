@@ -101,6 +101,18 @@ struct Material {
 	// once the vessel is opened or left still for a while.
 	float fizz = 0.0f;
 
+	// Tools (see World's tool notes in world.h). A held body wears down what
+	// it rubs or presses against, if it is at least as hard: a solid with
+	// grind_into crumbles into it a pixel at a time (rock to grit), a powder
+	// pixel of a rigid body (a salt lump) comes loose, and a loose powder with
+	// grind_into is ground finer (glass shards to glass dust). Pressing a
+	// cell with squeeze_into hard enough squeezes a cell of that liquid out
+	// of it and leaves squeeze_left behind (or the liquid itself, if none).
+	float hardness = 3.0f; // 0..10: stone 6, glass 5, wood 3, salt 2.5, wax 1
+	MatId grind_into = kNoMat;
+	MatId squeeze_into = kNoMat;
+	MatId squeeze_left = kNoMat;
+
 	// Breaking (vessel walls and other rigid bodies). A body of it shatters
 	// into rigid shards when something hits it at shatter_speed cells per
 	// tick or faster (0 = never). Above 70% of its melting point it softens,
@@ -125,7 +137,7 @@ struct Material {
 
 	// Unresolved names from the data file, resolved after all materials load.
 	std::string melt_name, boil_name, freeze_name, condense_name, burn_name, decay_name, spent_name, corroded_name,
-			shatter_name;
+			shatter_name, grind_name, squeeze_name, squeeze_left_name;
 
 	bool flammable() const { return ignite_above < 1e8f; }
 	bool moves() const { return phase == Phase::Powder || phase == Phase::Liquid || phase == Phase::Gas; }

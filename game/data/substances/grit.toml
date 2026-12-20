@@ -1,0 +1,16 @@
+name = "grit"
+id = 26
+phase = "powder"
+density = 1800
+hardness = 6
+conductivity = 0.12
+heat_capacity = 2
+clumping = 0.2
+wet_clumping = 0.8
+corrosion_resistance = 0.8
+colors = ["#77726c", "#827d76", "#6c6762", "#8d8780"]
+grain = "speckle"
+top_highlight = 1
+sound = "grains"
+sound_pitch = 0.8
+sound_roughness = 0.9

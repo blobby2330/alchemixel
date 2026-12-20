@@ -69,6 +69,7 @@ game (not the editor) and build again.
 | Left mouse on a body | Grab it where you clicked: drag to carry or swirl, release to drop. Heavy things lag behind the hand, things held off-centre swing, and letting go mid-swing throws |
 | Mouse wheel / Q, E / right drag while holding | Tilt the held body (pour) |
 | Jiggle the mouse while holding | Shake it: loosens clumped powders and sticky liquids inside, and fizzy liquids (`fizz`) build pressure in a corked vessel |
+| Work something with a held tool | Anything held grinds, squeezes or cracks what it rubs and presses against, if it is at least as hard (Tools card in the designer). Tools palette: mortar and pestle (rock to grit, salt lumps to salt, glass shards to dust), press block and tub (herbs to juice and pulp), brush (sweeps powder) |
 | 1 to 8 while holding, or let go over a slot | Put the held body in that hotbar slot, contents and all (if the slot is taken, the two swap) |
 | 1 to 8, or click a slot, with an empty hand | Take that slot's body out into the hand; it stays held until the next click (click to set it down, or press and drag to carry on) |
 | Palette (right) | Click an object, then click in the world to place it; Q / E turn it, the wheel or G / Shift+G picks the next, Esc stops. Double-click (or Edit) opens it in the object editor. A red badge means a substance it uses was deleted (it cannot be placed until replaced), amber that one was renamed or changed phase |

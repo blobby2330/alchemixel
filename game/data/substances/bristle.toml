@@ -1,0 +1,17 @@
+name = "bristle"
+id = 32
+phase = "solid"
+density = 400
+hardness = 0.5
+conductivity = 0.05
+heat_capacity = 2
+ignite_above = 250
+burn_into = "ash"
+burn_duration = 25
+burn_temp = 550
+slick = 0.6
+colors = ["#c9b27d", "#b9a06a", "#d6c18f", "#a98f5c"]
+grain = "stripes"
+sound = "wood"
+sound_pitch = 1.8
+sound_loudness = 0.2

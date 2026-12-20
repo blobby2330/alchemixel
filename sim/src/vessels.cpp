@@ -153,6 +153,15 @@ bool parse_vessel_config(std::string_view toml_text, VesselFeel &feel, std::vect
 		get("max_swing", f.max_swing);
 		get("shake_threshold", f.shake_threshold);
 		get("fizz_rate", f.fizz_rate);
+	}
+	if (const toml::table *t = root["tools"].as_table()) {
+		auto get = [&](const char *key, float &out) {
+			if (auto v = (*t)[key].value<double>()) out = float(*v);
+		};
+		get("grind_rate", f.grind_rate);
+		get("squeeze_rate", f.squeeze_rate);
+		get("crush_press", f.crush_press);
+		get("push_reach", f.push_reach);
 		get("friction", f.friction);
 		get("restitution", f.restitution);
 		get("rolling_resistance", f.rolling_resistance);
@@ -181,6 +190,10 @@ bool parse_vessel_config(std::string_view toml_text, VesselFeel &feel, std::vect
 	f.max_swing = std::clamp(f.max_swing, 0.0f, 90.0f);
 	f.shake_threshold = std::clamp(f.shake_threshold, 0.0f, 10.0f);
 	f.fizz_rate = std::clamp(f.fizz_rate, 0.0f, 1.0f);
+	f.grind_rate = std::clamp(f.grind_rate, 0.0f, 1.0f);
+	f.squeeze_rate = std::clamp(f.squeeze_rate, 0.0f, 1.0f);
+	f.crush_press = std::clamp(f.crush_press, 0.0f, 10.0f);
+	f.push_reach = std::clamp(f.push_reach, 1.0f, 100.0f);
 	f.slosh_freq = std::clamp(f.slosh_freq, 0.05f, 5.0f);
 	f.friction = std::clamp(f.friction, 0.0f, 2.0f);
 	f.restitution = std::clamp(f.restitution, 0.0f, 1.0f);
@@ -259,6 +272,7 @@ const char *wall_loss_cause_name(WallLossCause c) {
 		case WallLossCause::Erase: return "erase";
 		case WallLossCause::Burst: return "burst";
 		case WallLossCause::Impact: return "impact";
+		case WallLossCause::Grind: return "grind";
 		default: return "other";
 	}
 }
@@ -275,6 +289,8 @@ const char *sim_event_type_name(SimEventType t) {
 		case SimEventType::VesselShatter: return "vessel_shatter";
 		case SimEventType::AirPuff: return "air_puff";
 		case SimEventType::VesselImplode: return "vessel_implode";
+		case SimEventType::Grind: return "grind";
+		case SimEventType::Squeeze: return "squeeze";
 		default: return "none";
 	}
 }
@@ -716,6 +732,8 @@ bool World::vessel_info(int id, VesselInfo &out) const {
 	out.agitation = v.agitation;
 	out.swing = float(v.swing_a);
 	out.fizz = v.fizz;
+	out.push = v.push;
+	out.grinding = v.grinding;
 	return true;
 }
 
@@ -927,6 +945,7 @@ void World::update_vessels() {
 
 	// 4. Pressure in sealed vessels; stoppers pop and walls burst. Then hard
 	// hits shatter and hot walls sag.
+	update_tools();
 	update_pressures();
 	update_breakage();
 }

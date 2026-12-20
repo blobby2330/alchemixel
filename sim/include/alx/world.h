@@ -224,6 +224,19 @@ public:
 	// per tick), and 255 where air can flow (0 where it cannot).
 	void write_air_data(int x0, int y0, int w, int h, uint8_t *out) const;
 
+	// ---------------------------------------------------------- tools
+	// Anything held is a tool. Each tick a held body works the cells next to
+	// its walls: pixels of other bodies, and loose powders. How hard it works
+	// them is how fast it rubs past them (relative speed) plus how hard the
+	// hand pushes it on (VesselInfo::push: how far the hand is ahead of the
+	// grab point, because something is in the way). Only what is no harder
+	// than the tool's own surface gives: a stone pestle grinds rock to grit
+	// (the substance's grind_into), crumbles salt lumps, grinds glass shards
+	// to dust and squeezes juice out of herbs (squeeze_into, squeeze_left);
+	// pressed hard on glass (crush_press), it cracks it. A wooden spoon only
+	// crumbles softer things, and a brush (bristles of hardness ~1) just
+	// sweeps. Grind and Squeeze events report the work for sound.
+
 	// ---------------------------------------------------------- events
 	// Things that happened, for sound and cosmetic effects. See events.h.
 	const EventRing &events() const { return events_; }
@@ -271,6 +284,7 @@ private:
 		double swing_a = 0, swing_w = 0; // hand swing off the target angle (radians, per tick)
 		float agitation = 0;             // smoothed shaking (see VesselFeel)
 		float fizz = 0;                  // gas shaken out of fizzy contents (air cells)
+		float push = 0, grinding = 0;    // tool work (tools.cpp)
 		bool sloshing = false;
 		std::vector<float> wall_temp;       // per mask pixel
 		std::vector<uint32_t> wall_cells;   // world cell indices stamped as walls
@@ -374,6 +388,10 @@ private:
 	}
 	bool ignoring(const Vessel &v, uint8_t owner) const; // v passes through that vessel's walls for now
 	void set_group(int id, Vessel &v, int group, uint64_t until);
+
+	// Tools (tools.cpp)
+	void update_tools();
+	void work_with_tool(int id, Vessel &v, std::vector<std::pair<int, std::pair<float, float>>> &crush);
 
 	// Breaking (glass.cpp)
 	void update_breakage();

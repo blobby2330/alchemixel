@@ -266,6 +266,8 @@ Dictionary SimWorld::get_vessel_info(int id) const {
 	d["agitation"] = v.agitation;
 	d["swing"] = v.swing;
 	d["fizz"] = v.fizz;
+	d["push"] = v.push;
+	d["grinding"] = v.grinding;
 	return d;
 }
 

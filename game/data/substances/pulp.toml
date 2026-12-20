@@ -1,0 +1,17 @@
+name = "pulp"
+id = 31
+phase = "powder"
+density = 700
+hardness = 0.5
+conductivity = 0.1
+heat_capacity = 2
+ignite_above = 300
+burn_into = "ash"
+burn_duration = 40
+burn_temp = 500
+clumping = 0.7
+colors = ["#5b6b2c", "#66782f", "#4f5e26", "#728436"]
+grain = "blotches"
+sound = "goo"
+sound_pitch = 0.8
+sound_loudness = 0.3

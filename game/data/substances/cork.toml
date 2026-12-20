@@ -2,6 +2,7 @@ name = "cork"
 id = 24
 phase = "solid"
 density = 240
+hardness = 1.5
 conductivity = 0.04
 heat_capacity = 2
 ignite_above = 280

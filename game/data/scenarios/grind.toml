@@ -1,0 +1,29 @@
+name = "Grind"
+order = 9
+description = "A lump of it in a stone mortar, and a stone pestle worked round and round on it: what it grinds into (Tools card), and how fast for its hardness. Softer than stone or the pestle slides off."
+image = "tools_floor.png"
+
+[legend]
+"#808080" = "stone"
+
+[[object]]
+name = "mortar"
+x = 128
+y = 110
+
+[[lump]]
+substance = "slot_a"
+x = 128
+y = 100
+w = 10
+h = 8
+
+[[hand]]
+name = "pestle"
+x = 128
+y = 50
+motion = "grind"
+depth = 8
+sweep = 9
+period = 40
+start = 60
