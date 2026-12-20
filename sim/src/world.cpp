@@ -534,9 +534,9 @@ bool World::corrode(int x, int y, const Material &M, uint32_t &rng) {
 		if (p <= 0.0f) continue;
 		wake(x, y); // there is something to eat: keep at it
 		if (rand01(rng) >= p) return false;
-		change_material(qx, qy, Tm.corroded_into);
+		change_material(qx, qy, Tm.corroded_into, WallLossCause::React);
 		if (M.corrosion_cost > 0.0f && rand01(rng) < M.corrosion_cost) {
-			change_material(x, y, M.spent_into);
+			change_material(x, y, M.spent_into, WallLossCause::React);
 			return true;
 		}
 		return false;
