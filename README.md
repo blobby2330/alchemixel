@@ -187,6 +187,12 @@ ids survive renames and deletes, the ring wraps, results are identical on any
 thread count) and a small benchmark. Add a test whenever you add a rule you
 care about, so later changes cannot silently break it.
 
+GitHub Actions (`.github/workflows/ci.yml`) builds everything and runs
+`alx_tests` on Windows (MSVC 2022) and Linux for every pull request and every
+push to `main`, then opens the Godot project headless on Linux for 600 frames
+and fails on any script or extension error. Each run uploads the built
+extension (`alchemixel-Windows`, `alchemixel-Linux`) for a week.
+
 ## Art and audio
 
 All visuals and sounds in this repo are placeholders. The list of real assets
