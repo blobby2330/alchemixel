@@ -23,15 +23,6 @@ b_into = "empty"
 chance = 0.05
 
 [[reaction]]
-name = "acid eats stone"
-a = "acid"
-b = "stone"
-a_into = "acid_fume"
-b_into = "empty"
-chance = 0.04
-heat = 15
-
-[[reaction]]
 name = "acid eats wood"
 a = "acid"
 b = "wood"

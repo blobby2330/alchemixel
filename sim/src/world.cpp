@@ -442,6 +442,108 @@ bool World::touches(int x, int y, MatId m) const {
 	return false;
 }
 
+bool World::touches_phase(int x, int y, Phase p) const {
+	static const int dxs[4] = { -1, 1, 0, 0 }, dys[4] = { 0, 0, -1, 1 };
+	for (int k = 0; k < 4; k++) {
+		int qy = y + dys[k];
+		if (qy < 0 || qy >= h_) continue;
+		MatId q = mat_[idx(wrap_x(x + dxs[k]), qy)];
+		if (q != kEmpty && mats_[q].phase == p) return true;
+	}
+	return false;
+}
+
+// Did the cell at j move (or wait to move) this tick or last tick? Moving
+// cells carry momentum: clumping only holds cells at rest, so a falling
+// stream of a clumpy powder still falls.
+bool World::in_motion(size_t j) const {
+	// Moved cells carry the tick with the high bit set (see try_move). Cells
+	// waiting on a falling column below count as moving too.
+	const uint8_t s = stamp_[j];
+	const uint8_t now = uint8_t(tick_ & 0x7F), before = uint8_t((tick_ - 1) & 0x7F);
+	if (s & 0x80) return (s & 0x7F) == now || (s & 0x7F) == before;
+	return s != 0 && (s == now || s == before);
+}
+
+// Is (x, y) held up by its own kind at rest? Yes if a cell of its kind
+// diagonally below it holds it (an arch), or if a side neighbor of its kind
+// rests on something.
+bool World::clump_supported(int x, int y, MatId m, int fdx, int fdy) const {
+	auto rests = [&](int qx, int qy, bool need_kind) -> bool {
+		if (qy < 0 || qy >= h_) return !need_kind; // the world's edge holds
+		size_t j = idx(wrap_x(qx), qy);
+		if (need_kind ? mat_[j] != m : mat_[j] == kEmpty) return false;
+		return !in_motion(j);
+	};
+	// Sideways is gravity turned 90 degrees.
+	const int sx = -fdy, sy = fdx;
+	for (int side = -1; side <= 1; side += 2) {
+		const int nx = x + sx * side, ny = y + sy * side;
+		if (rests(nx, ny, true) && rests(nx + fdx, ny + fdy, false)) return true;
+		if (rests(x + fdx + sx * side, y + fdy + sy * side, true)) return true;
+	}
+	return false;
+}
+
+// How well a resting sticky cell at (x, y) is anchored to a solid: walk up
+// through cells of its own kind until a solid (its grip, 1 - slick) or air
+// (none). With side_only, the cell must touch the solid itself: a neighbor
+// beside a hanging cell holds it only if it clings to a wall directly.
+float World::sticky_anchor(int x, int y, MatId m, bool side_only) const {
+	auto solid_grip = [&](int qx, int qy) -> float {
+		if (qy < 0) return 1.0f; // the world's ceiling
+		if (qy >= h_) return 0.0f;
+		MatId q = mat_[idx(wrap_x(qx), qy)];
+		if (q == kEmpty || mats_[q].phase != Phase::Solid) return -1.0f;
+		return 1.0f - mats_[q].slick;
+	};
+	if (side_only) {
+		float g = 0.0f;
+		g = std::max(g, solid_grip(x - 1, y));
+		g = std::max(g, solid_grip(x + 1, y));
+		g = std::max(g, solid_grip(x, y - 1));
+		return g;
+	}
+	for (int k = 0; k < 24; k++, y--) {
+		float g = std::max(solid_grip(x - 1, y), solid_grip(x + 1, y));
+		if (g > 0.0f) return g; // clings to a wall on the way up
+		float up = solid_grip(x, y - 1);
+		if (up >= 0.0f) return up;
+		if (y - 1 < 0 || mat_[idx(x, y - 1)] != m) return 0.0f;
+	}
+	return 1.0f; // a long column of it: count it as held
+}
+
+// One bite of corrosion: picks a neighboring solid or powder that this cell
+// can eat, eats it with the right chance, and maybe uses this cell up.
+// Returns true if this cell changed material.
+bool World::corrode(int x, int y, const Material &M, uint32_t &rng) {
+	static const int dxs[4] = { -1, 1, 0, 0 }, dys[4] = { 0, 0, -1, 1 };
+	const MatId self = mat_[idx(x, y)];
+	int start = int(next_rand(rng) & 3);
+	for (int k = 0; k < 4; k++) {
+		int d = (start + k) & 3;
+		int qx = wrap_x(x + dxs[d]), qy = y + dys[d];
+		if (qy < 0 || qy >= h_) continue;
+		MatId t = mat_[idx(qx, qy)];
+		if (t == kEmpty || t == self) continue;
+		const Material &Tm = mats_[t];
+		if (Tm.phase != Phase::Solid && Tm.phase != Phase::Powder) continue;
+		if (Tm.corrosion > 0.0f) continue; // corrosives do not eat each other
+		float p = M.corrosion * (1.0f - Tm.corrosion_resistance) * kCorrosionRate;
+		if (p <= 0.0f) continue;
+		wake(x, y); // there is something to eat: keep at it
+		if (rand01(rng) >= p) return false;
+		change_material(qx, qy, Tm.corroded_into);
+		if (M.corrosion_cost > 0.0f && rand01(rng) < M.corrosion_cost) {
+			change_material(x, y, M.spent_into);
+			return true;
+		}
+		return false;
+	}
+	return false;
+}
+
 bool World::empty_neighbor(int x, int y, uint32_t &rng, int &ox, int &oy) const {
 	static const int dxs[4] = { -1, 1, 0, 0 }, dys[4] = { 0, 0, -1, 1 };
 	int start = int(next_rand(rng) & 3);
@@ -583,7 +685,46 @@ void World::update_cell(int x, int y, uint32_t &rng) {
 		}
 	}
 
+	// Corrosion: eat one neighboring solid or powder.
+	if (M.corrosion > 0.0f && corrode(x, y, M, rng)) return;
+
 	if (!M.moves()) return;
+
+	// Sticking: hold still against a solid surface, or hang from cells of its
+	// own kind above that are at rest (so a sticky blob drapes and drips
+	// instead of dropping as one).
+	if (M.stickiness > 0.0f && M.phase != Phase::Gas) {
+		static const int D8x[8] = { 1, 1, 0, -1, -1, -1, 0, 1 };
+		static const int D8y[8] = { 0, 1, 1, 1, 0, -1, -1, -1 };
+		// Room to fall, slide or flow (below or beside)?
+		bool open_below = false;
+		for (int k = 0; k <= 4; k++) {
+			int qy = y + D8y[k];
+			if (qy < h_ && mat_[idx(wrap_x(x + D8x[k]), qy)] == kEmpty) open_below = true;
+		}
+		float grip = 0.0f;
+		for (int k = 0; k < 8; k++) {
+			int qy = y + D8y[k];
+			if (qy < 0 || qy >= h_) continue;
+			const size_t j = idx(wrap_x(x + D8x[k]), qy);
+			MatId q = mat_[j];
+			if (q == kEmpty) continue;
+			if (mats_[q].phase == Phase::Solid) grip = std::max(grip, 1.0f - mats_[q].slick);
+			else if (q == m && open_below && D8y[k] <= 0 && !in_motion(j))
+				grip = std::max(grip, sticky_anchor(wrap_x(x + D8x[k]), qy, m, D8y[k] == 0));
+		}
+		float hold = M.stickiness * grip;
+		// A cell with something right under it carries no weight: it lets go
+		// ten times less often, so blobs drip from the bottom instead of
+		// crumbling from the sides.
+		if (hold > 0.0f && y + 1 < h_ && mat_[idx(x, y + 1)] != kEmpty) hold = 1.0f - (1.0f - hold) * 0.1f;
+		if (hold > 0.0f && rand01(rng) < hold) {
+			// Keep trying while there is somewhere to slide to; a cell at rest
+			// sleeps as usual.
+			if (open_below && hold < 1.0f) wake(x, y);
+			return;
+		}
+	}
 
 	// Movement. Cells fall along gravity: straight down in the open world, or
 	// along the apparent gravity of a sloshing vessel they are inside. Light
@@ -647,6 +788,15 @@ void World::update_cell(int x, int y, uint32_t &rng) {
 		d2x = -dir; d2y = fall;
 		s1x = dir; s1y = 0;
 		s2x = -dir; s2y = 0;
+	}
+
+	// Clumping: a powder cell next to a supported cell of its own kind holds,
+	// so lumps hang together, overhangs stand and piles get steep. Each time
+	// something nearby moves it is asked again, so lumps crumble over time.
+	if (M.phase == Phase::Powder && (M.clumping > 0.0f || M.wet_clumping > 0.0f)) {
+		float c = M.clumping;
+		if (M.wet_clumping > c && touches_phase(x, y, Phase::Liquid)) c = M.wet_clumping;
+		if (c > 0.0f && !in_motion(i) && clump_supported(x, y, m, fdx, fdy) && rand01(rng) < c) return;
 	}
 
 	// Along gravity.

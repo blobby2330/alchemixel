@@ -22,6 +22,9 @@ enum class Phase : uint8_t { Empty, Solid, Powder, Liquid, Gas };
 constexpr int kEssenceCount = 4;
 using Essences = std::array<uint8_t, kEssenceCount>;
 
+// Chance per tick that corrosion 1 eats an unprotected neighbor.
+inline constexpr float kCorrosionRate = 0.1f;
+
 struct Material {
 	std::string name;
 	MatId id = kEmpty;
@@ -53,6 +56,30 @@ struct Material {
 	int burn_duration = 0;     // ticks of fuel
 	float burn_temp = 0.0f;    // temperature a burning cell holds
 
+	// Sticking: a powder or liquid touching a solid holds still with chance
+	// stickiness x (1 - the solid's slick) each tick, so honey clings to glass
+	// and slides down slowly. slick is the counterpart, on the surface.
+	float stickiness = 0.0f; // 0..1
+	float slick = 0.0f;      // 0..1, on solids: how little sticks to it
+
+	// Clumping (powders): holds lumps, overhangs and steep walls. A cell with
+	// a supported neighbor of its own kind holds still with chance clumping,
+	// instead of falling or sliding. wet_clumping applies while it touches a
+	// liquid (wet sand), replacing clumping when it is higher.
+	float clumping = 0.0f;     // 0..1
+	float wet_clumping = 0.0f; // 0..1
+
+	// Corrosion: a corrosive cell eats neighboring solids and powders with
+	// chance corrosion x (1 - their corrosion_resistance) x kCorrosionRate per
+	// tick. The eaten cell becomes its corroded_into (air by default); the
+	// corrosive cell is used up with chance corrosion_cost per bite and
+	// becomes spent_into (air by default).
+	float corrosion = 0.0f;
+	float corrosion_cost = 0.0f;
+	MatId spent_into = kEmpty;
+	float corrosion_resistance = 0.0f;
+	MatId corroded_into = kEmpty;
+
 	// Lifetime (fire, smoke, sparks): counts down, then becomes decay_into
 	int lifetime = 0; // 0 = lives forever
 	MatId decay_into = kEmpty;
@@ -68,7 +95,7 @@ struct Material {
 	bool present = true;
 
 	// Unresolved names from the data file, resolved after all materials load.
-	std::string melt_name, boil_name, freeze_name, condense_name, burn_name, decay_name;
+	std::string melt_name, boil_name, freeze_name, condense_name, burn_name, decay_name, spent_name, corroded_name;
 
 	bool flammable() const { return ignite_above < 1e8f; }
 	bool moves() const { return phase == Phase::Powder || phase == Phase::Liquid || phase == Phase::Gas; }

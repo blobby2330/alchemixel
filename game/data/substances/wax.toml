@@ -1,0 +1,14 @@
+name = "wax"
+id = 23
+phase = "solid"
+density = 900
+conductivity = 0.05
+heat_capacity = 3
+ignite_above = 250
+burn_duration = 200
+burn_temp = 500
+slick = 0.9
+corrosion_resistance = 0.8
+colors = ["#d8c9a0", "#e3d5ad", "#ece0bb", "#f4ebcb"]
+grain = "blotches"
+top_highlight = 1

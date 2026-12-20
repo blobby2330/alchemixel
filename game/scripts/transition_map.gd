@@ -79,6 +79,11 @@ static func edges_of(n: String) -> Array:
 	if int(g.call("lifetime")) > 0:
 		var to := str(g.call("decay_into"))
 		out.append([to if not to.is_empty() else "empty", "decays (%d ticks)" % int(g.call("lifetime"))])
+	if float(g.call("corrosion")) > 0.0 and float(g.call("corrosion_cost")) > 0.0:
+		var to := str(g.call("spent_into"))
+		out.append([to if not to.is_empty() else "empty", "spent eating"])
+	if float(g.call("corrosion_resistance")) < 1.0 and phase in ["solid", "powder"] and not str(g.call("corroded_into")).is_empty():
+		out.append([str(g.call("corroded_into")), "corroded"])
 	for r in Substances.reactions:
 		var a := str(r.get("a", ""))
 		var b := str(r.get("b", ""))

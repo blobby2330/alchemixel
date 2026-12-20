@@ -114,6 +114,22 @@ tooltips and in `game/scripts/substance_schema.gd`.
 You can still edit the files by hand: they hot-reload, unless the same
 substance has unsaved edits in the designer.
 
+Behavior cards beyond flow and heat:
+
+- **Sticking**: `stickiness` makes powders and liquids hold still against
+  solids and hang from their own kind (honey drapes from a ledge and drips
+  from the bottom). Its counterpart is `slick` on solids: sticky things hold
+  with stickiness × (1 − slick), so honey slides off wax.
+- **Clumping**: resting powder grains hold together (steep piles, towers,
+  overhangs; falling grains still fall). `when wet` is the clumping while it
+  touches a liquid: wet sand builds castles.
+- **Corrosion**: a corrosive substance eats neighboring solids and powders,
+  slowed by their `corrosion_resistance` (glass is 1, so acid keeps in a
+  flask), turning them into their `eaten into` and itself into its `spent
+  into` now and then.
+
+The Cling scenario shows all of these.
+
 The Look tab is a fixed stack of pixel-art layers, all drawn by one shared
 shader (`game/shaders/cells.gdshader`), so a hundred substances cost the same
 as one:

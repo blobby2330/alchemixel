@@ -246,6 +246,102 @@ int main() {
 			 CHECK(smoke_seen > 0);
 			 CHECK(w->count(id(*w, "ash")) > 0);
 		 } },
+		{ "sticky cells cling to solids, but not to slick ones", [] {
+			 auto w = make_world();
+			 std::string err;
+			 auto texts = library_texts();
+			 texts.push_back("name = \"glue\"\nid = 60\nphase = \"liquid\"\ndensity = 1200\nstickiness = 1.0\ncolors = [\"#ffffff\"]\n");
+			 texts.push_back("name = \"teflon\"\nid = 61\nphase = \"solid\"\nslick = 1.0\ncolors = [\"#ffffff\"]\n");
+			 CHECK(load_library(*w, texts, err));
+			 MatId glue = id(*w, "glue"), teflon = id(*w, "teflon"), stone = id(*w, "stone");
+			 // Two hanging walls, glue painted against each.
+			 for (int y = 20; y < 60; y++) { w->set_cell(60, y, stone); w->set_cell(160, y, teflon); }
+			 for (int y = 30; y < 40; y++) { w->set_cell(61, y, glue); w->set_cell(161, y, glue); }
+			 run(*w, 120);
+			 int on_stone = 0, on_teflon = 0;
+			 for (int y = 20; y < 60; y++) {
+				 on_stone += w->material_at(61, y) == glue;
+				 on_teflon += w->material_at(161, y) == glue;
+			 }
+			 std::printf("    glue still on stone %d, on teflon %d\n", on_stone, on_teflon);
+			 CHECK(on_stone == 10);
+			 CHECK(on_teflon == 0);
+		 } },
+		{ "a sticky blob drapes from a ledge and drips slowly", [] {
+			 auto w = make_world();
+			 MatId honey = id(*w, "honey"), glass = id(*w, "glass"), wax = id(*w, "wax");
+			 // The same blob under glass (left) and under slick wax (right).
+			 for (int x = 50; x < 80; x++) { w->set_cell(x, 24, glass); w->set_cell(x + 100, 24, wax); }
+			 for (int y = 25; y < 35; y++)
+				 for (int x = 50; x < 70; x++) { w->set_cell(x, y, honey); w->set_cell(x + 100, y, honey); }
+			 run(*w, 120);
+			 int on_glass = 0, on_wax = 0;
+			 for (int y = 0; y < 40; y++)
+				 for (int x = 45; x < 85; x++) {
+					 on_glass += w->material_at(x, y) == honey;
+					 on_wax += w->material_at(x + 100, y) == honey;
+				 }
+			 std::printf("    honey still hanging after 2 s: %d of 200 under glass, %d under wax\n", on_glass, on_wax);
+			 CHECK(on_glass > 100);
+			 CHECK(on_wax < on_glass / 3);
+			 CHECK(w->count(honey) == 400);
+		 } },
+		{ "clumping powder stands in towers but still falls as a stream", [] {
+			 auto w = make_world();
+			 std::string err;
+			 auto texts = library_texts();
+			 texts.push_back("name = \"clay\"\nid = 62\nphase = \"powder\"\ndensity = 1600\nclumping = 1.0\ncolors = [\"#ffffff\"]\n");
+			 CHECK(load_library(*w, texts, err));
+			 MatId clay = id(*w, "clay"), sand = id(*w, "sand");
+			 // Same 6 x 30 column of each, standing on the floor.
+			 for (int y = 98; y < 128; y++)
+				 for (int x = 0; x < 6; x++) { w->set_cell(60 + x, y, clay); w->set_cell(160 + x, y, sand); }
+			 run(*w, 300);
+			 auto top = [&](MatId m, int x0, int x1) {
+				 for (int y = 0; y < 128; y++)
+					 for (int x = x0; x < x1; x++)
+						 if (w->material_at(x, y) == m) return 128 - y;
+				 return 0;
+			 };
+			 int clay_h = top(clay, 30, 100), sand_h = top(sand, 130, 200);
+			 std::printf("    clay tower %d tall, sand pile %d tall\n", clay_h, sand_h);
+			 CHECK(clay_h >= 25);
+			 CHECK(sand_h < 15);
+			 // A blob in mid-air comes down: nothing is left hanging.
+			 w->paint_circle(200, 30, 5, clay, false);
+			 int n = w->count(clay);
+			 run(*w, 400);
+			 CHECK(w->count(clay) == n);
+			 int hanging = 0;
+			 for (int y = 0; y < 127; y++)
+				 for (int x = 180; x < 230; x++)
+					 if (w->material_at(x, y) == clay && w->material_at(x, y + 1) == kEmpty) hanging++;
+			 CHECK(hanging == 0);
+		 } },
+		{ "corrosion eats unprotected solids and spends the corrosive", [] {
+			 auto w = make_world();
+			 std::string err;
+			 auto texts = library_texts();
+			 texts.push_back("name = \"etchant\"\nid = 63\nphase = \"liquid\"\ndensity = 1100\ncorrosion = 1.0\ncorrosion_cost = 0.5\n"
+							 "spent_into = \"water\"\ncolors = [\"#ffffff\"]\n");
+			 texts.push_back("name = \"gold\"\nid = 64\nphase = \"solid\"\ncorrosion_resistance = 1.0\ncolors = [\"#ffffff\"]\n");
+			 CHECK(load_library(*w, texts, err));
+			 MatId etchant = id(*w, "etchant"), gold = id(*w, "gold"), stone = id(*w, "stone"), water = id(*w, "water");
+			 // A gold cup holding a stone block, then etchant poured in.
+			 for (int x = 80; x <= 120; x++) w->set_cell(x, 127, gold);
+			 for (int y = 100; y < 127; y++) { w->set_cell(80, y, gold); w->set_cell(120, y, gold); }
+			 for (int y = 120; y < 127; y++) for (int x = 95; x < 105; x++) w->set_cell(x, y, stone);
+			 int stone0 = w->count(stone), gold0 = w->count(gold);
+			 for (int y = 105; y < 120; y++) for (int x = 82; x < 118; x++) w->set_cell(x, y, etchant);
+			 int etch0 = w->count(etchant);
+			 run(*w, 600);
+			 std::printf("    stone %d -> %d, etchant %d -> %d, gold %d -> %d\n", stone0, w->count(stone), etch0,
+				 w->count(etchant), gold0, w->count(gold));
+			 CHECK(w->count(stone) < stone0 / 2);
+			 CHECK(w->count(gold) == gold0);
+			 CHECK(w->count(etchant) < etch0);
+			 CHECK(w->count(water) > 0);
+		 } },
 		{ "steam bubbles rise through water", [] {
 			 auto w = make_world();
 			 MatId water = id(*w, "water"), steam = id(*w, "steam"), stone = id(*w, "stone");
