@@ -91,6 +91,14 @@ struct Material {
 	float burst_pressure = 0.0f;
 	MatId shatter_into = kEmpty;
 
+	// Breaking (vessel walls and other rigid bodies). A body of it shatters
+	// into rigid shards when something hits it at shatter_speed cells per
+	// tick or faster (0 = never). Above 70% of its melting point it softens,
+	// and with sag > 0 its walls slump under their own weight before they
+	// melt (glass sags in a fire).
+	float shatter_speed = 0.0f;
+	float sag = 0.0f; // 0..1
+
 	// Lifetime (fire, smoke, sparks): counts down, then becomes decay_into
 	int lifetime = 0; // 0 = lives forever
 	MatId decay_into = kEmpty;

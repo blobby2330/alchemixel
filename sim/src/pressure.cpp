@@ -63,9 +63,9 @@ void World::update_pressures() {
 	for (size_t k = 0; k < vessels_.size(); k++) {
 		Vessel &v = vessels_[k];
 		if (!v.alive) continue;
-		// A popped stopper stops passing through its vessel once its time is up.
-		if (v.parent >= 0 && tick_ >= v.ignore_until) {
-			phys_->ignore_parent[k] = -1;
+		// Bodies that came apart collide again once their time is up.
+		if (v.group >= 0 && tick_ >= v.ignore_until) {
+			set_group(int(k), v, -1, 0);
 			v.parent = -1;
 		}
 		update_pressure(int(k), v);
@@ -288,26 +288,11 @@ void World::pop_stopper(int id, Vessel &vref) {
 }
 
 void World::burst_vessel(int id, Vessel &v) {
-	const uint8_t me = uint8_t(id + 1);
 	const float over = v.pressure - 1.0f;
-	const Material &W = mats_[v.wall_mat];
 	const uint32_t c = v.weak_wall;
 	const double cx = double(c % uint32_t(w_)) + 0.5, cy = double(c / uint32_t(w_)) + 0.5;
 
-	// Blow a hole around the weakest wall cell. The walls go through the
-	// usual wall-loss path (colliders, mass, events) at the next tick.
-	const double r = vessel_feel.burst_hole * (1.0 + 0.1 * std::min(double(over), 10.0));
-	const MatId shards = W.shatter_into;
-	const float wall_t = temp_[c];
-	std::vector<std::pair<int, int>> hole;
-	for (uint32_t i : v.wall_cells) {
-		if (owner_[i] != me) continue;
-		const double hx = wrap_dx(double(i % uint32_t(w_)) + 0.5 - cx), hy = double(i / uint32_t(w_)) + 0.5 - cy;
-		if (hx * hx + hy * hy <= r * r) hole.push_back({ int(i % uint32_t(w_)), int(i / uint32_t(w_)) });
-	}
-	for (const auto &h : hole) change_material(h.first, h.second, kEmpty, WallLossCause::Burst);
-
-	// Outwards: from the middle of the pocket through the hole.
+	// Outwards: from the middle of the pocket through the weakest wall cell.
 	double pcx = 0, pcy = 0;
 	for (uint32_t i : v.pocket) {
 		pcx += wrap_dx(double(i % uint32_t(w_)) + 0.5 - cx);
@@ -330,33 +315,13 @@ void World::burst_vessel(int id, Vessel &v) {
 	e.data = v.wall_mat;
 	events_.push(e);
 
+	// The contents blast out where it gave, then the whole thing flies apart.
 	const int pocket_cells = int(v.pocket.size());
 	const int count = int(double(pocket_cells) * std::clamp(0.2 * over * vessel_feel.blast, 0.0, 0.8));
 	const double reach = 8.0 + 6.0 * std::sqrt(over) * vessel_feel.blast;
 	eject_pocket(id, cx, cy, dx, dy, 1.1, count, reach);
-	// What the wall leaves behind (glass shards) is thrown out with it.
-	if (shards != kEmpty && shards != kNoMat) {
-		Rng rng(uint32_t(tick_) * 0x27d4eb2fu ^ uint32_t(id) * 0x165667b1u);
-		const Material &S = mats_[shards];
-		const double base = std::atan2(dy, dx);
-		for (size_t k = 0; k < hole.size(); k++) {
-			CellData d{ shards, wall_t, 0, uint8_t(rng.next()), S.essences, 0, 0 };
-			const size_t at = idx(hole[k].first, hole[k].second);
-			if (!throw_cell(d, cx, cy, base + rng.signed_unit() * 1.3, reach * (0.2 + 0.8 * rng.unit()), me) &&
-					mat_[at] == kEmpty)
-				write_cell(at, d); // nowhere to go: it stays where the wall was
-		}
-	}
-	const b2BodyId vb = b2LoadBodyId(v.body);
-	const double kick = 0.08 * pocket_cells * over * vessel_feel.blast * kTicksPerSecond;
-	b2Body_ApplyLinearImpulse(vb, b2Vec2{ float(-dx * kick), float(-dy * kick) }, b2Pos{ float(cx), float(cy) }, true);
+	shatter_vessel(id, cx, cy, 0.9 * std::sqrt(std::max(0.0f, over)) * vessel_feel.blast, WallLossCause::Burst, over);
 	blast_impl(cx, cy, over * vessel_feel.blast, 5.0 + 3.0 * std::sqrt(over));
-
-	v.sealed = false;
-	v.pressure = 1.0f;
-	v.pocket.clear();
-	v.pressure_tick = 0;
-	region_pressure_[me] = 1.0f;
 }
 
 // Throws up to `count` of the pocket's loose cells (nearest the opening first)
@@ -500,7 +465,8 @@ void World::blast_impl(double x, double y, double strength, double radius) {
 
 // ------------------------------------------------------------------ bodies from cells
 
-int World::detach_body(const std::vector<uint32_t> &cells, int parent, double vx, double vy, double av) {
+int World::detach_body(const std::vector<uint32_t> &cells, int parent, double vx, double vy, double av,
+		bool auto_inside) {
 	if (cells.empty()) return -1;
 	// The most common material makes the body.
 	std::vector<std::pair<MatId, int>> counts;
@@ -536,7 +502,7 @@ int World::detach_body(const std::vector<uint32_t> &cells, int parent, double vx
 		s.px[p] = kVesselWall;
 		temps[p] = temp_[cells[k]];
 	}
-	if (!s.finish(false)) return -1;
+	if (!s.finish(auto_inside)) return -1;
 
 	const int id = alloc_vessel_id();
 	if (id < 0) return -1;
@@ -556,16 +522,35 @@ int World::detach_body(const std::vector<uint32_t> &cells, int parent, double vx
 	v.qx = 0.0f;
 	v.qy = vessel_feel.gravity;
 	v.parent = parent;
-	v.ignore_until = parent >= 0 ? tick_ + 30 : 0;
 	region_grav_[id + 1] = RegionGravity{};
 	region_pressure_[id + 1] = 1.0f;
-	phys_->ignore_parent[size_t(id)] = int16_t(parent);
+	if (parent >= 0 && size_t(parent) < vessels_.size() && vessels_[size_t(parent)].alive) {
+		// It and the vessel it came out of pass through each other for a moment.
+		Vessel &pv = vessels_[size_t(parent)];
+		const int g = pv.group >= 0 && tick_ < pv.ignore_until ? pv.group : next_group_++;
+		const uint64_t until = std::max(pv.group == g ? pv.ignore_until : 0, tick_ + 30);
+		set_group(parent, pv, g, until);
+		set_group(id, v, g, until);
+	}
 	wall_shape_changed(id, v);
 	v.wall_lost = 0;
 	const b2BodyId body = b2LoadBodyId(v.body);
 	b2Body_SetLinearVelocity(body, b2Vec2{ float(vx * kTicksPerSecond), float(vy * kTicksPerSecond) });
 	b2Body_SetAngularVelocity(body, float(av * kTicksPerSecond));
-	// Stamp it right away, so its cells never go missing for a tick.
+	// Stamp it right away, so its cells never go missing for a tick. Whatever
+	// lies in its inside already (a shard of a beaker's bottom still holding
+	// its puddle) is its contents from the start.
+	v.stamped_pose = v.pose;
+	{
+		const uint8_t me = uint8_t(id + 1);
+		std::vector<uint32_t> ins;
+		raster_vessel(v, v.pose, nullptr, nullptr, &ins);
+		for (uint32_t i : ins) {
+			if (owner_[i] != 0 || region_[i] != 0) continue;
+			region_[i] = me;
+			v.inside_cells.push_back(i);
+		}
+	}
 	restamp_vessel(id, v);
 	return id;
 }

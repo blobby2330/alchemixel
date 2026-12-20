@@ -250,7 +250,8 @@ Dictionary SimWorld::poll_events(int64_t cursor, int max_events) const {
 			x["seq"] = int64_t(e.seq);
 			x["tick"] = int64_t(e.tick);
 			x["type"] = String(alx::sim_event_type_name(e.type));
-			const bool wall = e.type == alx::SimEventType::VesselWallLost || e.type == alx::SimEventType::VesselDestroyed;
+			const bool wall = e.type == alx::SimEventType::VesselWallLost || e.type == alx::SimEventType::VesselDestroyed ||
+					e.type == alx::SimEventType::VesselShatter;
 			x["cause"] = wall ? String(alx::wall_loss_cause_name(alx::WallLossCause(e.cause))) : String();
 			x["vessel"] = e.vessel;
 			x["x"] = e.x;

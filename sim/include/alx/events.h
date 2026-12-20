@@ -24,6 +24,7 @@ enum class SimEventType : uint16_t {
 	VesselPop = 5,       // a stopper gave way; value = overpressure (atm), data = stopper material id
 	VesselBurst = 6,     // a wall gave way under pressure; value = overpressure (atm), data = wall material id
 	Blast = 7,           // a pressure blast threw things around; value = strength, data = radius (cells)
+	VesselShatter = 8,   // broke into shards; cause = WallLossCause (burst or impact), value = impact speed or overpressure, data = shard bodies made
 };
 const char *sim_event_type_name(SimEventType t);
 

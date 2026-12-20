@@ -259,3 +259,16 @@ body and the contents spray after it; if the walls are weaker (glass 3 atm,
 less when hot) the vessel bursts, and its `shatter_into` (glass shards) flies
 out. A sandbox gauge over each sealed vessel shows how close it is. The
 Pressure bench scenario shows all three cases side by side.
+
+### Breaking and sagging
+
+A vessel whose wall material has a `shatter_speed` (glass: 7 cells per tick,
+about a fall from the top of the screen) breaks into rigid shards when it
+hits something that hard, and a burst vessel always does. The wall is split
+into Voronoi cells, small near the hit and big further away; every piece big
+enough becomes its own Box2D body (a beaker's bottom still holds its puddle),
+the rest becomes `shatter_into` (glass shards), and stoppers fall out whole.
+Shards are ordinary vessels: grab them, burn them, float them. Above 70% of
+its melting point a wall with `sag` > 0 softens and its top slumps down and
+sideways in the vessel's own frame, so a glass in a fire droops before it
+melts.

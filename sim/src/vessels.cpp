@@ -156,7 +156,6 @@ bool parse_vessel_config(std::string_view toml_text, VesselFeel &feel, std::vect
 		get("boil_shift", f.boil_shift);
 		get("pop_speed", f.pop_speed);
 		get("blast", f.blast);
-		get("burst_hole", f.burst_hole);
 	}
 	f.gravity = std::max(0.001f, f.gravity);
 	f.follow = std::clamp(f.follow, 0.01f, 1.0f);
@@ -174,7 +173,6 @@ bool parse_vessel_config(std::string_view toml_text, VesselFeel &feel, std::vect
 	f.boil_shift = std::clamp(f.boil_shift, 0.0f, 500.0f);
 	f.pop_speed = std::clamp(f.pop_speed, 0.0f, 12.0f);
 	f.blast = std::clamp(f.blast, 0.0f, 10.0f);
-	f.burst_hole = std::clamp(f.burst_hole, 1.0f, 12.0f);
 
 	std::vector<VesselTypeDef> out;
 	if (const toml::array *arr = root["vessel"].as_array()) {
@@ -207,6 +205,7 @@ const char *wall_loss_cause_name(WallLossCause c) {
 		case WallLossCause::Decay: return "decay";
 		case WallLossCause::Erase: return "erase";
 		case WallLossCause::Burst: return "burst";
+		case WallLossCause::Impact: return "impact";
 		default: return "other";
 	}
 }
@@ -220,6 +219,7 @@ const char *sim_event_type_name(SimEventType t) {
 		case SimEventType::VesselPop: return "vessel_pop";
 		case SimEventType::VesselBurst: return "vessel_burst";
 		case SimEventType::Blast: return "blast";
+		case SimEventType::VesselShatter: return "vessel_shatter";
 		default: return "none";
 	}
 }
@@ -389,7 +389,15 @@ int World::alloc_vessel_id() {
 }
 
 bool World::ignoring(const Vessel &v, uint8_t owner) const {
-	return v.parent >= 0 && owner == uint8_t(v.parent + 1) && tick_ < v.ignore_until;
+	if (v.group < 0 || tick_ >= v.ignore_until || owner == 0 || size_t(owner - 1) >= vessels_.size()) return false;
+	const Vessel &o = vessels_[size_t(owner - 1)];
+	return o.alive && o.group == v.group;
+}
+
+void World::set_group(int id, Vessel &v, int group, uint64_t until) {
+	v.group = group;
+	v.ignore_until = until;
+	phys_->group[size_t(id)] = group;
 }
 
 void World::unstamp_vessel(int id, Vessel &v) {
@@ -420,7 +428,7 @@ void World::remove_vessel(int id) {
 	v = Vessel{};
 	region_grav_[id + 1] = RegionGravity{};
 	region_pressure_[id + 1] = 1.0f;
-	phys_->ignore_parent[size_t(id)] = -1;
+	phys_->group[size_t(id)] = -1;
 	for (Vessel &o : vessels_)
 		if (o.parent == id) o.parent = -1;
 }
@@ -720,8 +728,10 @@ void World::update_vessels() {
 		if (vessels_[k].alive) settle_vessel_pose(int(k), vessels_[k]);
 	}
 
-	// 4. Pressure in sealed vessels; stoppers pop and walls burst.
+	// 4. Pressure in sealed vessels; stoppers pop and walls burst. Then hard
+	// hits shatter and hot walls sag.
 	update_pressures();
+	update_breakage();
 }
 
 // The hand: steer the body so the grab point follows the target with limited
