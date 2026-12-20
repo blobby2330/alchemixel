@@ -613,7 +613,13 @@ func _handle_painting() -> void:
 	var cell := _mouse_cell()
 	# Dabs along the way from the last position, so fast strokes have no gaps;
 	# Shift keeps the stroke on one row or column.
-	var centers := brush.drag(cell, Input.is_key_pressed(KEY_SHIFT)) if brush.is_stroking() else brush.begin(cell)
+	var lock := Input.is_key_pressed(KEY_SHIFT)
+	var centers := brush.drag(cell, lock) if brush.is_stroking() else brush.begin(cell)
+	# Holding the mouse still keeps pouring (and heating) where it is, every
+	# frame, as before the stroke tracking. Chunk ghosts need only one dab.
+	if centers.is_empty() and chunk_mode != CHUNK_DRAW:
+		var here: Array[Vector2i] = [brush.constrain(cell, lock)]
+		centers = here
 	if centers.is_empty():
 		return
 	_apply_tool(brush.footprint(centers), rmb)
