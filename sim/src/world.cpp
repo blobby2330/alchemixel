@@ -745,6 +745,8 @@ void World::move_cell(int x, int y, uint32_t &rng, bool retry) {
 	const uint8_t stamp = uint8_t((tick_ & 0x7F) | 0x80);
 	const Material &M = mats_[m];
 	if (!M.moves()) return;
+	// Pixels of a rigid body (a lump of salt in a chunk) move with the body.
+	if (owner_[i] != 0) return;
 
 	// Sticking: hold still against a solid surface, or hang from cells of its
 	// own kind above that are at rest (so a sticky blob drapes and drips
@@ -792,7 +794,7 @@ void World::move_cell(int x, int y, uint32_t &rng, bool retry) {
 		if (ty < 0 || ty >= h_) return false;
 		MatId t = mat_[idx(tx, ty)];
 		if (t == kEmpty) return true;
-		if (t == m) return false;
+		if (t == m || owner_[idx(tx, ty)] != 0) return false;
 		const Material &Tm = mats_[t];
 		if (Tm.phase == Phase::Solid || Tm.phase == Phase::Powder) return false;
 		if (stamp_[idx(tx, ty)] == stamp) return false;

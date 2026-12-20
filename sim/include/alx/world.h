@@ -152,6 +152,24 @@ public:
 	// mask) with `thickness` rows of material m, pushing whatever was there
 	// aside. Returns the cells placed (0 if no such vessel or no mouth).
 	int stopper_vessel(int id, MatId m, int thickness = 3);
+	// ---------------------------------------------------------- chunks
+	// Rigid bodies made of substances: a rock, a log, a lump of salt, drawn
+	// or stamped as one piece. They are vessels with a wall pixel per cell,
+	// each keeping its own substance, so they fall, tumble, burn, melt and
+	// break like any vessel, and fall apart when cut in two.
+	struct ChunkCell {
+		int x, y;  // world cell (x wraps)
+		MatId mat;
+	};
+	// Makes one rigid body of the listed cells at their places, thrown at
+	// (vx, vy) cells per tick. Cells that are not empty are left out. Returns
+	// the body id, or -1 if nothing was placed.
+	int add_chunk(const std::vector<ChunkCell> &cells, float vx = 0.0f, float vy = 0.0f);
+	// Turns the solid at (x, y) and everything of the same substance touching
+	// it into a rigid body, so it falls. Refused (-1) for walls of vessels and
+	// for pieces bigger than max_cells (the floor).
+	int loosen(int x, int y, int max_cells = 4096);
+
 	// A pressure blast at (x, y): loose cells within radius are thrown
 	// outwards and rigid bodies get a kick. strength ~ atm of overpressure.
 	void blast(float x, float y, float strength, float radius);
@@ -294,6 +312,9 @@ private:
 	void process_wall_losses();
 	void wall_shape_changed(int id, Vessel &v);
 	int alloc_vessel_id();
+	MatId wall_mat_at(const Vessel &v, size_t local) const {
+		return v.shape.mat.empty() ? v.wall_mat : v.shape.mat[local];
+	}
 	bool ignoring(const Vessel &v, uint8_t owner) const; // v passes through that vessel's walls for now
 	void set_group(int id, Vessel &v, int group, uint64_t until);
 
@@ -304,6 +325,8 @@ private:
 	// at up to `kick` cells per tick on top of the vessel's own motion. Bits
 	// too small to be bodies become the wall's shatter_into.
 	void shatter_vessel(int id, double x, double y, double kick, WallLossCause cause, float value);
+	bool split_if_disconnected(int id);
+	int break_apart(int id, const std::vector<int> &piece_of, double x, double y, double kick, size_t min_size);
 
 	// Pressure (pressure.cpp)
 	void update_pressures();

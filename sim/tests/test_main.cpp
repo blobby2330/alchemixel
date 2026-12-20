@@ -803,7 +803,8 @@ int main() {
 		{ "a melting wall is reported with its cause, and leaks", [] {
 			 auto w = make_world();
 			 MatId glass = id(*w, "glass"), water = id(*w, "water");
-			 int v = w->add_vessel(beaker_shape(20, 30), glass, 100, 80);
+			 // Thick walls: a melted pit must not cut the wall in two (that splits it, see below).
+			 int v = w->add_vessel(box_shape(20, 30, 4, 4), glass, 100, 80);
 			 run(*w, 150);
 			 fill_inside(*w, v, water, 110);
 			 run(*w, 30);
@@ -833,7 +834,7 @@ int main() {
 			 CHECK(info.wall_lost > 0 && info.damage > 0.0f);
 			 // Knock a hole low in the left wall with the eraser: the water runs out.
 			 losses.clear();
-			 w->paint_circle(int(info.x) - 9, int(info.y) + 7, 2, kEmpty, false); // a 1-pixel crack would stay sealed (see WallLoss)
+			 w->paint_circle(int(info.x) - 8, int(info.y) + 7, 3, kEmpty, false); // a 1-pixel crack would stay sealed (see WallLoss)
 			 run(*w, 200);
 			 CHECK(!losses.empty() && losses[0].cause == WallLossCause::Erase);
 			 std::printf("    water inside %d -> %d\n", full, w->vessel_contents(v, water));
@@ -1130,6 +1131,67 @@ int main() {
 			 CHECK(rim() >= rim0 + 3);   // it slumped
 			 CHECK(info.wall_lost == 0); // without losing glass
 			 CHECK(w->count(molten) == 0);
+		 } },
+		{ "a drawn chunk falls as one body and keeps its substances", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), wood = id(*w, "wood"), salt = id(*w, "salt");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 // A 12x8 block, wood on the left and salt on the right, plus a stray
+			 // cell that is not connected (dropped).
+			 std::vector<World::ChunkCell> cells;
+			 for (int y = 40; y < 48; y++)
+				 for (int x = 100; x < 112; x++) cells.push_back({ x, y, x < 106 ? wood : salt });
+			 cells.push_back({ 130, 40, wood });
+			 const int c = w->add_chunk(cells);
+			 CHECK(c >= 0);
+			 CHECK(w->material_at(130, 40) == kEmpty);
+			 VesselInfo i0;
+			 CHECK(w->vessel_info(c, i0));
+			 CHECK(i0.wall_pixels == 96);
+			 run(*w, 200);
+			 VesselInfo i1;
+			 CHECK(w->vessel_info(c, i1));
+			 std::printf("    chunk y %.1f -> %.1f, mass %.1f\n", i0.y, i1.y, i1.mass);
+			 CHECK(i1.y > 110.0f && i1.y < 120.0f); // landed on the floor
+			 CHECK(i1.wall_lost == 0);
+			 int nw = 0, ns = 0;
+			 std::vector<VesselRasterCell> rc;
+			 w->vessel_raster(c, rc);
+			 for (auto &r : rc) {
+				 if (r.cls != kVesselWall) continue;
+				 const MatId m = w->material_at(r.x, r.y);
+				 nw += m == wood;
+				 ns += m == salt;
+			 }
+			 std::printf("    wood %d salt %d angle %.3f\n", nw, ns, i1.angle);
+			 CHECK(nw == ns && nw >= 48); // the raster may list a pixel twice
+			 // Cutting it in two makes two bodies.
+			 const int before = int(w->vessel_ids().size());
+			 for (int y = 0; y < 128; y++) w->paint_circle(int(i1.x + 0.5f), y, 1, kEmpty, false);
+			 run(*w, 5);
+			 std::printf("    bodies %d -> %d\n", before, int(w->vessel_ids().size()));
+			 CHECK(int(w->vessel_ids().size()) == before + 1);
+		 } },
+		{ "loosen drops a painted rock but not the floor", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), sand = id(*w, "sand");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 w->paint_circle(80, 60, 5, stone, true);
+			 w->paint_circle(80, 66, 2, sand, true); // a different substance touching it stays put
+			 CHECK(w->loosen(10, 124, 512) < 0);     // the floor is too big
+			 CHECK(w->loosen(80, 30) < 0);           // nothing there
+			 const int sand0 = w->count(sand);
+			 const int r = w->loosen(80, 60);
+			 CHECK(r >= 0);
+			 VesselInfo a;
+			 w->vessel_info(r, a);
+			 run(*w, 200);
+			 VesselInfo b;
+			 CHECK(w->vessel_info(r, b));
+			 std::printf("    rock y %.1f -> %.1f\n", a.y, b.y);
+			 CHECK(b.y > a.y + 40.0f);
+			 CHECK(w->count(sand) == sand0);
+			 CHECK(w->loosen(int(b.x), int(b.y)) < 0); // already a body
 		 } },
 		{ "under pressure water boils later", [] {
 			 auto w = make_world();

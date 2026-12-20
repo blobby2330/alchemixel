@@ -70,6 +70,15 @@ public:
 	int stopper_vessel(int id, int material, int thickness);
 	// A pressure blast: throws loose cells outwards and kicks bodies.
 	void blast(float x, float y, float strength, float radius);
+	// Rigid chunks. cells holds (x, y, material) triples in world cells; the
+	// biggest connected piece becomes one body thrown at (vx, vy) cells/tick.
+	// Returns the body id or -1.
+	int add_chunk(const PackedInt32Array &cells, float vx, float vy);
+	// Turns the solid under (x, y), and all of the same substance touching it,
+	// into a body. -1 for vessel walls and pieces over max_cells.
+	int loosen(int x, int y, int max_cells);
+	// The substance id in a cell (0 = empty), cheap enough to call per pixel.
+	int material_at(int x, int y) const;
 	PackedInt32Array get_vessel_ids() const;
 	int get_vessel_lost_cells() const;
 	// The world cells the vessel covers as stamped now, 4 ints per cell:

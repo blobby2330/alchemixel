@@ -220,6 +220,23 @@ void SimWorld::blast(float x, float y, float strength, float radius) {
 	if (world_) world_->blast(x, y, strength, radius);
 }
 
+int SimWorld::add_chunk(const PackedInt32Array &cells, float vx, float vy) {
+	if (!world_) return -1;
+	std::vector<alx::World::ChunkCell> list;
+	list.reserve(size_t(cells.size() / 3));
+	for (int64_t k = 0; k + 2 < cells.size(); k += 3)
+		list.push_back({ int(cells[k]), int(cells[k + 1]), alx::MatId(cells[k + 2]) });
+	return world_->add_chunk(list, vx, vy);
+}
+
+int SimWorld::loosen(int x, int y, int max_cells) {
+	return world_ ? world_->loosen(x, y, max_cells) : -1;
+}
+
+int SimWorld::material_at(int x, int y) const {
+	return world_ ? int(world_->material_at(x, y)) : 0;
+}
+
 PackedInt32Array SimWorld::get_vessel_raster(int id) const {
 	PackedInt32Array out;
 	std::vector<alx::VesselRasterCell> cells;
@@ -396,6 +413,9 @@ void SimWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_vessel_info", "id"), &SimWorld::get_vessel_info);
 	ClassDB::bind_method(D_METHOD("stopper_vessel", "id", "material", "thickness"), &SimWorld::stopper_vessel, DEFVAL(3));
 	ClassDB::bind_method(D_METHOD("blast", "x", "y", "strength", "radius"), &SimWorld::blast);
+	ClassDB::bind_method(D_METHOD("add_chunk", "cells", "vx", "vy"), &SimWorld::add_chunk, DEFVAL(0.0f), DEFVAL(0.0f));
+	ClassDB::bind_method(D_METHOD("loosen", "x", "y", "max_cells"), &SimWorld::loosen, DEFVAL(4096));
+	ClassDB::bind_method(D_METHOD("material_at", "x", "y"), &SimWorld::material_at);
 	ClassDB::bind_method(D_METHOD("get_vessel_ids"), &SimWorld::get_vessel_ids);
 	ClassDB::bind_method(D_METHOD("get_vessel_lost_cells"), &SimWorld::get_vessel_lost_cells);
 	ClassDB::bind_method(D_METHOD("get_vessel_raster", "id"), &SimWorld::get_vessel_raster);

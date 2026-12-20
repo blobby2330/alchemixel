@@ -19,6 +19,10 @@ const TILT_KEY_SPEED := 150.0 ## degrees per second with Q / E
 const TILT_WHEEL_STEP := 12.0 ## degrees per wheel notch while holding
 const TOOL_HEAT := -2
 const TOOL_COOL := -3
+const CHUNKS_DIR := "res://data/chunks"
+const CHUNK_OFF := 0
+const CHUNK_DRAW := 1 ## B: the brush paints a ghost; releasing LMB makes it one rigid body
+const CHUNK_STAMP := 2 ## G: click to place a premade chunk
 
 var sim: SimWorld
 var view_tex: ImageTexture
@@ -62,6 +66,15 @@ var event_cursor := 0 ## sim event reader (pops, bursts, blasts)
 var flashes: Array = [] ## [{pos: Vector2, age: float, size: float, color: Color}] for pops and bursts
 var _ui_panel: Control
 
+var chunk_mode := CHUNK_OFF
+var ghost := {} ## Vector2i world cell (x not wrapped) -> material id: the chunk being drawn
+var chunk_types: Array = [] ## [{name, cells: [Vector3i(dx, dy, mat)]}] from data/chunks/chunks.toml
+var chunk_error := ""
+var stamp_index := 0
+var stamp_turns := 0 ## quarter turns clockwise (Q / E in stamp mode)
+var chunk_note := "" ## last message from the chunk tools
+var _mat_colors := {} ## material id -> Color, for ghosts
+
 
 func _ready() -> void:
 	# This root Control covers the whole window. With the default mouse filter
@@ -76,6 +89,7 @@ func _ready() -> void:
 	Substances.attach(sim)
 	_on_library_changed()
 	_load_vessels()
+	_load_chunks()
 	_build_workbench()
 	cam_y = WORLD_H - VIEW_H
 	get_viewport().size_changed.connect(_layout)
@@ -133,6 +147,7 @@ func _build_ui() -> void:
 	help_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.75))
 	help_label.text = "LMB paint (or grab a vessel: drag to carry, wheel or Q/E to tilt)   RMB erase   Shift+LMB empty only   wheel brush   MMB pick (opens the designer)\n" \
 		+ "C cork the vessel under the mouse (Shift+C stone stopper: it never pops, so the glass bursts)\n" \
+		+ "B draw a chunk (paint a ghost, release LMB to drop it; hold Ctrl to keep adding, Enter drops)   G stamp a chunk (G / Shift+G pick, Q/E turn)   L loosen the solid under the mouse   Esc stop\n" \
 		+ "1-9 spawn vessel   Del remove vessel   A/D or arrows pan   W/S up/down   Space pause   . step   O overlay   R reload vessels   X reset   F2 designer   F9 record GIF"
 	add_child(help_label)
 
@@ -170,6 +185,7 @@ func _layout() -> void:
 ## The library has already pushed itself into the world: refresh the look
 ## and the list.
 func _on_library_changed() -> void:
+	_mat_colors.clear()
 	materials_error = Substances.error
 	Substances.setup_shader(shader_mat)
 	_fill_material_list()
@@ -425,8 +441,10 @@ func _mouse_in_view() -> bool:
 func _handle_painting() -> void:
 	var lmb := Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
 	var rmb := Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
-	if held_vessel >= 0 or grab_stroke:
+	if held_vessel >= 0 or grab_stroke or chunk_mode == CHUNK_STAMP:
 		lmb = false
+	if chunk_mode == CHUNK_STAMP:
+		rmb = false
 	if (not lmb and not rmb) or not _mouse_in_view() or _mouse_over_ui():
 		last_paint_cell = Vector2i(-99999, -99999)
 		return
@@ -441,7 +459,9 @@ func _handle_painting() -> void:
 
 
 func _apply_tool(x: int, y: int, erase: bool) -> void:
-	if erase:
+	if chunk_mode == CHUNK_DRAW:
+		_paint_ghost(x, y, erase)
+	elif erase:
 		sim.paint(x, y, brush_radius, 0, false)
 	elif current_tool == TOOL_HEAT:
 		sim.heat(x, y, brush_radius, 25.0)
@@ -459,19 +479,28 @@ func _mouse_over_ui() -> bool:
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		if event.pressed:
-			grab_stroke = _try_grab()
+			if chunk_mode == CHUNK_STAMP:
+				_place_stamp()
+			elif chunk_mode == CHUNK_OFF:
+				grab_stroke = _try_grab()
 		else:
 			grab_stroke = false
+			if chunk_mode == CHUNK_DRAW and not event.ctrl_pressed:
+				_commit_ghost()
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_MIDDLE:
 		_pick_substance()
 	if event is InputEventMouseButton and event.pressed:
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
-			if held_vessel >= 0:
+			if chunk_mode == CHUNK_STAMP:
+				_cycle_stamp(-1)
+			elif held_vessel >= 0:
 				held_angle += deg_to_rad(TILT_WHEEL_STEP)
 			else:
 				brush_radius = mini(brush_radius + 1, 40)
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			if held_vessel >= 0:
+			if chunk_mode == CHUNK_STAMP:
+				_cycle_stamp(1)
+			elif held_vessel >= 0:
 				held_angle -= deg_to_rad(TILT_WHEEL_STEP)
 			else:
 				brush_radius = maxi(brush_radius - 1, 0)
@@ -486,8 +515,27 @@ func _unhandled_input(event: InputEvent) -> void:
 				overlay_mode = (overlay_mode + 1) % 3
 			KEY_R:
 				_load_vessels() # substances reload by themselves
+				_load_chunks()
+			KEY_B:
+				_set_chunk_mode(CHUNK_OFF if chunk_mode == CHUNK_DRAW else CHUNK_DRAW)
+			KEY_G:
+				if chunk_mode == CHUNK_STAMP:
+					_cycle_stamp(-1 if event.shift_pressed else 1)
+				else:
+					_set_chunk_mode(CHUNK_STAMP)
+			KEY_Q, KEY_E:
+				if chunk_mode == CHUNK_STAMP:
+					stamp_turns = posmod(stamp_turns + (1 if event.physical_keycode == KEY_E else -1), 4)
+			KEY_L:
+				_loosen_at_mouse()
+			KEY_ENTER, KEY_KP_ENTER:
+				if chunk_mode == CHUNK_DRAW:
+					_commit_ghost()
+			KEY_ESCAPE:
+				_set_chunk_mode(CHUNK_OFF)
 			KEY_X:
 				held_vessel = -1
+				ghost.clear()
 				sim.clear()
 				_build_workbench()
 			KEY_C:
@@ -545,8 +593,18 @@ func _update_labels() -> void:
 		lines.append("substances error: " + materials_error)
 	if not vessels_error.is_empty():
 		lines.append("vessels.toml error: " + vessels_error)
+	if not chunk_error.is_empty():
+		lines.append("chunks.toml error: " + chunk_error)
+	if chunk_mode == CHUNK_DRAW:
+		lines.append("DRAW CHUNK with %s: %d cells (release LMB to drop, Ctrl keeps adding, RMB erases ghost, Esc stops)" % [
+			_tool_name(), ghost.size()])
+	elif chunk_mode == CHUNK_STAMP and not chunk_types.is_empty():
+		lines.append("STAMP %s (%d of %d; G / Shift+G or wheel pick, Q/E turn, Esc stops)" % [
+			chunk_types[stamp_index].name, stamp_index + 1, chunk_types.size()])
+	if not chunk_note.is_empty():
+		lines.append(chunk_note)
 	info_label.text = "\n".join(lines)
-	var has_error := not materials_error.is_empty() or not vessels_error.is_empty()
+	var has_error := not materials_error.is_empty() or not vessels_error.is_empty() or not chunk_error.is_empty()
 	info_label.add_theme_color_override("font_color", Color(1, 0.5, 0.5) if has_error else Color.WHITE)
 
 	var s := sim.get_stats()
@@ -623,6 +681,7 @@ func _near_view(x: float) -> float:
 
 func _draw_overlay() -> void:
 	_draw_pressure_gauges()
+	_draw_chunk_ghosts()
 	for f in flashes:
 		var k: float = f.age / 0.35
 		var fp: Vector2 = f.pos
@@ -648,7 +707,7 @@ func _draw_overlay() -> void:
 				g.x = _near_view(g.x)
 				overlay_layer.draw_circle(view_origin + (g - Vector2(cam_x, cam_y)) * pixel_scale, 3.0, col)
 	# Brush outline.
-	if held_vessel < 0 and hover_vessel < 0 and _mouse_in_view():
+	if chunk_mode != CHUNK_STAMP and held_vessel < 0 and (hover_vessel < 0 or chunk_mode == CHUNK_DRAW) and _mouse_in_view():
 		var c := _mouse_cell()
 		var center := view_origin + (Vector2(c) - Vector2(cam_x, cam_y) + Vector2(0.5, 0.5)) * pixel_scale
 		overlay_layer.draw_arc(center, (brush_radius + 0.5) * pixel_scale, 0, TAU, 32, Color(1, 1, 1, 0.5), 1.0)
@@ -672,3 +731,197 @@ func _draw_overlay() -> void:
 			var col := Color(1.0, 0.55, 0.1, 0.18) if (a & 2) else Color(0.2, 1.0, 0.3, 0.14)
 			overlay_layer.draw_rect(rect, col, true)
 			overlay_layer.draw_rect(rect, Color(col, 0.6), false, 1.0)
+
+
+# ------------------------------------------------------------------ chunks
+# Rigid chunks of substances. A brush stroke in the live sim would start
+# falling while it is drawn, so chunks are drawn into a ghost layer (or
+# picked from premade stamps) and become one rigid body all at once.
+
+func _load_chunks() -> void:
+	chunk_types.clear()
+	chunk_error = ""
+	var path := CHUNKS_DIR + "/chunks.toml"
+	var text := FileAccess.get_file_as_string(path)
+	if text.is_empty():
+		chunk_error = "could not read " + path
+		return
+	var parsed := sim.parse_toml(text)
+	if not parsed.ok:
+		chunk_error = str(parsed.error)
+		return
+	var data: Dictionary = parsed.data
+	var legend := {}
+	var leg: Dictionary = data.get("legend", {})
+	for k in leg:
+		var m := sim.find_material(str(leg[k]))
+		if m <= 0:
+			chunk_error = "unknown substance " + str(leg[k])
+			continue
+		legend[str(k).to_lower().trim_prefix("#")] = m
+	for c in data.get("chunk", []):
+		var img := _load_mask(CHUNKS_DIR + "/" + str(c.get("image", "")))
+		if img == null:
+			chunk_error = "could not load " + str(c.get("image", ""))
+			continue
+		img.convert(Image.FORMAT_RGBA8)
+		var cells: Array[Vector3i] = []
+		var w := img.get_width()
+		var h := img.get_height()
+		for y in h:
+			for x in w:
+				var px := img.get_pixel(x, y)
+				if px.a < 0.5:
+					continue
+				var m: int = legend.get(px.to_html(false), -1)
+				if m <= 0:
+					chunk_error = "%s: color #%s is not in the legend" % [c.get("image", ""), px.to_html(false)]
+					continue
+				cells.append(Vector3i(x - w / 2, y - h / 2, m))
+		if not cells.is_empty():
+			chunk_types.append({name = str(c.get("name", c.get("image", "chunk"))), cells = cells})
+	stamp_index = clampi(stamp_index, 0, maxi(0, chunk_types.size() - 1))
+
+
+func _set_chunk_mode(mode: int) -> void:
+	chunk_mode = mode
+	ghost.clear()
+	chunk_note = ""
+	if mode == CHUNK_STAMP and chunk_types.is_empty():
+		chunk_note = "no chunks in " + CHUNKS_DIR + "/chunks.toml"
+		chunk_mode = CHUNK_OFF
+
+
+func _cycle_stamp(step: int) -> void:
+	if not chunk_types.is_empty():
+		stamp_index = posmod(stamp_index + step, chunk_types.size())
+
+
+func _tool_name() -> String:
+	var names := sim.get_material_names()
+	return names[current_tool] if current_tool > 0 and current_tool < names.size() else "(pick a solid)"
+
+
+## Solids and powders can be chunks; a lump of water would just be odd.
+func _chunkable(m: int) -> bool:
+	if m <= 0:
+		return false
+	var names := sim.get_material_names()
+	if m >= names.size() or not Substances.has(names[m]):
+		return false
+	var phase := str(Substances.get_value(names[m], "phase"))
+	return phase == "solid" or phase == "powder"
+
+
+func _paint_ghost(x: int, y: int, erase: bool) -> void:
+	if not erase and not _chunkable(current_tool):
+		chunk_note = "chunks are made of solids or powders: pick one in the list"
+		return
+	chunk_note = ""
+	var r := brush_radius
+	for dy in range(-r, r + 1):
+		for dx in range(-r, r + 1):
+			if dx * dx + dy * dy > r * r + r:
+				continue
+			var c := Vector2i(x + dx, y + dy)
+			if c.y < 0 or c.y >= WORLD_H:
+				continue
+			if erase:
+				ghost.erase(c)
+			else:
+				ghost[c] = current_tool
+
+
+func _commit_ghost() -> void:
+	if ghost.is_empty():
+		return
+	var arr := PackedInt32Array()
+	for c: Vector2i in ghost:
+		arr.append(c.x)
+		arr.append(c.y)
+		arr.append(int(ghost[c]))
+	var id := sim.add_chunk(arr)
+	chunk_note = "" if id >= 0 else "no room for the chunk there"
+	ghost.clear()
+
+
+func _stamp_cells() -> Array[Vector3i]:
+	var out: Array[Vector3i] = []
+	if chunk_types.is_empty():
+		return out
+	var m := _mouse_cell()
+	for c: Vector3i in chunk_types[stamp_index].cells:
+		var dx := c.x
+		var dy := c.y
+		for t in stamp_turns:
+			var k := dx
+			dx = -dy
+			dy = k
+		out.append(Vector3i(m.x + dx, m.y + dy, c.z))
+	return out
+
+
+func _place_stamp() -> void:
+	if not _mouse_in_view() or _mouse_over_ui():
+		return
+	var arr := PackedInt32Array()
+	for c in _stamp_cells():
+		arr.append(c.x)
+		arr.append(c.y)
+		arr.append(c.z)
+	if arr.is_empty():
+		return
+	chunk_note = "" if sim.add_chunk(arr) >= 0 else "no room for the chunk there"
+
+
+func _loosen_at_mouse() -> void:
+	if not _mouse_in_view():
+		return
+	var c := _mouse_cell()
+	var id := sim.loosen(c.x, c.y, 4096)
+	if id >= 0:
+		chunk_note = ""
+	elif sim.vessel_at(c.x, c.y) >= 0:
+		chunk_note = "that is already a body"
+	else:
+		chunk_note = "nothing to loosen there (only solids, and pieces under 4096 cells: not the floor)"
+
+
+func _mat_color(m: int) -> Color:
+	if _mat_colors.has(m):
+		return _mat_colors[m]
+	var col := Color(0.8, 0.8, 0.8)
+	var names := sim.get_material_names()
+	if m > 0 and m < names.size() and Substances.has(names[m]):
+		var ramp: Array[Color] = Substances.ramp_of(names[m])
+		if not ramp.is_empty():
+			col = ramp[ramp.size() / 2]
+	_mat_colors[m] = col
+	return col
+
+
+## The chunk being drawn, or the stamp under the mouse: translucent cells,
+## red where something is already in the way (those cells are left out).
+func _draw_chunk_ghosts() -> void:
+	var cells: Array[Vector3i] = []
+	if chunk_mode == CHUNK_DRAW:
+		for c: Vector2i in ghost:
+			cells.append(Vector3i(c.x, c.y, int(ghost[c])))
+	elif chunk_mode == CHUNK_STAMP and _mouse_in_view():
+		cells = _stamp_cells()
+	if cells.is_empty():
+		return
+	var cam := Vector2(cam_x, cam_y)
+	var size := Vector2.ONE * pixel_scale
+	var pulse := 0.55 + 0.15 * sin(shader_time * 6.0)
+	var view := view_rect.get_rect()
+	for c in cells:
+		var p := Vector2(_near_view(c.x + 0.5) - 0.5, c.y)
+		var pos := view_origin + (p - cam) * pixel_scale
+		if not view.has_point(pos):
+			continue
+		var col := _mat_color(c.z)
+		if sim.material_at(c.x, c.y) != 0:
+			col = Color(1.0, 0.2, 0.2)
+		col.a = pulse
+		overlay_layer.draw_rect(Rect2(pos, size), col, true)
