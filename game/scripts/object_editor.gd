@@ -1157,3 +1157,7 @@ func capture_rect() -> Rect2:
 
 func capture_cell_px() -> int:
 	return ZOOMS[zoom]
+
+
+func capture_layers() -> Array:
+	return [{view = _view, sim = _sim, origin = Vector2i.ZERO, wrap = 0}]

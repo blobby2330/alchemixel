@@ -470,6 +470,14 @@ func capture_rect() -> Rect2:
 	return r
 
 
+## The views to record, with the world each one shows (see devkit.gd).
+func capture_layers() -> Array:
+	var out := [{view = _view, sim = sim, origin = Vector2i.ZERO, wrap = 0}]
+	if sim_b != null:
+		out.append({view = _view_b, sim = sim_b, origin = Vector2i.ZERO, wrap = 0})
+	return out
+
+
 func _lane_sim() -> SimWorld:
 	return sim_b if _mouse_lane == 1 and sim_b != null else sim
 

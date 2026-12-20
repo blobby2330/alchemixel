@@ -4,6 +4,7 @@
 #include <godot_cpp/core/class_db.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <unordered_map>
 
 namespace alx_gif {
@@ -220,6 +221,181 @@ void GifRecorder::add_frame(const Ref<Image> &image) {
 	frames_.push_back(std::move(f));
 }
 
+// ------------------------------------------------------------------ colorize
+// A CPU port of game/shaders/cells.gdshader. Keep the two in step.
+
+namespace {
+
+struct V3 {
+	float r, g, b;
+};
+
+float fract(float x) { return x - std::floor(x); }
+
+float hash12(float px, float py) {
+	float x = fract(px * 0.1031f), y = fract(py * 0.1031f), z = fract(px * 0.1031f);
+	const float d = x * (y + 33.33f) + y * (z + 33.33f) + z * (x + 33.33f);
+	x += d;
+	y += d;
+	z += d;
+	return fract((x + y) * z);
+}
+
+float vnoise(float px, float py) {
+	const float ix = std::floor(px), iy = std::floor(py);
+	float fx = px - ix, fy = py - iy;
+	fx = fx * fx * (3.0f - 2.0f * fx);
+	fy = fy * fy * (3.0f - 2.0f * fy);
+	const float a = hash12(ix, iy), b = hash12(ix + 1, iy), c = hash12(ix, iy + 1), d = hash12(ix + 1, iy + 1);
+	const float ab = a + (b - a) * fx, cd = c + (d - c) * fx;
+	return ab + (cd - ab) * fy;
+}
+
+V3 mix(V3 a, V3 b, float t) { return { a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t }; }
+
+float clamp01(float x) { return std::clamp(x, 0.0f, 1.0f); }
+
+} // namespace
+
+Ref<Image> GifRecorder::colorize(const Ref<Image> &cells_in, const Ref<Image> &look_in, int origin_x, int origin_y,
+		int world_width) const {
+	Ref<Image> out;
+	if (cells_in.is_null() || look_in.is_null() || cells_in->is_empty() || look_in->is_empty()) return out;
+	Ref<Image> cells = cells_in->duplicate();
+	cells->convert(Image::FORMAT_RGBA8);
+	Ref<Image> look = look_in->duplicate();
+	if (look->is_compressed()) look->decompress();
+	look->convert(Image::FORMAT_RGBA8);
+	const int W = cells->get_width(), H = cells->get_height();
+	const int LW = look->get_width(), LH = look->get_height();
+	const PackedByteArray cd = cells->get_data();
+	const PackedByteArray ld = look->get_data();
+	const uint8_t *C = cd.ptr();
+	const uint8_t *Lp = ld.ptr();
+	auto id_at = [&](int x, int y) -> int {
+		x = std::clamp(x, 0, W - 1);
+		y = std::clamp(y, 0, H - 1);
+		const uint8_t *c = C + (size_t(y) * W + x) * 4;
+		return int(c[0]) + int(c[1]) * 256;
+	};
+	auto Lb = [&](int id, int col, int k) -> int {
+		if (id < 0 || id >= LH || col >= LW) return 0;
+		return Lp[(size_t(id) * LW + col) * 4 + k];
+	};
+	auto Lf = [&](int id, int col, int k) -> float { return Lb(id, col, k) / 255.0f; };
+	auto ramp = [&](int id, int i) -> V3 { return { Lf(id, i, 0), Lf(id, i, 1), Lf(id, i, 2) }; };
+	PackedByteArray od;
+	od.resize(int64_t(W) * H * 3);
+	uint8_t *O = od.ptrw();
+	for (int y = 0; y < H; y++) {
+		for (int x = 0; x < W; x++) {
+			const uint8_t *c = C + (size_t(y) * W + x) * 4;
+			const int id = int(c[0]) + int(c[1]) * 256;
+			V3 col{ 0.02f, 0.015f, 0.015f };
+			if (id != 65535) {
+				const float seed = c[2] / 255.0f;
+				const float temp = (c[3] / 255.0f) * 1550.0f - 50.0f;
+				int wx = x + origin_x, wy = y + origin_y;
+				if (world_width > 0) wx = ((wx % world_width) + world_width) % world_width;
+				const int n = std::max(1, Lb(id, 8, 0));
+				const int grain = Lb(id, 8, 1);
+				const float scale = std::max(1.0f, float(Lb(id, 8, 2)));
+				const bool world_grain = Lb(id, 8, 3) > 0;
+				float t;
+				if (world_grain) {
+					if (grain == 0) t = hash12(float(wx), float(wy));
+					else if (grain == 1) t = vnoise(wx / scale, wy / scale);
+					else if (grain == 2) t = fract(wy / scale + 0.35f * vnoise(wx / (scale * 2.5f), wy / (scale * 2.5f)));
+					else if (grain == 3) t = 1.0f - std::fabs(2.0f * vnoise(wx / scale, wy / scale) - 1.0f);
+					else t = fract((wx + wy) / scale);
+				} else {
+					if (grain == 0) t = hash12(seed * 255.0f, float(id));
+					else if (grain == 1) t = seed;
+					else if (grain == 2) t = fract(seed * scale * 0.25f);
+					else if (grain == 3) t = 1.0f - clamp01(std::fabs(seed - 0.5f) * scale * 0.5f);
+					else t = (fract(seed * scale * 0.5f) >= 0.5f) ? 1.0f : 0.0f;
+				}
+				int idx = std::clamp(int(t * float(n)), 0, n - 1);
+				if (id != 0) {
+					const int up = id_at(x, y - 1), dn = id_at(x, y + 1), lf = id_at(x - 1, y), rt = id_at(x + 1, y);
+					const bool edge = up != id || dn != id || lf != id || rt != id;
+					const int sx = Lb(id, 9, 0), sy = Lb(id, 9, 1), sz = Lb(id, 9, 2), sw = Lb(id, 9, 3);
+					if (sz > 0 && edge) idx = 0;
+					else if (sx > 0 && up != id) idx += sx;
+					else if (sy > 0 && edge) idx -= sy;
+					if (sw > 0) {
+						const int depth = std::max(1, Lb(id, 12, 3));
+						int k = 0;
+						for (int i = 1; i <= 16 && i <= depth; i++) {
+							if (id_at(x, y - i) != id) break;
+							k = i;
+						}
+						idx -= (sw * k) / depth;
+					}
+					idx = std::clamp(idx, 0, n - 1);
+				}
+				const int an = std::max(1, Lb(0, 8, 0));
+				const int ai = std::clamp(int(hash12(seed * 255.0f, 0.0f) * float(an)), 0, an - 1);
+				const V3 air = ramp(0, ai);
+				col = mix(air, ramp(id, idx), Lf(id, idx, 3));
+				if (id != 0) {
+					const float glow = Lf(id, 10, 0);
+					if (glow > 0.0f) {
+						const float k = 1.0f + (1.15f - 1.0f) * glow;
+						col = { col.r * k, col.g * k, col.b * k };
+						if (Lf(id, 11, 3) > 0.5f) col = mix(col, ramp(id, 11), glow * 0.35f);
+					}
+					const int inc = Lb(id, 12, 0);
+					if (inc > 0) {
+						const float from = (inc / 255.0f) * 1550.0f - 50.0f;
+						if (temp > from) {
+							const float kk = clamp01((temp - from) / 1000.0f);
+							const V3 hot = mix({ 0.55f, 0.05f, 0.0f }, { 1.0f, 0.8f, 0.4f }, kk);
+							col = mix(col, hot, std::clamp((temp - from) / 700.0f, 0.0f, 0.85f) * (1.0f - glow));
+						}
+					}
+					const int frost = Lb(id, 12, 1);
+					if (frost > 0) {
+						const float below = (frost / 255.0f) * 1550.0f - 50.0f;
+						if (temp < below) col = mix(col, { 0.82f, 0.92f, 1.0f }, std::clamp((below - temp) / 40.0f, 0.0f, 0.6f));
+					}
+					const float relief = Lf(id, 13, 3);
+					if (relief > 0.0f) {
+						if (id_at(x - 1, y - 1) == id) {
+							const float tn = world_grain ? vnoise((wx - 1) / scale, (wy - 1) / scale)
+														 : C[(size_t(std::max(0, y - 1)) * W + std::max(0, x - 1)) * 4 + 2] / 255.0f;
+							const float dh = float(idx) / float(n) - tn;
+							const float k = 1.0f + relief * 0.35f * std::clamp(dh, -1.0f, 1.0f);
+							col = { col.r * k, col.g * k, col.b * k };
+						} else {
+							const float k = 1.0f + relief * 0.2f;
+							col = { col.r * k, col.g * k, col.b * k };
+						}
+					}
+					if (Lf(id, 10, 3) > 0.5f) {
+						V3 best = col;
+						float bd = 1e9f;
+						for (int i = 0; i < 8 && i < n; i++) {
+							const V3 rc = mix(air, ramp(id, i), Lf(id, i, 3));
+							const float d = (rc.r - col.r) * (rc.r - col.r) + (rc.g - col.g) * (rc.g - col.g) + (rc.b - col.b) * (rc.b - col.b);
+							if (d < bd) {
+								bd = d;
+								best = rc;
+							}
+						}
+						col = best;
+					}
+				}
+			}
+			uint8_t *o = O + (size_t(y) * W + x) * 3;
+			o[0] = uint8_t(std::lround(clamp01(col.r) * 255.0f));
+			o[1] = uint8_t(std::lround(clamp01(col.g) * 255.0f));
+			o[2] = uint8_t(std::lround(clamp01(col.b) * 255.0f));
+		}
+	}
+	return Image::create_from_data(W, H, false, Image::FORMAT_RGB8, od);
+}
+
 String GifRecorder::save(const String &path) {
 	if (frames_.empty()) return "nothing recorded";
 	std::vector<uint8_t> bytes = alx_gif::encode(frames_, w_, h_, delay_, scale_);
@@ -236,6 +412,7 @@ String GifRecorder::save(const String &path) {
 void GifRecorder::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("start", "width", "height", "delay_cs", "scale"), &GifRecorder::start);
 	ClassDB::bind_method(D_METHOD("add_frame", "image"), &GifRecorder::add_frame);
+	ClassDB::bind_method(D_METHOD("colorize", "cells", "look", "origin_x", "origin_y", "world_width"), &GifRecorder::colorize);
 	ClassDB::bind_method(D_METHOD("get_frame_count"), &GifRecorder::get_frame_count);
 	ClassDB::bind_method(D_METHOD("get_width"), &GifRecorder::get_width);
 	ClassDB::bind_method(D_METHOD("get_height"), &GifRecorder::get_height);

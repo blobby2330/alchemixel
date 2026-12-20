@@ -32,6 +32,7 @@ var palette: PackedColorArray = [] ## the project palette that palette_lock snap
 ## One row per substance id with its ramp and look layers, for the cell shader.
 ## Shared by every view; rebuilt after each change.
 var look_texture: ImageTexture
+var look_image: Image ## the same table on the CPU (for GIF recording without the GPU)
 var error := "" ## the last load or apply error, "" if all is well
 
 var _saved: Dictionary = {} ## name -> substance as last read from or written to disk
@@ -138,6 +139,7 @@ func _temp_byte(t: Variant) -> int:
 
 func _build_look() -> void:
 	var img := _look_image()
+	look_image = img
 	if look_texture == null or look_texture.get_height() != img.get_height():
 		look_texture = ImageTexture.create_from_image(img)
 	else:
