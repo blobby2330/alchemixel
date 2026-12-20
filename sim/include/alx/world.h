@@ -223,6 +223,7 @@ private:
 		std::vector<uint32_t> wall_cells;   // world cell indices stamped as walls
 		std::vector<uint32_t> wall_local;   // matching mask pixel index
 		std::vector<uint32_t> inside_cells; // world cells marked inside
+		std::vector<uint32_t> gap_cells;    // wall cells another body held at the last stamp (claimed once free)
 		int contents = 0;
 		// Pressure (update_pressure).
 		bool sealed = false;
@@ -362,6 +363,20 @@ private:
 	void raster_vessel(const Vessel &v, const Pose &p, std::vector<uint32_t> *walls,
 			std::vector<uint32_t> *wall_local, std::vector<uint32_t> *inside) const;
 	void restamp_vessel(int id, Vessel &v);
+	// Fusing: a solid inside a vessel (a cork, ice, a lump drawn in it) is
+	// not carried cell by cell, which shuffles it as the vessel turns; it
+	// becomes a pixel of the body's mask with its own substance, so it turns
+	// with the walls exactly, weighs, and blocks other bodies. Solids of the
+	// world that the vessel's mouth passes over are never taken in.
+	// fuse_solids returns true if anything was fused.
+	bool fuse_solids(int id, Vessel &v);
+	// Undoes the fusing of the mask pixel `local`: the world cell `keep`
+	// (or, given kNoCell, the first one it is stamped into) becomes loose
+	// contents, whatever it holds now; other copies of it are cleared.
+	static constexpr uint32_t kNoCell = 0xFFFFFFFFu;
+	void unfuse_pixel(int id, Vessel &v, uint32_t local, uint32_t keep);
+	bool fused_cell(const Vessel &v, uint32_t cell) const; // a world cell stamped from a fused pixel
+	bool gap_freed(const Vessel &v) const; // a cell in gap_cells is free to claim now
 	void unstamp_vessel(int id, Vessel &v);
 	void place_displaced(int id, std::vector<CellData> &cells, std::vector<uint32_t> &origins);
 	CellData read_cell(size_t i) const;

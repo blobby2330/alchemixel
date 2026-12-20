@@ -36,9 +36,17 @@ struct VesselShape {
 	// is the vessel's wall material, with seeds from a hash.
 	std::vector<MatId> mat;
 	std::vector<uint8_t> seed;
+	// Optional, w * h: 1 where a wall pixel is a fused solid, not the
+	// vessel's own wall: a cork, ice or a lump drawn inside that became part
+	// of the body so it turns with it exactly (see World's fusing notes).
+	// Such a pixel was kVesselInside, and becomes that again when the solid
+	// melts, burns or pops out. Empty = nothing fused.
+	std::vector<uint8_t> fused;
 	float cx = 0.0f, cy = 0.0f; // wall centroid, local pixel coords (pixel centers at +0.5)
 	float radius = 0.0f;        // furthest mask corner from the centroid
 	int inside_count = 0;
+
+	bool is_fused(size_t p) const { return !fused.empty() && fused[p] != 0; }
 
 	uint8_t at(int x, int y) const {
 		return (x < 0 || y < 0 || x >= w || y >= h) ? uint8_t(kVesselNone) : px[size_t(y) * size_t(w) + size_t(x)];

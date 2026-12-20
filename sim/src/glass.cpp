@@ -124,8 +124,11 @@ bool World::split_if_disconnected(int id) {
 	std::vector<int> comp(s.px.size(), -1);
 	int n = 0;
 	std::vector<int> stack;
+	// Fused solids (a cork, ice) do not hold a vessel together, and a lump
+	// fused in the middle of one is no reason to split it.
+	auto wall = [&](int x, int y) { return s.at(x, y) == kVesselWall && !s.is_fused(size_t(y) * s.w + x); };
 	for (int start = 0; start < int(s.px.size()); start++) {
-		if (s.px[size_t(start)] != kVesselWall || comp[size_t(start)] >= 0) continue;
+		if (!wall(start % s.w, start / s.w) || comp[size_t(start)] >= 0) continue;
 		comp[size_t(start)] = n;
 		stack.push_back(start);
 		while (!stack.empty()) {
@@ -134,7 +137,7 @@ bool World::split_if_disconnected(int id) {
 			const int x = p % s.w, y = p / s.w;
 			for (int k = 0; k < 8; k++) {
 				const int nx = x + D8x[k], ny = y + D8y[k];
-				if (s.at(nx, ny) != kVesselWall) continue;
+				if (!wall(nx, ny)) continue;
 				const int q = ny * s.w + nx;
 				if (comp[size_t(q)] >= 0) continue;
 				comp[size_t(q)] = n;
@@ -166,13 +169,17 @@ int World::break_apart(int id, const std::vector<int> &piece_of, double x, doubl
 	const b2Pos com = b2Body_GetWorldCenter(body);
 	std::unordered_map<uint32_t, int> piece_at; // world cell -> piece
 	std::vector<uint32_t> walls;
+	std::vector<uint32_t> plugs; // stoppers and other solids inside fall out as bodies too
 	for (size_t k = 0; k < v.wall_cells.size(); k++) {
 		const uint32_t c = v.wall_cells[k];
 		if (owner_[c] != me || mat_[c] != wall_mat_at(v, v.wall_local[k])) continue;
+		if (shape.is_fused(v.wall_local[k])) {
+			plugs.push_back(c);
+			continue;
+		}
 		walls.push_back(c);
 		piece_at[c] = piece_of[v.wall_local[k]];
 	}
-	std::vector<uint32_t> plugs; // stoppers and other solids inside fall out as bodies too
 	for (uint32_t i : v.inside_cells)
 		if (region_[i] == me && owner_[i] == 0 && mat_[i] != kEmpty && mats_[mat_[i]].phase == Phase::Solid) plugs.push_back(i);
 
@@ -315,7 +322,7 @@ void World::sag_vessel(int id, Vessel &v) {
 	for (int y = 0; y < s.h; y++) {
 		for (int x = 0; x < s.w; x++) {
 			const size_t pi = size_t(y) * s.w + x;
-			if (src[pi] != kVesselWall || dst[pi] != kVesselWall) continue;
+			if (src[pi] != kVesselWall || dst[pi] != kVesselWall || s.is_fused(pi)) continue;
 			const float t = v.wall_temp[pi];
 			if (t <= soft) continue;
 			if (at(src, x - ddx, y - ddy) == kVesselWall) continue; // only the top of the wall

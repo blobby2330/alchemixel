@@ -29,6 +29,10 @@ inline uint32_t hash32v(uint32_t x) {
 // chunks around them awake for nothing.
 constexpr double kRestampDistance = 0.05;
 
+// How many wall cells a body may share with other bodies before the grid
+// refuses its pose (or 1/16 of its wall cells, if more). See vessel_blocked.
+constexpr int kMaxSharedCells = 6;
+
 
 // Cell offsets sorted by distance, for "nearest free cell" searches.
 const std::vector<std::pair<int, int>> &spiral() {
@@ -316,20 +320,34 @@ void World::raster_vessel(const Vessel &v, const Pose &p, std::vector<uint32_t> 
 
 // Would the vessel's walls at pose p overlap something solid? This is the
 // grid's veto over Box2D: it uses the same raster the walls are stamped with.
+//
+// Against the world's own solids and powders it is strict. Against other
+// bodies it is lenient: Box2D already keeps bodies apart, and in a pile the
+// solver lets them sink into each other by a hair, which the conservative
+// raster turns into a shared cell or two. Vetoing those stopped every body
+// in a pile in fits and starts. Only a deep overlap (a fast body tunnelling
+// through a thin wall) is refused; shared cells go to whoever stamped first
+// (see restamp_vessel).
 bool World::vessel_blocked(int id, const Vessel &v, const Pose &p) const {
 	const uint8_t me = uint8_t(id + 1);
-	return scan_vessel_shape(v.shape, p.x, p.y, p.a, [&](int x, int y, uint8_t cls, int) {
+	int shared = 0, walls = 0;
+	const bool hit = scan_vessel_shape(v.shape, p.x, p.y, p.a, [&](int x, int y, uint8_t cls, int) {
 		if (cls != kVesselWall) return false;
+		walls++;
 		if (y < 0 || y >= h_) return true;
 		size_t i = idx(wrap_x(x), y);
 		MatId m = mat_[i];
 		if (m == kEmpty || owner_[i] == me || region_[i] == me) return false;
-		if (owner_[i] != 0 && ignoring(v, owner_[i])) return false;
+		if (owner_[i] != 0) {
+			if (!ignoring(v, owner_[i])) shared++;
+			return false;
+		}
 		Phase ph = mats_[m].phase;
 		if (ph == Phase::Solid) return true;
 		// A hand can push a vessel into sand (scooping); a dropped one rests on it.
 		return ph == Phase::Powder && !v.held;
 	});
+	return hit || shared > std::max(kMaxSharedCells, walls / 16);
 }
 
 // ------------------------------------------------------------------ API
@@ -353,7 +371,7 @@ void wall_mass_props(const VesselShape &s, const MaterialTable &mats, MatId wall
 			mx += density * dx;
 			my += density * dy;
 			mrr += density * (dx * dx + dy * dy);
-			count++;
+			if (!s.is_fused(size_t(y) * s.w + x)) count++; // fused solids are contents, not wall
 		}
 	}
 }
@@ -407,8 +425,10 @@ void World::unstamp_vessel(int id, Vessel &v) {
 	for (size_t k = 0; k < v.wall_cells.size(); k++) {
 		uint32_t i = v.wall_cells[k];
 		if (owner_[i] != me) continue;
-		if (mat_[i] == wall_mat_at(v, v.wall_local[k])) clear_cell(i);
+		// Fused solids are contents: they stay where they are, like the rest.
+		if (mat_[i] == wall_mat_at(v, v.wall_local[k]) && !v.shape.is_fused(v.wall_local[k])) clear_cell(i);
 		owner_[i] = 0;
+		wake(int(i % size_t(w_)), int(i / size_t(w_)));
 	}
 	for (uint32_t i : v.inside_cells) {
 		if (region_[i] == me) region_[i] = 0;
@@ -611,6 +631,14 @@ void World::process_wall_losses() {
 		if (k == v.wall_cells.size()) continue;
 		const uint32_t local = v.wall_local[k];
 		if (v.shape.px[local] != kVesselWall) continue;
+		if (v.shape.is_fused(local)) {
+			// A fused solid melted, burnt or was eaten: what it became is
+			// contents again (molten wax pools, a burnt cork leaves ash).
+			// The vessel lost no wall.
+			unfuse_pixel(id, v, local, pl.cell);
+			changed[size_t(id)] = 1;
+			continue;
+		}
 		v.shape.px[local] = kVesselNone;
 		changed[size_t(id)] = 1;
 		// Other cells the same mask pixel was rasterized into go with it.
@@ -730,6 +758,12 @@ void World::update_vessels() {
 	// 3. After: check each new pose against the grid and stamp it.
 	for (size_t k = 0; k < vessels_.size(); k++) {
 		if (vessels_[k].alive) settle_vessel_pose(int(k), vessels_[k]);
+	}
+	// A body that found some of its cells taken by a neighbour, which has
+	// since moved on, claims them now, before liquid can slip through.
+	for (size_t k = 0; k < vessels_.size(); k++) {
+		Vessel &v = vessels_[k];
+		if (v.alive && v.stamped && gap_freed(v)) restamp_vessel(int(k), v);
 	}
 
 	// 4. Pressure in sealed vessels; stoppers pop and walls burst. Then hard
@@ -907,7 +941,8 @@ void World::apply_vessel_loads(Vessel &v) {
 // ended up.
 void World::settle_vessel_pose(int id, Vessel &v) {
 	const b2BodyId body = b2LoadBodyId(v.body);
-	if (b2Body_IsAwake(body) || !v.stamped) {
+	const bool regap = gap_freed(v);
+	if (b2Body_IsAwake(body) || !v.stamped || regap) {
 		Pose p = body_pose(v);
 		if (p.x < 0.0 || p.x >= double(w_)) {
 			p.x = std::fmod(p.x, double(w_));
@@ -921,8 +956,14 @@ void World::settle_vessel_pose(int id, Vessel &v) {
 		const Pose sp = v.stamped_pose;
 		const double dx = wrap_dx(p.x - sp.x), dy = p.y - sp.y, da = p.a - sp.a;
 		const double move = std::max({ std::fabs(dx), std::fabs(dy), std::fabs(da) * double(v.shape.radius) });
-		if (!v.stamped || move > kRestampDistance) {
-			if (v.stamped && vessel_blocked(id, v, p)) {
+		if (!v.stamped || move > kRestampDistance || regap) {
+			if (v.stamped && move > 0.0 && vessel_blocked(id, v, p)) {
+				// Go along the way as far as it is clear, in steps of at most
+				// half a cell; then slide: try what is left of the move one
+				// axis at a time (across, down, turning), so a vessel dragged
+				// along the bench or pushed into a pile glides along it
+				// instead of stopping dead. Velocity is kept along the axes
+				// that went through.
 				const int n = std::clamp(int(std::ceil(move / 0.5)), 1, 64);
 				Pose best = sp;
 				int k = 1;
@@ -932,19 +973,41 @@ void World::settle_vessel_pose(int id, Vessel &v) {
 					if (vessel_blocked(id, v, cand)) break;
 					best = cand;
 				}
+				const double kept = double(k - 1) / n, rest = 1.0 - kept;
+				double kx = kept, ky = kept, ka = kept;
+				const double rem[3] = { dx * rest, dy * rest, da * rest };
+				// Small moves (a body settling, rocking on its support) just
+				// stop, as before, so that it can fall asleep.
+				const bool slide = v.held || move > 0.25;
+				for (int axis = 0; axis < 3 && slide && rest > 0.0; axis++) {
+					const double r = rem[axis];
+					const double len = axis == 2 ? std::fabs(r) * double(v.shape.radius) : std::fabs(r);
+					if (len < 1e-6) continue;
+					const int m = std::clamp(int(std::ceil(len / 0.5)), 1, 64);
+					int got = 0;
+					for (int j = 1; j <= m; j++) {
+						Pose cand = best;
+						const double t = double(j) / m;
+						(axis == 0 ? cand.x : axis == 1 ? cand.y : cand.a) += r * t;
+						if (vessel_blocked(id, v, cand)) break;
+						got = j;
+					}
+					if (got == 0) continue;
+					(axis == 0 ? best.x : axis == 1 ? best.y : best.a) += r * double(got) / m;
+					(axis == 0 ? kx : axis == 1 ? ky : ka) += rest * double(got) / m;
+				}
 				best.x = std::fmod(best.x, double(w_));
 				if (best.x < 0.0) best.x += double(w_);
-				const double kept = double(k - 1) / n;
-				set_body_pose(v, best, v.vx * kept, v.vy * kept, v.av * kept);
-				v.vx *= kept;
-				v.vy *= kept;
-				v.av *= kept;
+				set_body_pose(v, best, v.vx * kx, v.vy * ky, v.av * ka);
+				v.vx *= kx;
+				v.vy *= ky;
+				v.av *= ka;
 				p = best;
 			}
 			const double moved = std::max({ std::fabs(wrap_dx(p.x - sp.x)), std::fabs(p.y - sp.y),
 					std::fabs(p.a - sp.a) * double(v.shape.radius) });
 			v.pose = p;
-			if (!v.stamped || moved > 1e-9) restamp_vessel(id, v);
+			if (!v.stamped || moved > 1e-9 || regap) restamp_vessel(id, v);
 		} else {
 			v.pose = p;
 		}
@@ -994,11 +1057,123 @@ void World::update_slosh(int id, Vessel &v) {
 	if (v.sloshing) wake_box(v.pose.x, v.pose.y, v.shape.radius);
 }
 
+// ------------------------------------------------------------------ fusing
+
+bool World::fuse_solids(int id, Vessel &v) {
+	if (!v.stamped) return false;
+	const uint8_t me = uint8_t(id + 1);
+	VesselShape &s = v.shape;
+	const Pose &p = v.stamped_pose;
+	const double ca = std::cos(p.a), sa = std::sin(p.a);
+	bool any = false;
+	size_t keep = 0;
+	for (size_t k = 0; k < v.inside_cells.size(); k++) {
+		const uint32_t i = v.inside_cells[k];
+		const MatId m = mat_[i];
+		const bool solid = region_[i] == me && owner_[i] == 0 && m != kEmpty && mats_[m].phase == Phase::Solid;
+		int slot = -1;
+		if (solid) {
+			// The mask pixel under the cell, or failing that (the raster is a
+			// little generous at the walls) a free inside pixel touching it.
+			const int x = int(i % size_t(w_)), y = int(i / size_t(w_));
+			const double wx = wrap_dx(x + 0.5 + fx_[i] / 256.0 - p.x), wy = y + 0.5 + fy_[i] / 256.0 - p.y;
+			const double lx = s.cx + ca * wx + sa * wy, ly = s.cy - sa * wx + ca * wy;
+			const int ix = int(std::floor(lx)), iy = int(std::floor(ly));
+			double best = 1e30;
+			for (int dy = -1; dy <= 1; dy++)
+				for (int dx = -1; dx <= 1; dx++) {
+					const int qx = ix + dx, qy = iy + dy;
+					if (s.at(qx, qy) != kVesselInside) continue;
+					const double ex = qx + 0.5 - lx, ey = qy + 0.5 - ly;
+					const double d = ex * ex + ey * ey;
+					if (d < best) { best = d; slot = qy * s.w + qx; }
+				}
+		}
+		if (slot < 0) {
+			v.inside_cells[keep++] = i;
+			continue;
+		}
+		if (s.mat.empty()) s.mat.assign(s.px.size(), v.wall_mat);
+		if (s.seed.empty()) {
+			s.seed.resize(s.px.size());
+			for (size_t q = 0; q < s.px.size(); q++) s.seed[q] = uint8_t(hash32v(uint32_t(q) * 2654435761u));
+		}
+		if (s.fused.empty()) s.fused.assign(s.px.size(), 0);
+		s.px[size_t(slot)] = kVesselWall;
+		s.fused[size_t(slot)] = 1;
+		s.mat[size_t(slot)] = m;
+		s.seed[size_t(slot)] = seed_[i];
+		s.inside_count--;
+		v.wall_temp[size_t(slot)] = temp_[i];
+		region_[i] = 0;
+		owner_[i] = me;
+		fx_[i] = fy_[i] = 0;
+		v.wall_cells.push_back(i);
+		v.wall_local.push_back(uint32_t(slot));
+		any = true;
+	}
+	v.inside_cells.resize(keep);
+	if (any) wall_shape_changed(id, v);
+	return any;
+}
+
+bool World::gap_freed(const Vessel &v) const {
+	for (uint32_t i : v.gap_cells)
+		if (owner_[i] == 0) return true;
+	return false;
+}
+
+bool World::fused_cell(const Vessel &v, uint32_t cell) const {
+	if (v.shape.fused.empty()) return false;
+	for (size_t k = 0; k < v.wall_cells.size(); k++)
+		if (v.wall_cells[k] == cell) return v.shape.is_fused(v.wall_local[k]);
+	return false;
+}
+
+void World::unfuse_pixel(int id, Vessel &v, uint32_t local, uint32_t keep) {
+	const uint8_t me = uint8_t(id + 1);
+	VesselShape &s = v.shape;
+	if (!s.is_fused(local)) return;
+	s.px[local] = kVesselInside;
+	s.fused[local] = 0;
+	s.inside_count++;
+	// The pixel's matter stays in one cell, `keep` (the one that changed, or
+	// any if none did); a fatter raster may have drawn it into more, and
+	// those copies go.
+	bool kept = false;
+	size_t n = 0;
+	for (size_t j = 0; j < v.wall_cells.size(); j++) {
+		const uint32_t c = v.wall_cells[j];
+		if (v.wall_local[j] != local) {
+			v.wall_cells[n] = c;
+			v.wall_local[n] = v.wall_local[j];
+			n++;
+			continue;
+		}
+		const bool mine = owner_[c] == me;
+		if (!mine && c != keep && owner_[c] != 0) continue; // another body's cell by now
+		if (mine) owner_[c] = 0;
+		if (c == keep || (keep == kNoCell && !kept)) {
+			kept = true;
+		} else {
+			clear_cell(c);
+		}
+		region_[c] = me;
+		v.inside_cells.push_back(c);
+		wake(int(c % uint32_t(w_)), int(c / uint32_t(w_)));
+	}
+	v.wall_cells.resize(n);
+	v.wall_local.resize(n);
+}
+
 // Lifts the walls and contents from the old pose and puts them down at the
 // new one. Anything the walls land on is pushed out of the way, through any
 // liquid, powder or gas it touches, to the nearest free cell outside.
 void World::restamp_vessel(int id, Vessel &v) {
 	const uint8_t me = uint8_t(id + 1);
+
+	// 0. Solids inside become part of the body before it moves.
+	fuse_solids(id, v);
 
 	// 1. Lift the walls, remembering their temperature.
 	for (size_t k = 0; k < v.wall_cells.size(); k++) {
@@ -1040,14 +1215,35 @@ void World::restamp_vessel(int id, Vessel &v) {
 	// a neck passes through it for a moment; see ignoring()).
 	{
 		size_t keep = 0;
+		v.gap_cells.clear();
 		for (size_t k = 0; k < nw.size(); k++) {
-			if (owner_[nw[k]] != 0 && owner_[nw[k]] != me) continue;
+			if (owner_[nw[k]] != 0 && owner_[nw[k]] != me) {
+				// Another body holds this cell (bodies in a pile can share a
+				// cell or two; see vessel_blocked). The wall is solid there
+				// anyway; claim it as soon as it is free.
+				v.gap_cells.push_back(nw[k]);
+				continue;
+			}
 			nw[keep] = nw[k];
 			nwl[keep] = nwl[k];
 			keep++;
 		}
 		nw.resize(keep);
 		nwl.resize(keep);
+	}
+	// Solids of the world that the inside now covers (a rock the mouth came
+	// down over) are not ours: everything of ours that was solid is fused,
+	// and everything else was lifted in step 2. They stay put and stay out
+	// of the inside, so they are never carried off, and Box2D sees them as
+	// ground.
+	{
+		size_t keep = 0;
+		for (uint32_t i : ni) {
+			const MatId m = mat_[i];
+			if (owner_[i] == 0 && m != kEmpty && mats_[m].phase == Phase::Solid) continue;
+			ni[keep++] = i;
+		}
+		ni.resize(keep);
 	}
 	for (uint32_t i : ni) region_[i] = me;
 	for (uint32_t i : nw) {
@@ -1148,6 +1344,13 @@ void World::restamp_vessel(int id, Vessel &v) {
 				const size_t j = idx(nx[k], ny[k]);
 				if (bfs_seen_[j] == mark) continue;
 				bfs_seen_[j] = mark;
+				// Through the vessel's own walls and fused solids too: a cell
+				// that rounded onto the wall, or into ice at the bottom, still
+				// finds the room above.
+				if (owner_[j] == me) {
+					queue.push_back(uint32_t(j));
+					continue;
+				}
 				if (region_[j] != me || owner_[j] != 0) continue;
 				if (mat_[j] == kEmpty) write_cell(j, overflow[next++]);
 				else queue.push_back(uint32_t(j));
