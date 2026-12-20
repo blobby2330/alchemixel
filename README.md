@@ -20,6 +20,7 @@ through GDExtension.
 | `game/data/scenarios/` | Test bench scenarios: a PNG plus a few lines of TOML each. |
 | `game/data/vessels.toml` | Vessel types and how vessels feel (follow, sloshing, tilt, friction, buoyancy). Hot-reloaded. |
 | `game/vessels/` | Vessel masks: white pixels = glass wall. Placeholder shapes. |
+| `game/data/chunks/` | Premade rigid chunks for the stamp tool: PNGs plus `chunks.toml` (a color legend). Programmer art. |
 | `game/shaders/cells.gdshader` | Turns cell data into color with each substance's look layers. |
 | `extern/` | `godot-cpp` and `box2d` v3.2 (submodules) and `toml++` (vendored, MIT). |
 
@@ -70,6 +71,10 @@ game (not the editor) and build again.
 | 1 to 9 | Spawn a vessel type at the mouse (order from `vessels.toml`) |
 | Delete | Remove the vessel under the mouse (its contents spill) |
 | C / Shift+C | Cork the vessel under the mouse / stopper it with stone (only the glass can give) |
+| B | Draw a chunk: the brush paints a ghost with the selected solid or powder (switch substances mid-way to mix them, right mouse erases ghost cells); releasing the left mouse drops it as one rigid body. Hold Ctrl to keep adding over several strokes, then Enter |
+| G / Shift+G | Stamp premade chunks (`data/chunks/`): G again or the wheel picks, Q / E turn, click places |
+| L | Loosen: the solid under the mouse and all of the same substance touching it becomes a rigid body and falls |
+| Esc | Leave chunk drawing or stamping |
 | Shift + left mouse | Paint only into empty cells |
 | Right mouse | Erase |
 | Mouse wheel | Brush size (when not holding a vessel) |
@@ -272,3 +277,16 @@ Shards are ordinary vessels: grab them, burn them, float them. Above 70% of
 its melting point a wall with `sag` > 0 softens and its top slumps down and
 sideways in the vessel's own frame, so a glass in a fire droops before it
 melts.
+
+### Chunks
+
+Rocks, logs, lumps of salt: rigid bodies made of substances, for knocking
+about now and grinding in a mortar later. A brush stroke would start to fall
+while it is still being drawn, so chunks are drawn into a ghost layer first
+(B) or stamped whole from `data/chunks/` (G), and become one body at once.
+Under the hood a chunk is the same thing as a glass shard: a vessel whose
+every pixel is wall, each pixel keeping its own substance (a geode is a stone
+shell around salt). So chunks fall, tumble, float by density, burn, melt and
+corrode pixel by pixel, and a chunk cut in two becomes two bodies. L turns a
+painted solid into a chunk (refused for anything over 4096 cells, so the
+floor stays put). Powder pixels in a chunk stay put while it is a chunk.

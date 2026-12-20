@@ -468,7 +468,8 @@ void World::blast_impl(double x, double y, double strength, double radius) {
 int World::detach_body(const std::vector<uint32_t> &cells, int parent, double vx, double vy, double av,
 		bool auto_inside) {
 	if (cells.empty()) return -1;
-	// The most common material makes the body.
+	// The most common material is the body's main one (its look in tools,
+	// how it shatters); every pixel keeps its own.
 	std::vector<std::pair<MatId, int>> counts;
 	for (uint32_t i : cells) {
 		auto it = std::find_if(counts.begin(), counts.end(), [&](const auto &p) { return p.first == mat_[i]; });
@@ -497,11 +498,16 @@ int World::detach_body(const std::vector<uint32_t> &cells, int parent, double vx
 	s.h = maxy - miny + 1;
 	s.px.assign(size_t(s.w) * size_t(s.h), kVesselNone);
 	std::vector<float> temps(s.px.size(), ambient_temp);
+	s.mat.assign(s.px.size(), mat);
+	s.seed.assign(s.px.size(), 0);
 	for (size_t k = 0; k < cells.size(); k++) {
 		const size_t p = size_t(pos[k].second - miny) * size_t(s.w) + size_t(pos[k].first - minx);
 		s.px[p] = kVesselWall;
 		temps[p] = temp_[cells[k]];
+		s.mat[p] = mat_[cells[k]];
+		s.seed[p] = seed_[cells[k]];
 	}
+	if (counts.size() == 1) s.mat.clear(); // one substance: no need for a table
 	if (!s.finish(auto_inside)) return -1;
 
 	const int id = alloc_vessel_id();

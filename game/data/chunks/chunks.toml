@@ -1,0 +1,38 @@
+# Premade chunks for the sandbox's stamp tool (G / Shift+G to pick, click to
+# place). Each [[chunk]] is a PNG drawn at 1 pixel = 1 cell; [legend] maps
+# pixel colors to substances (transparent pixels are not part of it). A chunk
+# may mix substances: each pixel keeps its own.
+#
+# Programmer art: replace freely.
+
+[legend]
+"#808080" = "stone"
+"#8c5a32" = "wood"
+"#ebebeb" = "salt"
+"#f0dc96" = "wax"
+"#aadce6" = "glass"
+"#be8c5a" = "cork"
+
+[[chunk]]
+name = "rock"
+image = "rock.png"
+
+[[chunk]]
+name = "log"
+image = "log.png"
+
+[[chunk]]
+name = "salt lump"
+image = "salt_lump.png"
+
+[[chunk]]
+name = "geode"
+image = "geode.png"
+
+[[chunk]]
+name = "wax block"
+image = "wax_block.png"
+
+[[chunk]]
+name = "glass pane"
+image = "glass_pane.png"

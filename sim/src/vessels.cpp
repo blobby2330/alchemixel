@@ -339,13 +339,15 @@ namespace {
 // Mass properties of the wall pixels, relative to the wall centroid. Each
 // pixel's own inertia (m/6 for a unit square) is added later, with the
 // contents'.
-void wall_mass_props(const VesselShape &s, double density, double &m, double &mx, double &my, double &mrr,
-		int &count) {
+void wall_mass_props(const VesselShape &s, const MaterialTable &mats, MatId wall_mat, double &m, double &mx,
+		double &my, double &mrr, int &count) {
 	m = mx = my = mrr = 0.0;
 	count = 0;
 	for (int y = 0; y < s.h; y++) {
 		for (int x = 0; x < s.w; x++) {
 			if (s.at(x, y) != kVesselWall) continue;
+			const MatId pm = s.mat.empty() ? wall_mat : s.mat[size_t(y) * s.w + x];
+			const double density = double(mats[pm].density) / 1000.0;
 			const double dx = x + 0.5 - s.cx, dy = y + 0.5 - s.cy;
 			m += density;
 			mx += density * dx;
@@ -405,7 +407,7 @@ void World::unstamp_vessel(int id, Vessel &v) {
 	for (size_t k = 0; k < v.wall_cells.size(); k++) {
 		uint32_t i = v.wall_cells[k];
 		if (owner_[i] != me) continue;
-		if (mat_[i] == v.wall_mat) clear_cell(i);
+		if (mat_[i] == wall_mat_at(v, v.wall_local[k])) clear_cell(i);
 		owner_[i] = 0;
 	}
 	for (uint32_t i : v.inside_cells) {
@@ -571,8 +573,7 @@ bool World::vessel_raster(int id, std::vector<VesselRasterCell> &out) const {
 // The wall mask changed (made, or pixels lost): new mass and colliders.
 void World::wall_shape_changed(int id, Vessel &v) {
 	int count = 0;
-	wall_mass_props(v.shape, double(mats_[v.wall_mat].density) / 1000.0, v.wall_mass, v.wall_mx, v.wall_my, v.wall_mrr,
-			count);
+	wall_mass_props(v.shape, mats_, v.wall_mat, v.wall_mass, v.wall_mx, v.wall_my, v.wall_mrr, count);
 	if (v.wall_pixels == 0) v.wall_pixels = count;
 	v.wall_lost = v.wall_pixels - count;
 	if (v.wall_mass <= 0.0) {
@@ -619,7 +620,7 @@ void World::process_wall_losses() {
 			const uint32_t c = v.wall_cells[j];
 			if (v.wall_local[j] == local) {
 				if (c != pl.cell && owner_[c] == me) {
-					if (mat_[c] == v.wall_mat) clear_cell(c);
+					if (mat_[c] == wall_mat_at(v, local)) clear_cell(c);
 					owner_[c] = 0;
 				}
 				continue;
@@ -677,6 +678,9 @@ void World::process_wall_losses() {
 	}
 	for (const WallLoss &wl : reports)
 		if (wl.destroyed) remove_vessel(wl.vessel);
+	// Walls that fell into separate pieces come apart.
+	for (size_t id = 0; id < changed.size(); id++)
+		if (changed[id] && vessels_[id].alive) split_if_disconnected(int(id));
 }
 
 // ------------------------------------------------------------------ motion
@@ -1000,7 +1004,7 @@ void World::restamp_vessel(int id, Vessel &v) {
 	for (size_t k = 0; k < v.wall_cells.size(); k++) {
 		const uint32_t i = v.wall_cells[k];
 		if (owner_[i] != me) continue;
-		if (mat_[i] == v.wall_mat) {
+		if (mat_[i] == wall_mat_at(v, v.wall_local[k])) {
 			v.wall_temp[v.wall_local[k]] = temp_[i];
 			clear_cell(i);
 		}
@@ -1054,14 +1058,15 @@ void World::restamp_vessel(int id, Vessel &v) {
 	// 4. Stamp the walls; whatever was there gets displaced.
 	std::vector<CellData> displaced;
 	std::vector<uint32_t> origins;
-	const Material &W = mats_[v.wall_mat];
 	for (size_t k = 0; k < nw.size(); k++) {
 		const uint32_t i = nw[k];
 		if (mat_[i] != kEmpty) {
 			displaced.push_back(read_cell(i));
 			origins.push_back(i);
 		}
-		CellData wall{ v.wall_mat, v.wall_temp[nwl[k]], 0, uint8_t(hash32v(nwl[k] * 2654435761u)), W.essences, 0, 0 };
+		const MatId wm = wall_mat_at(v, nwl[k]);
+		const uint8_t seed = v.shape.seed.empty() ? uint8_t(hash32v(nwl[k] * 2654435761u)) : v.shape.seed[nwl[k]];
+		CellData wall{ wm, v.wall_temp[nwl[k]], 0, seed, mats_[wm].essences, 0, 0 };
 		write_cell(i, wall);
 	}
 

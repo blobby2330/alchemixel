@@ -31,6 +31,11 @@ enum : uint8_t { kVesselNone = 0, kVesselWall = 1, kVesselInside = 2 };
 struct VesselShape {
 	int w = 0, h = 0;
 	std::vector<uint8_t> px; // w * h, kVessel* per pixel
+	// Optional, w * h each: the material and look seed of every wall pixel, for
+	// bodies made of more than one substance (chunks). Empty = every wall pixel
+	// is the vessel's wall material, with seeds from a hash.
+	std::vector<MatId> mat;
+	std::vector<uint8_t> seed;
 	float cx = 0.0f, cy = 0.0f; // wall centroid, local pixel coords (pixel centers at +0.5)
 	float radius = 0.0f;        // furthest mask corner from the centroid
 	int inside_count = 0;
