@@ -3,9 +3,13 @@ extends Control
 ##
 ## Paint materials, heat and cool, pan around the ring, inspect cells and
 ## watch which chunks are awake. Grab vessels with the mouse to carry, swirl,
-## tilt and pour them. Substances come from the substance library (edit them
-## in the designer, F2, or in res://data/substances); res://data/vessels.toml
-## reloads automatically too. This is workspace F1 of the Devkit.
+## tilt and pour them. Place objects (vessels and solid ingredients) from the
+## palette on the right; make them in the object editor (F3). Substances come
+## from the substance library (edit them in the designer, F2, or in
+## res://data/substances); res://data/vessels.toml reloads automatically too.
+## This is workspace F1 of the Devkit.
+
+signal edit_object_requested(obj: Dictionary)
 
 const VIEW_W := 480 ## internal view in cells; 1 cell = 1 art pixel
 const VIEW_H := 270
@@ -19,10 +23,12 @@ const TILT_KEY_SPEED := 150.0 ## degrees per second with Q / E
 const TILT_WHEEL_STEP := 12.0 ## degrees per wheel notch while holding
 const TOOL_HEAT := -2
 const TOOL_COOL := -3
-const CHUNKS_DIR := "res://data/chunks"
 const CHUNK_OFF := 0
 const CHUNK_DRAW := 1 ## B: the brush paints a ghost; releasing LMB makes it one rigid body
-const CHUNK_STAMP := 2 ## G: click to place a premade chunk
+const CHUNK_STAMP := 2 ## G or a click in the palette: click in the world to place the object
+const LOUPE_PX := 216 ## the magnifier's size on screen
+const LOUPE_ZOOMS := [2, 3, 4, 6, 8, 12] ## magnification over the view's own scale
+const PALETTE_W := 196
 
 var sim: SimWorld
 var view_tex: ImageTexture
@@ -43,19 +49,18 @@ var view_origin := Vector2.ZERO
 
 var tool_ids: Array[int] = [] ## ItemList index -> material id or tool
 var current_tool := 1
-var brush_radius := 4
-var only_empty := false
+var brush := Brush.new()
+var only_empty := false ## N: paint only where there is nothing
+var loupe_on := false ## M: a magnifier by the mouse
+var loupe_zoom := 2 ## index into LOUPE_ZOOMS (Ctrl+wheel)
 var paused := false
 var step_once := false
 var overlay_mode := 0 ## 0 none, 1 temperature, 2 chunk activity
 var accum := 0.0
-var last_paint_cell := Vector2i(-99999, -99999)
 var reload_check := 0.0
 var materials_error := ""
 var shader_time := 0.0
 
-var vessel_types: Array = [] ## [{name, mask, material}] from vessels.toml
-var vessel_masks: Array[Image] = []
 var vessels_mtime := 0
 var vessels_error := ""
 var held_vessel := -1
@@ -68,10 +73,22 @@ var _ui_panel: Control
 
 var chunk_mode := CHUNK_OFF
 var ghost := {} ## Vector2i world cell (x not wrapped) -> material id: the chunk being drawn
-var chunk_types: Array = [] ## [{name, cells: [Vector3i(dx, dy, mat)]}] from data/chunks/chunks.toml
-var chunk_error := ""
-var stamp_index := 0
-var stamp_turns := 0 ## quarter turns clockwise (Q / E in stamp mode)
+var stamp_turns := 0 ## quarter turns clockwise (Q / E while placing)
+var palette_category := "" ## "" is every category
+var palette_objects: Array = [] ## the objects shown in the palette, in order
+var palette_path := "" ## the selected object (its file)
+var _palette_panel: PanelContainer
+var _palette_box: VBoxContainer
+var _palette_cat: OptionButton
+var _palette_list: ItemList
+var _palette_problems: Label
+var _palette_toggle: Button
+var _tool_buttons := {} ## "shape" / "empty" / "loupe" -> Button
+var _loupe: TextureRect
+var _loupe_tex: ImageTexture
+var _loupe_shader: ShaderMaterial
+var _loupe_origin := Vector2i.ZERO ## world cell at the loupe's top-left
+var _loupe_cells := 0
 var chunk_note := "" ## last message from the chunk tools
 var _mat_colors := {} ## material id -> Color, for ghosts
 
@@ -89,7 +106,8 @@ func _ready() -> void:
 	Substances.attach(sim)
 	_on_library_changed()
 	_load_vessels()
-	_load_chunks()
+	Objects.changed.connect(_fill_palette)
+	_fill_palette()
 	_build_workbench()
 	cam_y = WORLD_H - VIEW_H
 	get_viewport().size_changed.connect(_layout)
@@ -133,6 +151,46 @@ func _build_ui() -> void:
 	mat_list.focus_mode = Control.FOCUS_NONE
 	box.add_child(mat_list)
 
+	# Brush and precision tools: buttons for the mouse, keys for speed.
+	var tools := GridContainer.new()
+	tools.columns = 2
+	box.add_child(tools)
+	_tool_buttons.shape = _tool_button(tools, "Round", "Brush shape, round or square (T). The wheel sizes it; size 0 is one cell.",
+		func() -> void:
+			brush.toggle_shape()
+			_sync_tool_buttons())
+	_tool_buttons.empty = _tool_button(tools, "Only empty", "Paint only into empty cells, leaving what is there (N)",
+		func() -> void:
+			only_empty = not only_empty
+			_sync_tool_buttons())
+	_tool_buttons.loupe = _tool_button(tools, "Magnifier", "A magnifier by the mouse for pixel-exact edits (M). Ctrl+wheel zooms it.",
+		func() -> void:
+			loupe_on = not loupe_on
+			_sync_tool_buttons())
+	var lock_hint := Label.new()
+	lock_hint.text = "Shift: straight"
+	lock_hint.tooltip_text = "Hold Shift while drawing to keep the stroke on one row or column"
+	lock_hint.mouse_filter = Control.MOUSE_FILTER_PASS
+	lock_hint.add_theme_font_size_override("font_size", 12)
+	tools.add_child(lock_hint)
+	_sync_tool_buttons()
+
+	_build_palette()
+
+	_loupe = TextureRect.new()
+	_loupe.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_loupe.stretch_mode = TextureRect.STRETCH_SCALE
+	_loupe.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_loupe.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_loupe_shader = ShaderMaterial.new()
+	_loupe_shader.shader = shader_mat.shader
+	_loupe_shader.set_shader_parameter("world_width", WORLD_W)
+	_loupe_shader.set_shader_parameter("use_essences", false)
+	_loupe.material = _loupe_shader
+	_loupe.visible = false
+	add_child(_loupe)
+	move_child(overlay_layer, get_child_count() - 1) # outlines and the brush draw over the loupe
+
 	info_label = Label.new()
 	info_label.position = Vector2(196, 8)
 	info_label.add_theme_color_override("font_shadow_color", Color.BLACK)
@@ -145,11 +203,33 @@ func _build_ui() -> void:
 	help_label = Label.new()
 	help_label.add_theme_color_override("font_shadow_color", Color.BLACK)
 	help_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.75))
-	help_label.text = "LMB paint (or grab a vessel: drag to carry, wheel or Q/E to tilt)   RMB erase   Shift+LMB empty only   wheel brush   MMB pick (opens the designer)\n" \
-		+ "C cork the vessel under the mouse (Shift+C stone stopper: it never pops, so the glass bursts)\n" \
-		+ "B draw a chunk (paint a ghost, release LMB to drop it; hold Ctrl to keep adding, Enter drops)   G stamp a chunk (G / Shift+G pick, Q/E turn)   L loosen the solid under the mouse   Esc stop\n" \
-		+ "1-9 spawn vessel   Del remove vessel   A/D or arrows pan   W/S up/down   Space pause   . step   O overlay   R reload vessels   X reset   F2 designer   F9 record GIF"
+	help_label.add_theme_font_size_override("font_size", 12)
+	help_label.text = "LMB paint or grab a vessel (wheel or Q/E tilts it)   RMB erase   MMB pick   wheel brush size   Shift+drag straight   T round/square   N only empty   M magnifier (Ctrl+wheel)\n" \
+		+ "Palette: click an object, click to place (Q/E turn, wheel next, Esc stop)   1-9 place at mouse   P fold palette   Ctrl+E open the body under the mouse in the editor\n" \
+		+ "B draw a chunk (release LMB drops it; Ctrl keeps adding)   L loosen a solid   C cork (Shift+C stone stopper)   Del remove body\n" \
+		+ "A/D/W/S pan   Space pause   . step   O overlay   R reload vessels.toml   X reset   F2 substances   F3 objects   F9 record GIF"
 	add_child(help_label)
+
+
+func _tool_button(parent: Control, text: String, tip: String, cb: Callable) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.tooltip_text = tip
+	b.toggle_mode = true
+	b.focus_mode = Control.FOCUS_NONE
+	b.pressed.connect(cb)
+	b.add_theme_font_size_override("font_size", 12)
+	parent.add_child(b)
+	return b
+
+
+func _sync_tool_buttons() -> void:
+	if _tool_buttons.is_empty():
+		return
+	_tool_buttons.shape.text = "■ Square" if brush.shape == Brush.Shape.SQUARE else "● Round"
+	_tool_buttons.shape.set_pressed_no_signal(brush.shape == Brush.Shape.SQUARE)
+	_tool_buttons.empty.set_pressed_no_signal(only_empty)
+	_tool_buttons.loupe.set_pressed_no_signal(loupe_on)
 
 
 ## For the Devkit's GIF recording: the view on screen and its pixels per cell.
@@ -164,7 +244,7 @@ func capture_cell_px() -> int:
 ## While recording, the panel and text lines step aside so the GIF shows the
 ## world only (middle-click still picks a substance from the world).
 func set_recording(on: bool) -> void:
-	for c in [_ui_panel, info_label, status_label, help_label]:
+	for c in [_ui_panel, _palette_panel, info_label, status_label, help_label]:
 		if c:
 			c.visible = not on
 
@@ -176,10 +256,13 @@ func _layout() -> void:
 	view_origin = ((win - size_px) * 0.5).floor()
 	view_rect.position = view_origin
 	view_rect.size = size_px
-	status_label.position = Vector2(196, win.y - 64)
-	help_label.position = Vector2(196, win.y - 40)
-	help_label.position.y = win.y - 46
-	status_label.position.y = win.y - 70
+	if _palette_panel:
+		_palette_list.custom_minimum_size.y = clampf(win.y - 330, 120, 480)
+		_palette_panel.reset_size()
+		_palette_panel.position = Vector2(win.x - _palette_panel.get_combined_minimum_size().x - 8, 8)
+	help_label.reset_size()
+	help_label.position = Vector2(196, win.y - help_label.get_combined_minimum_size().y - 4)
+	status_label.position = Vector2(196, help_label.position.y - 24)
 
 
 ## The library has already pushed itself into the world: refresh the look
@@ -188,6 +271,8 @@ func _on_library_changed() -> void:
 	_mat_colors.clear()
 	materials_error = Substances.error
 	Substances.setup_shader(shader_mat)
+	if _loupe_shader:
+		Substances.setup_shader(_loupe_shader)
 	_fill_material_list()
 
 
@@ -213,35 +298,14 @@ func _load_vessels() -> void:
 	vessels_error = err
 	if not err.is_empty():
 		push_warning("vessels.toml: " + err)
-		return
-	vessel_types = sim.get_vessel_types()
-	vessel_masks.clear()
-	for t in vessel_types:
-		var img := _load_mask("res://" + str(t.mask))
-		if img == null:
-			vessels_error = "could not load mask " + str(t.mask)
-		vessel_masks.append(img)
 
 
-## Reads a mask PNG straight from disk so edits show up without a reimport
-## (falls back to the imported texture in exported builds).
-func _load_mask(path: String) -> Image:
-	var img := Image.load_from_file(ProjectSettings.globalize_path(path))
-	if img == null or img.is_empty():
-		var tex := load(path) as Texture2D
-		if tex == null:
-			return null
-		img = tex.get_image()
-	return img
-
-
-func spawn_vessel(type_index: int, x: float, y: float) -> int:
-	if type_index < 0 or type_index >= vessel_types.size() or vessel_masks[type_index] == null:
-		return -1
-	var mat := sim.find_material(str(vessel_types[type_index].material))
-	if mat < 0:
-		mat = sim.find_material("glass")
-	return sim.add_vessel(vessel_masks[type_index], mat, x, y)
+## Places an object from the library centered on (x, y). Returns the body id or -1.
+func spawn_object(o: Dictionary, x: float, y: float, turns: int = 0) -> int:
+	var why := []
+	var id := Objects.spawn(sim, o, x, y, turns, why)
+	chunk_note = "" if why.is_empty() else str(why[0])
+	return id
 
 
 func _fill_material_list() -> void:
@@ -311,16 +375,15 @@ func _build_workbench() -> void:
 			var hw := 24 - i
 			for x in range(454 - hw, 454 + hw):
 				sim.paint(x, WORLD_H - 9 - i, 0, sand)
-	# One of each vessel along the bench.
+	# The glassware along the bench.
 	var x := 190.0
-	for i in vessel_types.size():
-		var m := vessel_masks[i]
-		if m == null:
+	for o in Objects.in_category("glassware"):
+		if o.kind != "vessel" or x + o.w > 410:
 			continue
-		var w := m.get_width()
-		var id := spawn_vessel(i, x + w * 0.5, bench_y - m.get_height() * 0.5 - 2)
+		var id := spawn_object(o, x + o.w * 0.5, bench_y - o.h * 0.5 - 2)
 		if id >= 0:
-			x += w + 8
+			x += o.w + 8
+	chunk_note = ""
 
 
 # ------------------------------------------------------------------ loop
@@ -351,6 +414,7 @@ func _process(delta: float) -> void:
 
 	_poll_events(delta)
 	_upload_view()
+	_update_loupe()
 	shader_time += delta
 	shader_mat.set_shader_parameter("time", shader_time)
 	shader_mat.set_shader_parameter("overlay_mode", 1 if overlay_mode == 1 else 0)
@@ -424,7 +488,7 @@ func _try_grab() -> bool:
 	sim.grab_vessel(id, m.x, m.y)
 	held_vessel = id
 	held_angle = sim.get_vessel_info(id).angle
-	last_paint_cell = Vector2i(-99999, -99999)
+	brush.end()
 	return true
 
 
@@ -445,35 +509,36 @@ func _handle_painting() -> void:
 		lmb = false
 	if chunk_mode == CHUNK_STAMP:
 		rmb = false
-	if (not lmb and not rmb) or not _mouse_in_view() or _mouse_over_ui():
-		last_paint_cell = Vector2i(-99999, -99999)
+	if (not lmb and not rmb) or not _mouse_in_view() or (_mouse_over_ui() and not brush.is_stroking()):
+		brush.end()
 		return
 	var cell := _mouse_cell()
-	var from := cell if last_paint_cell.x == -99999 else last_paint_cell
-	# Paint along the line from the last position so fast strokes have no gaps.
-	var steps := maxi(1, int(Vector2(cell - from).length() / maxf(1.0, brush_radius * 0.5)))
-	for i in steps + 1:
-		var p := Vector2(from).lerp(Vector2(cell), float(i) / steps).round()
-		_apply_tool(int(p.x), int(p.y), rmb)
-	last_paint_cell = cell
+	# Dabs along the way from the last position, so fast strokes have no gaps;
+	# Shift keeps the stroke on one row or column.
+	var centers := brush.drag(cell, Input.is_key_pressed(KEY_SHIFT)) if brush.is_stroking() else brush.begin(cell)
+	if centers.is_empty():
+		return
+	_apply_tool(brush.footprint(centers), rmb)
 
 
-func _apply_tool(x: int, y: int, erase: bool) -> void:
+func _apply_tool(cells: PackedInt32Array, erase: bool) -> void:
 	if chunk_mode == CHUNK_DRAW:
-		_paint_ghost(x, y, erase)
+		_paint_ghost(cells, erase)
 	elif erase:
-		sim.paint(x, y, brush_radius, 0, false)
+		sim.paint_cells(cells, 0, false)
 	elif current_tool == TOOL_HEAT:
-		sim.heat(x, y, brush_radius, 25.0)
+		sim.heat_cells(cells, 25.0)
 	elif current_tool == TOOL_COOL:
-		sim.heat(x, y, brush_radius, -25.0)
+		sim.heat_cells(cells, -25.0)
 	else:
-		sim.paint(x, y, brush_radius, current_tool, only_empty or Input.is_key_pressed(KEY_SHIFT))
+		sim.paint_cells(cells, current_tool, only_empty)
 
 
 func _mouse_over_ui() -> bool:
 	var p := get_viewport().get_mouse_position()
-	return mat_list.get_global_rect().grow(8).has_point(p) or get_viewport().gui_get_hovered_control() != null
+	if _ui_panel.get_global_rect().grow(4).has_point(p) or (_palette_panel.visible and _palette_panel.get_global_rect().grow(4).has_point(p)):
+		return true
+	return get_viewport().gui_get_hovered_control() != null
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -489,21 +554,24 @@ func _unhandled_input(event: InputEvent) -> void:
 				_commit_ghost()
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_MIDDLE:
 		_pick_substance()
-	if event is InputEventMouseButton and event.pressed:
+	if event is InputEventMouseButton and event.pressed and event.ctrl_pressed and loupe_on \
+			and event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
+		loupe_zoom = clampi(loupe_zoom + (1 if event.button_index == MOUSE_BUTTON_WHEEL_UP else -1), 0, LOUPE_ZOOMS.size() - 1)
+	elif event is InputEventMouseButton and event.pressed:
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
 			if chunk_mode == CHUNK_STAMP:
 				_cycle_stamp(-1)
 			elif held_vessel >= 0:
 				held_angle += deg_to_rad(TILT_WHEEL_STEP)
 			else:
-				brush_radius = mini(brush_radius + 1, 40)
+				brush.radius = mini(brush.radius + 1, 40)
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			if chunk_mode == CHUNK_STAMP:
 				_cycle_stamp(1)
 			elif held_vessel >= 0:
 				held_angle -= deg_to_rad(TILT_WHEEL_STEP)
 			else:
-				brush_radius = maxi(brush_radius - 1, 0)
+				brush.radius = maxi(brush.radius - 1, 0)
 	elif event is InputEventKey and event.pressed and not event.echo:
 		match event.physical_keycode:
 			KEY_SPACE:
@@ -514,8 +582,18 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_O:
 				overlay_mode = (overlay_mode + 1) % 3
 			KEY_R:
-				_load_vessels() # substances reload by themselves
-				_load_chunks()
+				_load_vessels() # substances and objects reload by themselves
+			KEY_T:
+				brush.toggle_shape()
+				_sync_tool_buttons()
+			KEY_N:
+				only_empty = not only_empty
+				_sync_tool_buttons()
+			KEY_M:
+				loupe_on = not loupe_on
+				_sync_tool_buttons()
+			KEY_P:
+				_toggle_palette()
 			KEY_B:
 				_set_chunk_mode(CHUNK_OFF if chunk_mode == CHUNK_DRAW else CHUNK_DRAW)
 			KEY_G:
@@ -524,10 +602,13 @@ func _unhandled_input(event: InputEvent) -> void:
 				else:
 					_set_chunk_mode(CHUNK_STAMP)
 			KEY_Q, KEY_E:
-				if chunk_mode == CHUNK_STAMP:
+				if event.ctrl_pressed and event.physical_keycode == KEY_E:
+					_send_to_editor()
+				elif chunk_mode == CHUNK_STAMP:
 					stamp_turns = posmod(stamp_turns + (1 if event.physical_keycode == KEY_E else -1), 4)
 			KEY_L:
 				_loosen_at_mouse()
+
 			KEY_ENTER, KEY_KP_ENTER:
 				if chunk_mode == CHUNK_DRAW:
 					_commit_ghost()
@@ -551,9 +632,9 @@ func _unhandled_input(event: InputEvent) -> void:
 					hover_vessel = -1
 			_:
 				var k: int = event.physical_keycode
-				if k >= KEY_1 and k <= KEY_9 and _mouse_in_view():
+				if k >= KEY_1 and k <= KEY_9 and _mouse_in_view() and k - KEY_1 < palette_objects.size():
 					var m := _mouse_world()
-					spawn_vessel(k - KEY_1, m.x, m.y)
+					spawn_object(palette_objects[k - KEY_1], m.x, m.y)
 
 
 ## Middle click: take the substance under the mouse into the brush and open
@@ -593,29 +674,29 @@ func _update_labels() -> void:
 		lines.append("substances error: " + materials_error)
 	if not vessels_error.is_empty():
 		lines.append("vessels.toml error: " + vessels_error)
-	if not chunk_error.is_empty():
-		lines.append("chunks.toml error: " + chunk_error)
+	if not Objects.error.is_empty():
+		lines.append("objects error: " + Objects.error)
 	if chunk_mode == CHUNK_DRAW:
 		lines.append("DRAW CHUNK with %s: %d cells (release LMB to drop, Ctrl keeps adding, RMB erases ghost, Esc stops)" % [
 			_tool_name(), ghost.size()])
-	elif chunk_mode == CHUNK_STAMP and not chunk_types.is_empty():
-		lines.append("STAMP %s (%d of %d; G / Shift+G or wheel pick, Q/E turn, Esc stops)" % [
-			chunk_types[stamp_index].name, stamp_index + 1, chunk_types.size()])
+	elif chunk_mode == CHUNK_STAMP and not _selected_object().is_empty():
+		var o := _selected_object()
+		lines.append("PLACE %s (%s; click places, Q/E turn, wheel or G / Shift+G next, Esc stops)" % [o.name, o.kind])
 	if not chunk_note.is_empty():
 		lines.append(chunk_note)
 	info_label.text = "\n".join(lines)
-	var has_error := not materials_error.is_empty() or not vessels_error.is_empty() or not chunk_error.is_empty()
+	var has_error := not materials_error.is_empty() or not vessels_error.is_empty() or not Objects.error.is_empty()
 	info_label.add_theme_color_override("font_color", Color(1, 0.5, 0.5) if has_error else Color.WHITE)
 
 	var s := sim.get_stats()
 	var overlay_names := ["none", "temperature", "chunks"]
 	var lost := sim.get_vessel_lost_cells()
-	status_label.text = "tick %d   %s   sim %.2f ms (move %.2f, heat %.2f, vessels %.2f)   awake %d / hot %d of %d chunks   vessels %d%s   brush %d   overlay %s   %d fps" % [
+	status_label.text = "tick %d   %s   sim %.2f ms (move %.2f, heat %.2f, vessels %.2f)   awake %d / hot %d of %d chunks   bodies %d%s   brush %s %d%s   overlay %s   %d fps" % [
 		sim.get_tick(), "PAUSED" if paused else "running",
 		s.move_ms + s.heat_ms + s.vessel_ms, s.move_ms, s.heat_ms, s.vessel_ms,
 		s.awake_chunks, s.hot_chunks, s.total_chunks,
 		sim.get_vessel_ids().size(), ("  (%d cells lost!)" % lost) if lost > 0 else "",
-		brush_radius, overlay_names[overlay_mode], Engine.get_frames_per_second()]
+		brush.shape_name(), brush.radius, "  only empty" if only_empty else "", overlay_names[overlay_mode], Engine.get_frames_per_second()]
 
 
 ## "cork pops at 2.5 atm, glass bursts at 5.0" for a sealed vessel.
@@ -706,11 +787,29 @@ func _draw_overlay() -> void:
 				var g := Vector2(v.grab_x, v.grab_y)
 				g.x = _near_view(g.x)
 				overlay_layer.draw_circle(view_origin + (g - Vector2(cam_x, cam_y)) * pixel_scale, 3.0, col)
-	# Brush outline.
+	# Brush outline, and the row or column a Shift stroke is locked to.
 	if chunk_mode != CHUNK_STAMP and held_vessel < 0 and (hover_vessel < 0 or chunk_mode == CHUNK_DRAW) and _mouse_in_view():
-		var c := _mouse_cell()
-		var center := view_origin + (Vector2(c) - Vector2(cam_x, cam_y) + Vector2(0.5, 0.5)) * pixel_scale
-		overlay_layer.draw_arc(center, (brush_radius + 0.5) * pixel_scale, 0, TAU, 32, Color(1, 1, 1, 0.5), 1.0)
+		var lock := Input.is_key_pressed(KEY_SHIFT)
+		var c := brush.constrain(_mouse_cell(), lock) if brush.is_stroking() else _mouse_cell()
+		var cam := Vector2(cam_x, cam_y)
+		var center := view_origin + (Vector2(c) - cam + Vector2(0.5, 0.5)) * pixel_scale
+		if brush.shape == Brush.Shape.SQUARE:
+			var half := (brush.radius + 0.5) * pixel_scale
+			overlay_layer.draw_rect(Rect2(center - Vector2(half, half), Vector2(half, half) * 2.0), Color(1, 1, 1, 0.5), false, 1.0)
+		else:
+			overlay_layer.draw_arc(center, (brush.radius + 0.5) * pixel_scale, 0, TAU, 32, Color(1, 1, 1, 0.5), 1.0)
+		var guide := brush.lock_guide()
+		if not guide.is_empty() and guide[1] != 0:
+			var a: Vector2i = guide[0]
+			var view := view_rect.get_rect()
+			var col := Color(0.5, 0.9, 1.0, 0.45)
+			if guide[1] == 1:
+				var y := view_origin.y + (a.y - cam_y + 0.5) * pixel_scale
+				overlay_layer.draw_line(Vector2(view.position.x, y), Vector2(view.end.x, y), col, 1.0)
+			else:
+				var x := view_origin.x + (_near_view(a.x + 0.5) - cam_x) * pixel_scale
+				overlay_layer.draw_line(Vector2(x, view.position.y), Vector2(x, view.end.y), col, 1.0)
+	_draw_loupe_frame()
 	if overlay_mode != 2:
 		return
 	# Chunk activity: green = moving, orange = heat flowing.
@@ -738,63 +837,23 @@ func _draw_overlay() -> void:
 # falling while it is drawn, so chunks are drawn into a ghost layer (or
 # picked from premade stamps) and become one rigid body all at once.
 
-func _load_chunks() -> void:
-	chunk_types.clear()
-	chunk_error = ""
-	var path := CHUNKS_DIR + "/chunks.toml"
-	var text := FileAccess.get_file_as_string(path)
-	if text.is_empty():
-		chunk_error = "could not read " + path
-		return
-	var parsed := sim.parse_toml(text)
-	if not parsed.ok:
-		chunk_error = str(parsed.error)
-		return
-	var data: Dictionary = parsed.data
-	var legend := {}
-	var leg: Dictionary = data.get("legend", {})
-	for k in leg:
-		var m := sim.find_material(str(leg[k]))
-		if m <= 0:
-			chunk_error = "unknown substance " + str(leg[k])
-			continue
-		legend[str(k).to_lower().trim_prefix("#")] = m
-	for c in data.get("chunk", []):
-		var img := _load_mask(CHUNKS_DIR + "/" + str(c.get("image", "")))
-		if img == null:
-			chunk_error = "could not load " + str(c.get("image", ""))
-			continue
-		img.convert(Image.FORMAT_RGBA8)
-		var cells: Array[Vector3i] = []
-		var w := img.get_width()
-		var h := img.get_height()
-		for y in h:
-			for x in w:
-				var px := img.get_pixel(x, y)
-				if px.a < 0.5:
-					continue
-				var m: int = legend.get(px.to_html(false), -1)
-				if m <= 0:
-					chunk_error = "%s: color #%s is not in the legend" % [c.get("image", ""), px.to_html(false)]
-					continue
-				cells.append(Vector3i(x - w / 2, y - h / 2, m))
-		if not cells.is_empty():
-			chunk_types.append({name = str(c.get("name", c.get("image", "chunk"))), cells = cells})
-	stamp_index = clampi(stamp_index, 0, maxi(0, chunk_types.size() - 1))
-
-
 func _set_chunk_mode(mode: int) -> void:
 	chunk_mode = mode
 	ghost.clear()
 	chunk_note = ""
-	if mode == CHUNK_STAMP and chunk_types.is_empty():
-		chunk_note = "no chunks in " + CHUNKS_DIR + "/chunks.toml"
-		chunk_mode = CHUNK_OFF
+	if mode == CHUNK_STAMP and _selected_object().is_empty():
+		if palette_objects.is_empty():
+			chunk_note = "no objects in the palette: make some in the object editor (F3)"
+			chunk_mode = CHUNK_OFF
+		else:
+			_select_palette(0)
 
 
 func _cycle_stamp(step: int) -> void:
-	if not chunk_types.is_empty():
-		stamp_index = posmod(stamp_index + step, chunk_types.size())
+	if palette_objects.is_empty():
+		return
+	var i := palette_objects.find(_selected_object())
+	_select_palette(posmod(i + step, palette_objects.size()))
 
 
 func _tool_name() -> String:
@@ -813,23 +872,19 @@ func _chunkable(m: int) -> bool:
 	return phase == "solid" or phase == "powder"
 
 
-func _paint_ghost(x: int, y: int, erase: bool) -> void:
+func _paint_ghost(cells: PackedInt32Array, erase: bool) -> void:
 	if not erase and not _chunkable(current_tool):
 		chunk_note = "chunks are made of solids or powders: pick one in the list"
 		return
 	chunk_note = ""
-	var r := brush_radius
-	for dy in range(-r, r + 1):
-		for dx in range(-r, r + 1):
-			if dx * dx + dy * dy > r * r + r:
-				continue
-			var c := Vector2i(x + dx, y + dy)
-			if c.y < 0 or c.y >= WORLD_H:
-				continue
-			if erase:
-				ghost.erase(c)
-			else:
-				ghost[c] = current_tool
+	for k in range(0, cells.size(), 2):
+		var c := Vector2i(cells[k], cells[k + 1])
+		if c.y < 0 or c.y >= WORLD_H:
+			continue
+		if erase:
+			ghost.erase(c)
+		else:
+			ghost[c] = current_tool
 
 
 func _commit_ghost() -> void:
@@ -845,33 +900,29 @@ func _commit_ghost() -> void:
 	ghost.clear()
 
 
+## The object being placed, under the mouse: [Vector3i(x, y, legend value)].
 func _stamp_cells() -> Array[Vector3i]:
 	var out: Array[Vector3i] = []
-	if chunk_types.is_empty():
+	var o := _selected_object()
+	if o.is_empty():
 		return out
 	var m := _mouse_cell()
-	for c: Vector3i in chunk_types[stamp_index].cells:
-		var dx := c.x
-		var dy := c.y
-		for t in stamp_turns:
-			var k := dx
-			dx = -dy
-			dy = k
-		out.append(Vector3i(m.x + dx, m.y + dy, c.z))
+	var ids := []
+	for n in Objects.check(o).names:
+		ids.append(sim.find_material(n) if n != "" else -1)
+	for c in Objects.preview_cells(o, stamp_turns):
+		out.append(Vector3i(m.x + c.x, m.y + c.y, ids[c.z - 1]))
 	return out
 
 
 func _place_stamp() -> void:
 	if not _mouse_in_view() or _mouse_over_ui():
 		return
-	var arr := PackedInt32Array()
-	for c in _stamp_cells():
-		arr.append(c.x)
-		arr.append(c.y)
-		arr.append(c.z)
-	if arr.is_empty():
+	var o := _selected_object()
+	if o.is_empty():
 		return
-	chunk_note = "" if sim.add_chunk(arr) >= 0 else "no room for the chunk there"
+	var m := _mouse_cell()
+	spawn_object(o, m.x + 0.5, m.y + 0.5, stamp_turns)
 
 
 func _loosen_at_mouse() -> void:
@@ -890,7 +941,7 @@ func _loosen_at_mouse() -> void:
 func _mat_color(m: int) -> Color:
 	if _mat_colors.has(m):
 		return _mat_colors[m]
-	var col := Color(0.8, 0.8, 0.8)
+	var col := Color(0.8, 0.8, 0.8) if m >= 0 else Color(1, 0, 1)
 	var names := sim.get_material_names()
 	if m > 0 and m < names.size() and Substances.has(names[m]):
 		var ramp: Array[Color] = Substances.ramp_of(names[m])
@@ -925,3 +976,275 @@ func _draw_chunk_ghosts() -> void:
 			col = Color(1.0, 0.2, 0.2)
 		col.a = pulse
 		overlay_layer.draw_rect(Rect2(pos, size), col, true)
+
+
+# ------------------------------------------------------------------ palette
+# Objects from the library (data/objects, made in the object editor, F3):
+# pick one and click in the world to place it. A badge marks objects whose
+# substances were deleted (they cannot be placed until fixed) or changed.
+
+func _build_palette() -> void:
+	_palette_panel = PanelContainer.new()
+	_palette_panel.modulate = Color(1, 1, 1, 0.92)
+	add_child(_palette_panel)
+	var col := VBoxContainer.new()
+	_palette_panel.add_child(col)
+	var head := HBoxContainer.new()
+	col.add_child(head)
+	var title := Label.new()
+	title.text = "Objects"
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(title)
+	_palette_toggle = Button.new()
+	_palette_toggle.text = "▶"
+	_palette_toggle.tooltip_text = "Fold the palette away (P)"
+	_palette_toggle.focus_mode = Control.FOCUS_NONE
+	_palette_toggle.pressed.connect(_toggle_palette)
+	head.add_child(_palette_toggle)
+	_palette_box = VBoxContainer.new()
+	_palette_box.custom_minimum_size.x = PALETTE_W
+	col.add_child(_palette_box)
+	_palette_cat = OptionButton.new()
+	_palette_cat.focus_mode = Control.FOCUS_NONE
+	_palette_cat.tooltip_text = "Category (a folder in data/objects). 1-9 place the first nine shown here at the mouse."
+	_palette_cat.item_selected.connect(func(i: int) -> void:
+		palette_category = "" if i == 0 else _palette_cat.get_item_text(i)
+		_fill_palette())
+	_palette_box.add_child(_palette_cat)
+	_palette_list = ItemList.new()
+	_palette_list.icon_mode = ItemList.ICON_MODE_TOP
+	_palette_list.fixed_icon_size = Vector2i(Objects.THUMB, Objects.THUMB)
+	_palette_list.max_columns = 3
+	_palette_list.same_column_width = true
+	_palette_list.fixed_column_width = 58
+	_palette_list.max_text_lines = 2
+	_palette_list.custom_minimum_size = Vector2(PALETTE_W, 320)
+	_palette_list.focus_mode = Control.FOCUS_NONE
+	_palette_list.add_theme_font_size_override("font_size", 11)
+	_palette_list.item_selected.connect(func(i: int) -> void:
+		_select_palette(i)
+		_set_chunk_mode(CHUNK_STAMP))
+	_palette_list.item_activated.connect(func(i: int) -> void: edit_object_requested.emit(palette_objects[i]))
+	_palette_box.add_child(_palette_list)
+	_palette_problems = Label.new()
+	_palette_problems.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_palette_problems.custom_minimum_size.x = PALETTE_W
+	_palette_problems.add_theme_font_size_override("font_size", 12)
+	_palette_box.add_child(_palette_problems)
+	var btns := HBoxContainer.new()
+	_palette_box.add_child(btns)
+	var edit := Button.new()
+	edit.text = "Edit"
+	edit.tooltip_text = "Open the selected object in the object editor (F3). Double-click does the same."
+	edit.focus_mode = Control.FOCUS_NONE
+	edit.pressed.connect(func() -> void:
+		var o := _selected_object()
+		if not o.is_empty():
+			edit_object_requested.emit(o))
+	btns.add_child(edit)
+	var new_btn := Button.new()
+	new_btn.text = "New"
+	new_btn.tooltip_text = "Draw a new object in the object editor (F3)"
+	new_btn.focus_mode = Control.FOCUS_NONE
+	new_btn.pressed.connect(func() -> void: edit_object_requested.emit({}))
+	btns.add_child(new_btn)
+
+
+func _toggle_palette() -> void:
+	_palette_box.visible = not _palette_box.visible
+	_palette_toggle.text = "▶" if _palette_box.visible else "◀"
+	_palette_panel.reset_size()
+	_layout()
+
+
+func _fill_palette() -> void:
+	if _palette_list == null:
+		return
+	var cats := Objects.categories()
+	if not palette_category.is_empty() and not cats.has(palette_category):
+		palette_category = ""
+	_palette_cat.clear()
+	_palette_cat.add_item("All objects")
+	for c in cats:
+		_palette_cat.add_item(c)
+		if c == palette_category:
+			_palette_cat.select(_palette_cat.item_count - 1)
+	if palette_category.is_empty():
+		_palette_cat.select(0)
+	palette_objects = Objects.in_category(palette_category)
+	_palette_list.clear()
+	var sel := -1
+	for i in palette_objects.size():
+		var o: Dictionary = palette_objects[i]
+		var label := ("%d %s" % [i + 1, o.name]) if i < 9 else str(o.name)
+		_palette_list.add_item(label, Objects.thumbnail(o))
+		var c := Objects.check(o)
+		var tip := "%s (%s, %s)\n%d x %d cells" % [o.name, o.kind, o.category, o.w, o.h]
+		if not c.problems.is_empty():
+			tip += "\n\n" + "\n".join(c.problems)
+		_palette_list.set_item_tooltip(i, tip)
+		if o.path == palette_path:
+			sel = i
+	if sel >= 0:
+		_palette_list.select(sel)
+	elif chunk_mode == CHUNK_STAMP:
+		_set_chunk_mode(CHUNK_OFF)
+	_show_palette_problems()
+
+
+func _select_palette(i: int) -> void:
+	if i < 0 or i >= palette_objects.size():
+		return
+	palette_path = palette_objects[i].path
+	_palette_list.select(i)
+	_palette_list.ensure_current_is_visible()
+	_show_palette_problems()
+
+
+## Selects an object by file (after the editor saves one, or "Try in sandbox").
+func select_object(path: String) -> void:
+	var o := Objects.find(path)
+	if o.is_empty():
+		return
+	if not palette_category.is_empty() and o.category != palette_category:
+		palette_category = ""
+	palette_path = path
+	_fill_palette()
+	_set_chunk_mode(CHUNK_STAMP)
+
+
+func _selected_object() -> Dictionary:
+	for o in palette_objects:
+		if o.path == palette_path:
+			return o
+	return {}
+
+
+func _show_palette_problems() -> void:
+	var o := _selected_object()
+	var c := {} if o.is_empty() else Objects.check(o)
+	_palette_problems.text = "" if c.is_empty() else "\n".join(c.problems)
+	_palette_problems.visible = not _palette_problems.text.is_empty()
+	_palette_problems.add_theme_color_override("font_color",
+		Color(1, 0.45, 0.4) if not c.is_empty() and c.level == Objects.Level.ERROR else Color(1, 0.8, 0.4))
+
+
+## Ctrl+E: opens the chunk being drawn, or the body under the mouse, in the
+## object editor as a new object.
+func _send_to_editor() -> void:
+	var cells := {} ## Vector2i -> material id, or -1 for a vessel's inside
+	var kind := "chunk"
+	if chunk_mode == CHUNK_DRAW and not ghost.is_empty():
+		for c: Vector2i in ghost:
+			cells[c] = int(ghost[c])
+	elif hover_vessel >= 0:
+		var r := sim.get_vessel_raster(hover_vessel)
+		for k in range(0, r.size(), 4):
+			var c := Vector2i(r[k], r[k + 1])
+			if r[k + 2] == 1:
+				cells[c] = sim.material_at(c.x, c.y)
+			elif r[k + 2] == 2:
+				kind = "vessel"
+				if not cells.has(c):
+					cells[c] = -1
+	if cells.is_empty():
+		chunk_note = "Ctrl+E: draw a chunk (B) or point at a body first"
+		return
+	# Bodies wrap around the ring: measure x near the first cell.
+	var first: Vector2i = cells.keys()[0]
+	var pts := {}
+	for c: Vector2i in cells:
+		pts[Vector2i(first.x + wrapi(c.x - first.x, -WORLD_W / 2, WORLD_W / 2), c.y)] = cells[c]
+	var x0 := 1 << 30
+	var y0 := 1 << 30
+	var x1 := -(1 << 30)
+	var y1 := -(1 << 30)
+	for c: Vector2i in pts:
+		x0 = mini(x0, c.x)
+		y0 = mini(y0, c.y)
+		x1 = maxi(x1, c.x)
+		y1 = maxi(y1, c.y)
+	var names := sim.get_material_names()
+	var o := {name = "", category = palette_category if not palette_category.is_empty() else "captured",
+		kind = kind, w = x1 - x0 + 1, h = y1 - y0 + 1, grid = PackedByteArray(), legend = [], path = "", error = ""}
+	o.grid.resize(o.w * o.h)
+	var index := {} ## material id -> legend value
+	for c: Vector2i in pts:
+		var m: int = pts[c]
+		var v := Objects.INSIDE
+		if m > 0 and m < names.size():
+			if not index.has(m):
+				o.legend.append({substance = names[m], id = int(Substances.get_value(names[m], "id")) if Substances.has(names[m]) else -1})
+				index[m] = o.legend.size()
+			v = index[m]
+		elif m >= 0:
+			continue
+		o.grid[(c.y - y0) * o.w + (c.x - x0)] = v
+	chunk_note = ""
+	edit_object_requested.emit(o)
+
+
+# ------------------------------------------------------------------ magnifier
+
+func _update_loupe() -> void:
+	var on := loupe_on and _ui_panel.visible and _mouse_in_view() and not _mouse_over_ui()
+	_loupe.visible = on
+	if not on:
+		return
+	var cell_px: int = pixel_scale * LOUPE_ZOOMS[loupe_zoom]
+	var n := maxi(5, LOUPE_PX / cell_px) | 1 # odd, so the mouse cell sits in the middle
+	_loupe_cells = n
+	_loupe_origin = _mouse_cell() - Vector2i(n / 2, n / 2)
+	var img := sim.get_view_image(_loupe_origin.x, _loupe_origin.y, n, n)
+	if _loupe_tex == null or _loupe_tex.get_size() != Vector2(n, n):
+		_loupe_tex = ImageTexture.create_from_image(img)
+		_loupe.texture = _loupe_tex
+	else:
+		_loupe_tex.update(img)
+	_loupe_shader.set_shader_parameter("world_offset", Vector2i(posmod(_loupe_origin.x, WORLD_W), _loupe_origin.y))
+	_loupe_shader.set_shader_parameter("time", shader_time)
+	_loupe_shader.set_shader_parameter("overlay_mode", 1 if overlay_mode == 1 else 0)
+	_loupe.size = Vector2(n, n) * cell_px
+	# Beside the mouse, flipped away from the window's edges.
+	var win := get_viewport_rect().size
+	var m := get_viewport().get_mouse_position()
+	var pos := m + Vector2(28, 28)
+	if pos.x + _loupe.size.x > win.x - 4:
+		pos.x = m.x - 28 - _loupe.size.x
+	if pos.y + _loupe.size.y > win.y - 4:
+		pos.y = m.y - 28 - _loupe.size.y
+	_loupe.position = pos
+
+
+func _draw_loupe_frame() -> void:
+	if not _loupe.visible:
+		return
+	var cell_px: float = _loupe.size.x / _loupe_cells
+	var r := Rect2(_loupe.position, _loupe.size)
+	var o := r.position
+	# The cells the brush would paint, then a grid, then the frame.
+	if chunk_mode != CHUNK_STAMP and held_vessel < 0:
+		var mid := _mouse_cell()
+		if brush.is_stroking():
+			mid = brush.constrain(mid, Input.is_key_pressed(KEY_SHIFT))
+		for y in _loupe_cells:
+			for x in _loupe_cells:
+				if brush.covers(_loupe_origin + Vector2i(x, y) - mid):
+					overlay_layer.draw_rect(Rect2(o + Vector2(x, y) * cell_px, Vector2(cell_px, cell_px)), Color(1, 1, 1, 0.14), true)
+	elif chunk_mode == CHUNK_STAMP:
+		for c in _stamp_cells():
+			var d := Vector2i(c.x, c.y) - _loupe_origin
+			if d.x >= 0 and d.y >= 0 and d.x < _loupe_cells and d.y < _loupe_cells:
+				var col := _mat_color(c.z)
+				col.a = 0.5
+				overlay_layer.draw_rect(Rect2(o + Vector2(d) * cell_px, Vector2(cell_px, cell_px)), col, true)
+	if cell_px >= 8.0:
+		var gc := Color(0, 0, 0, 0.22)
+		for k in range(1, _loupe_cells):
+			overlay_layer.draw_line(o + Vector2(k * cell_px, 0), o + Vector2(k * cell_px, r.size.y), gc, 1.0)
+			overlay_layer.draw_line(o + Vector2(0, k * cell_px), o + Vector2(r.size.x, k * cell_px), gc, 1.0)
+	var c0 := o + Vector2(_loupe_cells / 2, _loupe_cells / 2) * cell_px
+	overlay_layer.draw_rect(Rect2(c0, Vector2(cell_px, cell_px)), Color(1, 1, 1, 0.9), false, 1.0)
+	overlay_layer.draw_rect(r.grow(1), Color(1, 1, 1, 0.7), false, 1.0)
+	overlay_layer.draw_string(get_theme_default_font(), r.position + Vector2(4, r.size.y - 5),
+		"x%d" % (LOUPE_ZOOMS[loupe_zoom]), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(1, 1, 1, 0.8))

@@ -1,0 +1,1159 @@
+class_name ObjectEditor
+extends Control
+## The object editor (Devkit workspace F3): draw vessels and solid ingredients
+## cell by cell, sort them into categories and save them for the sandbox's
+## palette. A shelf of objects on the left, the canvas in the middle and the
+## inspector on the right, with the substances an object is made of and a way
+## to swap one for another (for substances that were deleted or changed).
+##
+## The canvas is a small SimWorld that never steps, so every cell looks just
+## as it will in the sandbox.
+
+signal try_in_sandbox(path: String)
+
+const SHELF_W := 220
+const INSPECTOR_W := 330
+const CW := 256 ## canvas size in cells (SimWorld sizes round to 128 x 64)
+const CH := 128
+const ZOOMS := [2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32]
+const UNDO_LIMIT := 100
+
+enum Tool { BRUSH, LINE, RECT, FILL }
+const TOOL_INFO := [
+	["Brush", "B", "Paint with the brush. Shift keeps the stroke straight. Wheel: size."],
+	["Line", "L", "Drag a line. Shift snaps it to horizontal, vertical or 45 degrees."],
+	["Rect", "R", "Drag a rectangle. Shift makes it square; Ctrl draws only its outline."],
+	["Fill", "F", "Fill the touching area of the same substance."],
+]
+
+var obj := {} ## the object being edited: {name, category, kind, w, h, grid, legend, path, error}
+var dirty := false
+var tool := Tool.BRUSH
+var brush := Brush.new()
+var paint_value := 1 ## legend value to paint (Objects.INSIDE for a vessel's inside)
+var paint_substance := "stone"
+var mirror := false
+var show_grid := true
+var zoom := 6 ## index into ZOOMS
+
+var _sim: SimWorld
+var _tex: ImageTexture
+var _shader: ShaderMaterial
+var _canvas: Control ## clips the view, takes the mouse
+var _view: TextureRect
+var _overlay: Control
+var _need_fit := true
+var _pan := Vector2.ZERO ## the view's top-left in canvas pixels
+var _undo: Array = []
+var _redo: Array = []
+var _drag_from := Vector2i(-1, -1) ## line / rect start
+var _drag_erase := false
+var _mmb_from := Vector2(-1, -1)
+var _mmb_moved := false
+var _stroke_erase := false
+var _missing_value := {} ## legend values whose substance is gone (drawn as a checker)
+var _icons := {}
+var _pending: Array[Vector2i] = [] ## cells changed since the canvas world was last painted
+var _ids: Array = [] ## legend value - 1 -> material id in the canvas world (-1 missing)
+
+var _tree: Tree
+var _search: LineEdit
+var _name_edit: LineEdit
+var _cat_edit: LineEdit
+var _cat_menu: MenuButton
+var _kind_opt: OptionButton
+var _kind_note: Label
+var _size_label: Label
+var _subs_box: VBoxContainer
+var _paint_list: ItemList
+var _paint_values: Array = [] ## paint list index -> substance name, or "" for inside
+var _tool_btns: Array[Button] = []
+var _shape_btn: Button
+var _mirror_btn: Button
+var _grid_btn: Button
+var _zoom_label: Label
+var _status: Label
+var _message := ""
+var _message_time := 0.0
+var _save_btn: Button
+var _confirm: ConfirmationDialog
+var _confirm_action := Callable()
+
+
+func _ready() -> void:
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_sim = SimWorld.new()
+	_sim.create(CW, CH, 1)
+	Substances.attach(_sim)
+	_build()
+	Substances.changed.connect(func(_o: Object) -> void:
+		Substances.setup_shader(_shader)
+		_icons.clear()
+		_refresh_all())
+	Objects.changed.connect(_fill_tree)
+	Substances.setup_shader(_shader)
+	if Objects.objects.is_empty():
+		_new_object("vessel")
+	else:
+		_load(Objects.objects[0])
+	_fill_tree()
+
+
+func _exit_tree() -> void:
+	_sim = null
+
+
+# ------------------------------------------------------------------ layout
+
+func _build() -> void:
+	var bg := ColorRect.new()
+	bg.color = Color(0.09, 0.08, 0.08)
+	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(bg)
+	var root := VBoxContainer.new()
+	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	root.offset_left = 8
+	root.offset_right = -8
+	root.offset_top = 44 # room for the Devkit's workspace tabs
+	root.offset_bottom = -6
+	add_child(root)
+	var body := HBoxContainer.new()
+	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	body.add_theme_constant_override("separation", 10)
+	root.add_child(body)
+
+	# Shelf: objects by category.
+	var shelf := VBoxContainer.new()
+	shelf.custom_minimum_size.x = SHELF_W
+	body.add_child(shelf)
+	var shelf_title := Label.new()
+	shelf_title.text = "Objects"
+	shelf.add_child(shelf_title)
+	_search = LineEdit.new()
+	_search.placeholder_text = "Search"
+	_search.clear_button_enabled = true
+	_search.text_changed.connect(func(_t: String) -> void: _fill_tree())
+	shelf.add_child(_search)
+	_tree = Tree.new()
+	_tree.hide_root = true
+	_tree.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_tree.focus_mode = Control.FOCUS_NONE
+	_tree.item_selected.connect(_on_tree_selected)
+	shelf.add_child(_tree)
+	var sb := GridContainer.new()
+	sb.columns = 2
+	shelf.add_child(sb)
+	sb.add_child(_button("New vessel", func() -> void: _guard(func() -> void: _new_object("vessel")), "Start a new vessel: walls that carry what is inside"))
+	sb.add_child(_button("New chunk", func() -> void: _guard(func() -> void: _new_object("chunk")), "Start a new solid ingredient: a rigid lump of one or more substances"))
+	sb.add_child(_button("Duplicate", _duplicate, "Copy this object (save to keep the copy)"))
+	sb.add_child(_button("Delete", _ask_delete, "Delete this object's file"))
+
+	# Center: tools above the canvas.
+	var center := VBoxContainer.new()
+	center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	body.add_child(center)
+	var bar := HBoxContainer.new()
+	center.add_child(bar)
+	var group := ButtonGroup.new()
+	for i in TOOL_INFO.size():
+		var b := _button("%s  %s" % [TOOL_INFO[i][0], TOOL_INFO[i][1]], func() -> void: _set_tool(i), TOOL_INFO[i][2])
+		b.toggle_mode = true
+		b.button_group = group
+		bar.add_child(b)
+		_tool_btns.append(b)
+	bar.add_child(VSeparator.new())
+	_shape_btn = _button("● Round  T", func() -> void:
+		brush.toggle_shape()
+		_sync_bar(), "Brush shape, round or square (T). Wheel: size; size 0 is one cell.")
+	bar.add_child(_shape_btn)
+	_mirror_btn = _button("Mirror  X", func() -> void:
+		mirror = not mirror
+		_sync_bar(), "Paint both halves at once, mirrored left to right (X)")
+	_mirror_btn.toggle_mode = true
+	bar.add_child(_mirror_btn)
+	_grid_btn = _button("Grid  G", func() -> void:
+		show_grid = not show_grid
+		_sync_bar(), "Cell grid lines when zoomed in (G)")
+	_grid_btn.toggle_mode = true
+	bar.add_child(_grid_btn)
+	bar.add_child(_button("Fit", _fit_view, "Zoom to fit the object (Home)"))
+	_zoom_label = Label.new()
+	bar.add_child(_zoom_label)
+
+	_canvas = Control.new()
+	_canvas.clip_contents = true
+	_canvas.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_canvas.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_canvas.mouse_filter = Control.MOUSE_FILTER_STOP
+	_canvas.gui_input.connect(_canvas_input)
+	_canvas.resized.connect(func() -> void:
+		if _need_fit:
+			_fit_view()
+		_place_view())
+	visibility_changed.connect(func() -> void:
+		if _need_fit and is_visible_in_tree():
+			_fit_view.call_deferred())
+	center.add_child(_canvas)
+	var canvas_bg := ColorRect.new()
+	canvas_bg.color = Color(0.05, 0.045, 0.045)
+	canvas_bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	canvas_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_canvas.add_child(canvas_bg)
+	_view = TextureRect.new()
+	_view.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_view.stretch_mode = TextureRect.STRETCH_SCALE
+	_view.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_shader = ShaderMaterial.new()
+	_shader.shader = load("res://shaders/cells.gdshader")
+	_shader.set_shader_parameter("world_width", 0)
+	_shader.set_shader_parameter("use_essences", false)
+	_view.material = _shader
+	_canvas.add_child(_view)
+	_overlay = Control.new()
+	_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_overlay.draw.connect(_draw_overlay)
+	_canvas.add_child(_overlay)
+	var help := Label.new()
+	help.text = "LMB paint   RMB erase   MMB drag pan, click pick   wheel brush size   Ctrl+wheel zoom   Shift straight   Ctrl+Z / Ctrl+Y undo   Ctrl+S save"
+	help.add_theme_font_size_override("font_size", 12)
+	help.add_theme_color_override("font_color", Color(1, 1, 1, 0.6))
+	center.add_child(help)
+	_status = Label.new()
+	center.add_child(_status)
+
+	# Inspector.
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size.x = INSPECTOR_W
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	body.add_child(scroll)
+	var ins := VBoxContainer.new()
+	ins.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(ins)
+	_name_edit = LineEdit.new()
+	_name_edit.placeholder_text = "Name"
+	_name_edit.text_changed.connect(func(t: String) -> void:
+		obj.name = t
+		_set_dirty())
+	ins.add_child(_row("Name", _name_edit))
+	var cat_row := HBoxContainer.new()
+	_cat_edit = LineEdit.new()
+	_cat_edit.placeholder_text = "glassware, ingredients..."
+	_cat_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_cat_edit.tooltip_text = "The palette groups objects by category; on disk it is the folder in data/objects"
+	_cat_edit.text_changed.connect(func(t: String) -> void:
+		obj.category = t
+		_set_dirty())
+	cat_row.add_child(_cat_edit)
+	_cat_menu = MenuButton.new()
+	_cat_menu.text = "▾"
+	_cat_menu.tooltip_text = "Pick an existing category"
+	_cat_menu.about_to_popup.connect(_fill_cat_menu)
+	_cat_menu.get_popup().index_pressed.connect(func(i: int) -> void:
+		_cat_edit.text = _cat_menu.get_popup().get_item_text(i)
+		obj.category = _cat_edit.text
+		_set_dirty())
+	cat_row.add_child(_cat_menu)
+	ins.add_child(_row("Category", cat_row))
+	_kind_opt = OptionButton.new()
+	_kind_opt.add_item("Vessel")
+	_kind_opt.add_item("Chunk")
+	_kind_opt.focus_mode = Control.FOCUS_NONE
+	_kind_opt.item_selected.connect(func(i: int) -> void:
+		obj.kind = Objects.KINDS[i]
+		_set_dirty()
+		_refresh_all())
+	ins.add_child(_row("Kind", _kind_opt))
+	_kind_note = _note("")
+	ins.add_child(_kind_note)
+	_size_label = _note("")
+	ins.add_child(_size_label)
+	var btns := HBoxContainer.new()
+	ins.add_child(btns)
+	_save_btn = _button("Save", _save, "Write data/objects/<category>/<name>.toml (Ctrl+S)")
+	btns.add_child(_save_btn)
+	btns.add_child(_button("Revert", func() -> void: _guard(_revert), "Back to the saved file"))
+	btns.add_child(_button("Try in sandbox", _try, "Save, then place it in the sandbox (F1)"))
+
+	ins.add_child(HSeparator.new())
+	var subs_title := Label.new()
+	subs_title.text = "Made of"
+	ins.add_child(subs_title)
+	ins.add_child(_note("Replace swaps every cell of one substance for another: for substances that were deleted, renamed or changed."))
+	_subs_box = VBoxContainer.new()
+	ins.add_child(_subs_box)
+
+	ins.add_child(HSeparator.new())
+	var paint_title := Label.new()
+	paint_title.text = "Paint with"
+	ins.add_child(paint_title)
+	_paint_list = ItemList.new()
+	_paint_list.custom_minimum_size.y = 260
+	_paint_list.fixed_icon_size = Vector2i(16, 16)
+	_paint_list.focus_mode = Control.FOCUS_NONE
+	_paint_list.item_selected.connect(func(i: int) -> void: _pick_paint(_paint_values[i]))
+	ins.add_child(_paint_list)
+
+	_confirm = ConfirmationDialog.new()
+	_confirm.confirmed.connect(func() -> void:
+		if _confirm_action.is_valid():
+			_confirm_action.call())
+	add_child(_confirm)
+	_sync_bar()
+
+
+func _button(text: String, cb: Callable, tip: String = "") -> Button:
+	var b := Button.new()
+	b.text = text
+	b.tooltip_text = tip
+	b.focus_mode = Control.FOCUS_NONE
+	b.pressed.connect(cb)
+	return b
+
+
+func _row(label: String, field: Control) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	var l := Label.new()
+	l.text = label
+	l.custom_minimum_size.x = 76
+	row.add_child(l)
+	field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(field)
+	return row
+
+
+func _note(text: String) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.custom_minimum_size.x = INSPECTOR_W - 16
+	l.add_theme_font_size_override("font_size", 12)
+	l.add_theme_color_override("font_color", Color(1, 1, 1, 0.65))
+	return l
+
+
+func _sync_bar() -> void:
+	for i in _tool_btns.size():
+		_tool_btns[i].set_pressed_no_signal(i == tool)
+	_shape_btn.text = ("■ Square" if brush.shape == Brush.Shape.SQUARE else "● Round") + "  T"
+	_mirror_btn.set_pressed_no_signal(mirror)
+	_grid_btn.set_pressed_no_signal(show_grid)
+	_zoom_label.text = "  x%d   brush %d" % [ZOOMS[zoom], brush.radius]
+
+
+func _set_tool(t: int) -> void:
+	tool = t
+	_sync_bar()
+
+
+# ------------------------------------------------------------------ objects
+
+func _blank(kind: String) -> Dictionary:
+	var g := PackedByteArray()
+	g.resize(CW * CH)
+	return {name = "", category = "", kind = kind, w = CW, h = CH, grid = g, legend = [], path = "", error = ""}
+
+
+## Opens an object (from the shelf, the palette or a capture from the world).
+## {} starts a new one.
+func open(o: Dictionary) -> void:
+	_guard(func() -> void:
+		if o.is_empty():
+			_new_object("vessel")
+		elif str(o.get("path", "")).is_empty():
+			_load(o)
+			obj.name = _free_name(str(o.name) if not str(o.name).is_empty() else "captured " + str(o.kind))
+			_name_edit.text = obj.name
+			_set_dirty()
+		else:
+			_load(Objects.find(o.path) if not Objects.find(o.path).is_empty() else o))
+
+
+func _new_object(kind: String) -> void:
+	_load(_blank(kind))
+	obj.name = _free_name("new " + kind)
+	obj.category = "glassware" if kind == "vessel" else "ingredients"
+	_sync_fields()
+	_pick_paint("glass" if kind == "vessel" and Substances.has("glass") else "stone")
+	dirty = true
+	_refresh_all()
+
+
+func _free_name(base: String) -> String:
+	var names := {}
+	for o in Objects.objects:
+		names[str(o.name)] = true
+	if not names.has(base):
+		return base
+	var k := 2
+	while names.has("%s %d" % [base, k]):
+		k += 1
+	return "%s %d" % [base, k]
+
+
+## Puts an object on the canvas, centered.
+func _load(o: Dictionary) -> void:
+	var b := _blank(str(o.get("kind", "chunk")))
+	b.name = str(o.get("name", ""))
+	b.category = str(o.get("category", ""))
+	b.path = str(o.get("path", ""))
+	b.legend = (o.get("legend", []) as Array).duplicate(true)
+	var w := mini(int(o.get("w", 0)), CW)
+	var h := mini(int(o.get("h", 0)), CH)
+	var x0 := (CW - w) / 2
+	var y0 := (CH - h) / 2
+	var src: PackedByteArray = o.get("grid", PackedByteArray())
+	for y in h:
+		for x in w:
+			b.grid[(y + y0) * CW + x + x0] = src[y * int(o.w) + x]
+	if int(o.get("w", 0)) > CW or int(o.get("h", 0)) > CH:
+		_say("%s is bigger than the canvas (%d x %d): the edges were cut" % [b.name, CW, CH])
+	obj = b
+	_undo.clear()
+	_redo.clear()
+	dirty = false
+	_sync_fields()
+	var c := Objects.check(obj)
+	var first := ""
+	for i in obj.legend.size():
+		if c.names[i] != "" and c.counts[i] > 0:
+			first = c.names[i]
+			break
+	_pick_paint(first if not first.is_empty() else ("glass" if obj.kind == "vessel" else "stone"))
+	_refresh_all()
+	_fit_view()
+	_select_in_tree()
+
+
+func _sync_fields() -> void:
+	_name_edit.text = obj.name
+	_cat_edit.text = obj.category
+	_kind_opt.select(Objects.KINDS.find(obj.kind))
+
+
+func _set_dirty() -> void:
+	dirty = true
+	_update_status()
+
+
+## Runs action now, or after asking, when there are unsaved changes.
+func _guard(action: Callable) -> void:
+	if not dirty:
+		action.call()
+		return
+	_confirm_action = action
+	_confirm.dialog_text = "%s has unsaved changes. Discard them?" % (obj.name if not str(obj.name).is_empty() else "This object")
+	_confirm.ok_button_text = "Discard"
+	_confirm.popup_centered()
+
+
+func _save() -> void:
+	var old: String = obj.path
+	var err := Objects.save_object(obj, old)
+	if not err.is_empty():
+		_say("Not saved: " + err)
+		return
+	obj.path = Objects.path_for(obj.name, obj.category)
+	# Keep the saved legend (ids filled in, unused entries dropped).
+	var saved := Objects.find(obj.path)
+	if not saved.is_empty():
+		_load(saved)
+	dirty = false
+	_say("Saved " + obj.path.trim_prefix("res://"))
+	_update_status()
+
+
+func _revert() -> void:
+	var saved := Objects.find(obj.path)
+	if saved.is_empty():
+		_new_object(obj.kind)
+	else:
+		_load(saved)
+
+
+func _try() -> void:
+	if dirty or str(obj.path).is_empty():
+		_save()
+		if dirty:
+			return
+	try_in_sandbox.emit(obj.path)
+
+
+func _duplicate() -> void:
+	var o := obj.duplicate(true)
+	o.path = ""
+	_load(o)
+	obj.name = _free_name(str(o.name) + " copy")
+	_name_edit.text = obj.name
+	_set_dirty()
+	_say("Copied: save to keep it")
+
+
+func _ask_delete() -> void:
+	if str(obj.path).is_empty():
+		_new_object(obj.kind)
+		return
+	_confirm_action = func() -> void:
+		var err := Objects.delete_object(obj.path)
+		if not err.is_empty():
+			_say(err)
+			return
+		_say("Deleted " + obj.name)
+		dirty = false
+		if Objects.objects.is_empty():
+			_new_object("vessel")
+		else:
+			_load(Objects.objects[0])
+	_confirm.dialog_text = "Delete %s (%s)? This removes its file." % [obj.name, obj.path.trim_prefix("res://")]
+	_confirm.ok_button_text = "Delete"
+	_confirm.popup_centered()
+
+
+func _fill_cat_menu() -> void:
+	var p := _cat_menu.get_popup()
+	p.clear()
+	for c in Objects.categories():
+		p.add_item(c)
+	for c in ["glassware", "ingredients", "tools"]:
+		if not Objects.categories().has(c):
+			p.add_item(c)
+
+
+func _fill_tree() -> void:
+	if _tree == null:
+		return
+	_tree.clear()
+	var root := _tree.create_item()
+	var q := _search.text.strip_edges().to_lower()
+	var cats := {}
+	for o in Objects.objects:
+		if not q.is_empty() and not str(o.name).to_lower().contains(q) and not str(o.category).to_lower().contains(q):
+			continue
+		if not cats.has(o.category):
+			var ci := _tree.create_item(root)
+			ci.set_text(0, o.category)
+			ci.set_selectable(0, false)
+			ci.set_custom_color(0, Color(1, 1, 1, 0.6))
+			cats[o.category] = ci
+		var it := _tree.create_item(cats[o.category])
+		it.set_text(0, o.name)
+		it.set_icon(0, Objects.thumbnail(o))
+		it.set_icon_max_width(0, 28)
+		it.set_metadata(0, o.path)
+		var c := Objects.check(o)
+		if not c.problems.is_empty():
+			it.set_tooltip_text(0, "\n".join(c.problems))
+			it.set_custom_color(0, Color(1, 0.45, 0.4) if c.level == Objects.Level.ERROR else Color(1, 0.8, 0.4))
+	_select_in_tree()
+
+
+func _select_in_tree() -> void:
+	if _tree == null or _tree.get_root() == null:
+		return
+	var it := _tree.get_root().get_first_child()
+	while it != null:
+		var ch := it.get_first_child()
+		while ch != null:
+			if str(ch.get_metadata(0)) == str(obj.get("path", "")) and not str(obj.get("path", "")).is_empty():
+				ch.select(0)
+				_tree.scroll_to_item(ch)
+				return
+			ch = ch.get_next()
+		it = it.get_next()
+	_tree.deselect_all()
+
+
+func _on_tree_selected() -> void:
+	var it := _tree.get_selected()
+	if it == null or it.get_metadata(0) == null:
+		return
+	var path := str(it.get_metadata(0))
+	if path == str(obj.path):
+		return
+	_guard(func() -> void: _load(Objects.find(path)))
+	if dirty:
+		_select_in_tree.call_deferred() # stays on the current one until the dialog says otherwise
+
+
+# ------------------------------------------------------------------ substances
+
+func _icon(n: String) -> Texture2D:
+	if _icons.has(n):
+		return _icons[n]
+	var img := Image.create_empty(16, 16, false, Image.FORMAT_RGBA8)
+	var cols := Substances.ramp_of(n) if Substances.has(n) else ([] as Array[Color])
+	for y in 16:
+		for x in 16:
+			if cols.is_empty():
+				img.set_pixel(x, y, Color(1, 0, 1) if (x / 4 + y / 4) % 2 == 0 else Color(0.15, 0, 0.15))
+			else:
+				img.set_pixel(x, y, Color(cols[(x / 4 + y / 4 * 3) % cols.size()], 1.0))
+	var tex := ImageTexture.create_from_image(img)
+	_icons[n] = tex
+	return tex
+
+
+func _fill_paint_list() -> void:
+	_paint_list.clear()
+	_paint_values.clear()
+	if obj.kind == "vessel":
+		_paint_list.add_item("Inside (carries contents)")
+		_paint_list.set_item_tooltip(0, "Mark where a vessel carries its contents. Leave it out and the inside is found by itself: cells with wall left, right and below.")
+		_paint_list.set_item_custom_fg_color(0, Color(0.55, 0.7, 1.0))
+		_paint_values.append("")
+	var names := Substances.names_sorted()
+	# Solids and powders first: they are what objects are made of.
+	var rigid := names.filter(func(n: String) -> bool: return str(Substances.get_value(n, "phase")) in ["solid", "powder"])
+	var rest := names.filter(func(n: String) -> bool: return n != "empty" and not str(Substances.get_value(n, "phase")) in ["solid", "powder"])
+	for n in rigid + rest:
+		var i := _paint_list.add_item(n, _icon(n))
+		_paint_list.set_item_tooltip(i, str(Substances.get_value(n, "phase")))
+		if n in rest:
+			_paint_list.set_item_custom_fg_color(i, Color(1, 1, 1, 0.5))
+		_paint_values.append(n)
+	var sel := _paint_values.find("" if paint_value == Objects.INSIDE else paint_substance)
+	if sel >= 0:
+		_paint_list.select(sel)
+
+
+## Paint with a substance ("" for a vessel's inside).
+func _pick_paint(n: String) -> void:
+	if n.is_empty():
+		paint_value = Objects.INSIDE
+	else:
+		paint_substance = n
+		paint_value = _legend_value(n)
+	var sel := _paint_values.find(n)
+	if sel >= 0:
+		_paint_list.select(sel)
+
+
+## The legend value of a substance in this object, adding it when new.
+func _legend_value(n: String) -> int:
+	for i in obj.legend.size():
+		if str(obj.legend[i].substance) == n:
+			return i + 1
+	var c := Objects.check(obj)
+	for i in obj.legend.size(): # a renamed entry that now means n
+		if c.names[i] == n:
+			return i + 1
+	obj.legend.append({substance = n, id = int(Substances.get_value(n, "id")) if Substances.has(n) else -1})
+	return obj.legend.size()
+
+
+func _fill_substances() -> void:
+	for c in _subs_box.get_children():
+		c.queue_free()
+	var c := Objects.check(obj)
+	var any := false
+	for i in obj.legend.size():
+		if c.counts[i] == 0:
+			continue
+		any = true
+		var e: Dictionary = obj.legend[i]
+		var now: String = c.names[i]
+		var row := HBoxContainer.new()
+		_subs_box.add_child(row)
+		var icon := TextureRect.new()
+		icon.texture = _icon(now)
+		icon.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
+		row.add_child(icon)
+		var l := Label.new()
+		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		l.clip_text = true
+		var cells := "%d cells" % c.counts[i]
+		if now.is_empty():
+			l.text = "⚠ %s (missing)  %s" % [e.substance, cells]
+			l.add_theme_color_override("font_color", Color(1, 0.45, 0.4))
+			l.tooltip_text = "%s no longer exists. Replace it with another substance, or the object cannot be placed." % e.substance
+		elif now != str(e.substance):
+			l.text = "%s (was %s)  %s" % [now, e.substance, cells]
+			l.add_theme_color_override("font_color", Color(1, 0.8, 0.4))
+			l.tooltip_text = "Found by its id after a rename. Save to write the new name."
+		else:
+			l.text = "%s  %s" % [now, cells]
+			var phase := str(Substances.get_value(now, "phase"))
+			if not phase in ["solid", "powder"]:
+				l.text += "  (%s!)" % phase
+				l.add_theme_color_override("font_color", Color(1, 0.8, 0.4))
+				l.tooltip_text = "%s is a %s: it is held rigid as part of the object" % [now, phase]
+		row.add_child(l)
+		var rep := OptionButton.new()
+		rep.focus_mode = Control.FOCUS_NONE
+		rep.fit_to_longest_item = false
+		rep.custom_minimum_size.x = 104
+		rep.tooltip_text = "Replace every %s cell with another substance" % (now if not now.is_empty() else str(e.substance))
+		rep.add_item("Replace...")
+		for n in Substances.names_sorted():
+			if n != "empty" and n != now:
+				rep.add_icon_item(_icon(n), n)
+		rep.select(0)
+		var value: int = i + 1
+		rep.item_selected.connect(func(k: int) -> void:
+			if k > 0:
+				_replace(value, rep.get_item_text(k)))
+		row.add_child(rep)
+	if not any:
+		_subs_box.add_child(_note("Nothing drawn yet."))
+
+
+## Every cell of legend value `from` becomes substance `to`.
+func _replace(from: int, to: String) -> void:
+	_push_undo()
+	var c := Objects.check(obj)
+	var target := -1
+	for i in obj.legend.size():
+		if i + 1 != from and (str(obj.legend[i].substance) == to or c.names[i] == to):
+			target = i + 1
+			break
+	var was := str(obj.legend[from - 1].substance)
+	if target < 0:
+		obj.legend[from - 1] = {substance = to, id = int(Substances.get_value(to, "id"))}
+	else:
+		for k in obj.grid.size():
+			if obj.grid[k] == from:
+				obj.grid[k] = target
+	if paint_value == from:
+		paint_value = target if target > 0 else from
+	_set_dirty()
+	_say("Replaced %s with %s" % [was, to])
+	_refresh_all()
+
+
+# ------------------------------------------------------------------ drawing
+
+func _push_undo() -> void:
+	_undo.append([obj.grid.duplicate(), obj.legend.duplicate(true)])
+	if _undo.size() > UNDO_LIMIT:
+		_undo.pop_front()
+	_redo.clear()
+
+
+func _undo_step(from: Array, to: Array) -> void:
+	if from.is_empty():
+		return
+	to.append([obj.grid.duplicate(), obj.legend.duplicate(true)])
+	var s: Array = from.pop_back()
+	obj.grid = s[0]
+	obj.legend = s[1]
+	_set_dirty()
+	_refresh_all()
+
+
+func _set_cell(x: int, y: int, v: int) -> void:
+	if x < 0 or y < 0 or x >= CW or y >= CH:
+		return
+	obj.grid[y * CW + x] = v
+	_pending.append(Vector2i(x, y))
+	if mirror:
+		obj.grid[y * CW + (CW - 1 - x)] = v
+		_pending.append(Vector2i(CW - 1 - x, y))
+
+
+func _paint_cells(cells: PackedInt32Array, v: int) -> void:
+	for k in range(0, cells.size(), 2):
+		_set_cell(cells[k], cells[k + 1], v)
+
+
+func _line_end(a: Vector2i, b: Vector2i, snap: bool) -> Vector2i:
+	if not snap:
+		return b
+	var d := b - a
+	var ax := absi(d.x)
+	var ay := absi(d.y)
+	if ax > ay * 2:
+		return Vector2i(b.x, a.y)
+	if ay > ax * 2:
+		return Vector2i(a.x, b.y)
+	var m := maxi(ax, ay)
+	return a + Vector2i(signi(d.x) * m, signi(d.y) * m)
+
+
+func _rect_cells(a: Vector2i, b: Vector2i, square: bool, outline: bool) -> Array[Vector2i]:
+	if square:
+		var m := maxi(absi(b.x - a.x), absi(b.y - a.y))
+		b = a + Vector2i(m if b.x >= a.x else -m, m if b.y >= a.y else -m)
+	var out: Array[Vector2i] = []
+	for y in range(mini(a.y, b.y), maxi(a.y, b.y) + 1):
+		for x in range(mini(a.x, b.x), maxi(a.x, b.x) + 1):
+			if not outline or x == a.x or x == b.x or y == a.y or y == b.y:
+				out.append(Vector2i(x, y))
+	return out
+
+
+## The cells a line or rectangle drag would paint now.
+func _shape_cells(to: Vector2i) -> Array[Vector2i]:
+	if tool == Tool.LINE:
+		return Brush.line(_drag_from, _line_end(_drag_from, to, Input.is_key_pressed(KEY_SHIFT)))
+	return _rect_cells(_drag_from, to, Input.is_key_pressed(KEY_SHIFT), Input.is_key_pressed(KEY_CTRL))
+
+
+func _fill(at: Vector2i, v: int) -> void:
+	if at.x < 0 or at.y < 0 or at.x >= CW or at.y >= CH:
+		return
+	var old: int = obj.grid[at.y * CW + at.x]
+	if old == v:
+		return
+	var stack: Array[Vector2i] = [at]
+	while not stack.is_empty():
+		var p: Vector2i = stack.pop_back()
+		if p.x < 0 or p.y < 0 or p.x >= CW or p.y >= CH or obj.grid[p.y * CW + p.x] != old:
+			continue
+		obj.grid[p.y * CW + p.x] = v
+		stack.append(p + Vector2i.LEFT)
+		stack.append(p + Vector2i.RIGHT)
+		stack.append(p + Vector2i.UP)
+		stack.append(p + Vector2i.DOWN)
+	if mirror:
+		var m := Vector2i(CW - 1 - at.x, at.y)
+		if obj.grid[m.y * CW + m.x] == old:
+			var keep := mirror
+			mirror = false
+			_fill(m, v)
+			mirror = keep
+
+
+func _cell_at(local: Vector2) -> Vector2i:
+	return Vector2i(((local - _pan) / ZOOMS[zoom]).floor())
+
+
+func _canvas_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		var cell := _cell_at(event.position)
+		if event.button_index == MOUSE_BUTTON_WHEEL_UP or event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			if not event.pressed:
+				return
+			var up: bool = event.button_index == MOUSE_BUTTON_WHEEL_UP
+			if event.ctrl_pressed:
+				_zoom_at(event.position, 1 if up else -1)
+			else:
+				brush.radius = clampi(brush.radius + (1 if up else -1), 0, 40)
+				_sync_bar()
+			_canvas.accept_event()
+			return
+		if event.button_index == MOUSE_BUTTON_MIDDLE:
+			if event.pressed:
+				_mmb_from = event.position
+				_mmb_moved = false
+			else:
+				if not _mmb_moved:
+					_pick_at(cell)
+				_mmb_from = Vector2(-1, -1)
+			return
+		if event.button_index != MOUSE_BUTTON_LEFT and event.button_index != MOUSE_BUTTON_RIGHT:
+			return
+		var erase: bool = event.button_index == MOUSE_BUTTON_RIGHT
+		var v := 0 if erase else paint_value
+		if event.pressed:
+			if erase and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or not erase and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT):
+				return # one button at a time
+			if v != 0 and v != Objects.INSIDE:
+				v = _legend_value(paint_substance)
+				paint_value = v
+			_push_undo()
+			match tool:
+				Tool.BRUSH:
+					_stroke_erase = erase
+					_paint_cells(brush.footprint(brush.begin(cell)), v)
+				Tool.LINE, Tool.RECT:
+					_drag_from = cell
+					_drag_erase = erase
+				Tool.FILL:
+					_fill(cell, v)
+			_set_dirty()
+			_refresh_canvas()
+		else:
+			if tool == Tool.BRUSH:
+				if brush.is_stroking():
+					brush.end()
+					_refresh_all()
+			elif _drag_from.x >= 0 and erase == _drag_erase:
+				for p in _shape_cells(cell):
+					_set_cell(p.x, p.y, 0 if _drag_erase else paint_value)
+				_drag_from = Vector2i(-1, -1)
+				_refresh_all()
+	elif event is InputEventMouseMotion:
+		if _mmb_from.x >= 0 and Input.is_mouse_button_pressed(MOUSE_BUTTON_MIDDLE):
+			if event.position.distance_to(_mmb_from) > 3.0:
+				_mmb_moved = true
+			if _mmb_moved:
+				_pan += event.relative
+				_place_view()
+			return
+		if tool == Tool.BRUSH and brush.is_stroking():
+			var centers := brush.drag(_cell_at(event.position), Input.is_key_pressed(KEY_SHIFT))
+			if not centers.is_empty():
+				_paint_cells(brush.footprint(centers), 0 if _stroke_erase else paint_value)
+				_refresh_canvas()
+		_overlay.queue_redraw()
+
+
+func _pick_at(cell: Vector2i) -> void:
+	if cell.x < 0 or cell.y < 0 or cell.x >= CW or cell.y >= CH:
+		return
+	var v: int = obj.grid[cell.y * CW + cell.x]
+	if v == 0:
+		return
+	if v == Objects.INSIDE:
+		_pick_paint("")
+		return
+	var n: String = Objects.check(obj).names[v - 1]
+	if not n.is_empty():
+		_pick_paint(n)
+
+
+func _zoom_at(at: Vector2, step: int) -> void:
+	var before: Vector2 = (at - _pan) / ZOOMS[zoom]
+	zoom = clampi(zoom + step, 0, ZOOMS.size() - 1)
+	_pan = (at - before * ZOOMS[zoom]).round()
+	_place_view()
+	_sync_bar()
+
+
+func _fit_view() -> void:
+	if _canvas == null or _canvas.size.x <= 0 or not is_visible_in_tree():
+		_need_fit = true # when the canvas gets its size
+		return
+	_need_fit = false
+	var t := Objects.trimmed(obj)
+	var w := maxi(t.w, 24)
+	var h := maxi(t.h, 24)
+	zoom = 0
+	for i in ZOOMS.size():
+		if w * ZOOMS[i] <= _canvas.size.x * 0.8 and h * ZOOMS[i] <= _canvas.size.y * 0.8:
+			zoom = i
+	# Center the drawn cells (or the canvas middle, when empty).
+	var mid := Vector2(CW, CH) * 0.5
+	var bb := _bounds()
+	if bb.size.x > 0:
+		mid = bb.get_center()
+	_pan = (_canvas.size * 0.5 - mid * ZOOMS[zoom]).round()
+	_place_view()
+	_sync_bar()
+
+
+func _bounds() -> Rect2:
+	var x0 := CW
+	var y0 := CH
+	var x1 := -1
+	var y1 := -1
+	for y in CH:
+		for x in CW:
+			if obj.grid[y * CW + x] != 0:
+				x0 = mini(x0, x)
+				y0 = mini(y0, y)
+				x1 = maxi(x1, x)
+				y1 = maxi(y1, y)
+	return Rect2() if x1 < 0 else Rect2(x0, y0, x1 - x0 + 1, y1 - y0 + 1)
+
+
+func _place_view() -> void:
+	if _view == null:
+		return
+	_view.position = _pan
+	_view.size = Vector2(CW, CH) * ZOOMS[zoom]
+	_overlay.queue_redraw()
+
+
+func _material_of(v: int) -> int:
+	if v == 0 or v == Objects.INSIDE or v > _ids.size():
+		return 0
+	return maxi(0, _ids[v - 1])
+
+
+## Paints the cells changed while drawing into the canvas world.
+func _refresh_canvas() -> void:
+	if _sim == null:
+		return
+	if _ids.size() != obj.legend.size(): # a new substance joined: repaint all
+		_refresh_all()
+		return
+	for p in _pending:
+		_sim.paint(p.x, p.y, 0, _material_of(obj.grid[p.y * CW + p.x]))
+	_pending.clear()
+	_upload()
+
+
+func _upload() -> void:
+	var img := _sim.get_view_image(0, 0, CW, CH)
+	if _tex == null:
+		_tex = ImageTexture.create_from_image(img)
+		_view.texture = _tex
+	else:
+		_tex.update(img)
+	_overlay.queue_redraw()
+
+
+## Redraws the canvas world and the inspector from obj.
+func _refresh_all() -> void:
+	if _sim == null or obj.is_empty():
+		return
+	var c := Objects.check(obj)
+	_sim.clear()
+	_pending.clear()
+	_missing_value.clear()
+	_ids.clear()
+	for i in obj.legend.size():
+		var id := _sim.find_material(c.names[i]) if c.names[i] != "" else -1
+		_ids.append(id)
+		if id <= 0:
+			_missing_value[i + 1] = true
+	var per := {} ## material id -> PackedInt32Array of x, y
+	for y in CH:
+		for x in CW:
+			var id := _material_of(obj.grid[y * CW + x])
+			if id <= 0:
+				continue
+			if not per.has(id):
+				per[id] = PackedInt32Array()
+			per[id].append(x)
+			per[id].append(y)
+	for id in per:
+		_sim.paint_cells(per[id], id)
+	_upload()
+	_fill_substances()
+	_fill_paint_list()
+	_update_status()
+
+
+func _update_status() -> void:
+	if _size_label == null:
+		return
+	var t := Objects.trimmed(obj)
+	var inside := 0
+	var cells := 0
+	for v in t.grid:
+		if v == Objects.INSIDE:
+			inside += 1
+		elif v != 0:
+			cells += 1
+	_size_label.text = "%d x %d, %d cells%s" % [t.w, t.h, cells,
+		("" if obj.kind != "vessel" else (", inside painted: %d cells" % inside if inside > 0 else ", inside found automatically"))]
+	_kind_note.text = "A vessel's walls carry what is inside it (pour, scoop, cork). Paint the inside for odd shapes such as a retort's neck." \
+		if obj.kind == "vessel" else "A chunk is one rigid lump: a rock, a log, a block of wax. It breaks up when its substances burn, melt or dissolve."
+	_save_btn.text = "Save*" if dirty else "Save"
+	var where := ("data/objects/%s/%s.toml" % [Objects.slug(obj.category), Objects.slug(obj.name)])
+	_status.text = (_message + "   " if not _message.is_empty() else "") + (where + (" (unsaved)" if dirty else ""))
+
+
+func _say(text: String) -> void:
+	_message = text
+	_message_time = 6.0
+	_update_status()
+
+
+func _process(delta: float) -> void:
+	if _message_time > 0.0:
+		_message_time -= delta
+		if _message_time <= 0.0:
+			_message = ""
+			_update_status()
+	_shader.set_shader_parameter("time", Time.get_ticks_msec() / 1000.0)
+
+
+func _draw_overlay() -> void:
+	var z: int = ZOOMS[zoom]
+	var o := _pan
+	var area := Rect2(o, Vector2(CW, CH) * z)
+	_overlay.draw_rect(area.grow(1), Color(1, 1, 1, 0.15), false, 1.0)
+	# The visible cells only.
+	var vx0 := maxi(0, int(-o.x / z))
+	var vy0 := maxi(0, int(-o.y / z))
+	var vx1 := mini(CW, int((_canvas.size.x - o.x) / z) + 1)
+	var vy1 := mini(CH, int((_canvas.size.y - o.y) / z) + 1)
+	for y in range(vy0, vy1):
+		for x in range(vx0, vx1):
+			var v: int = obj.grid[y * CW + x]
+			if v == Objects.INSIDE:
+				_overlay.draw_rect(Rect2(o + Vector2(x, y) * z, Vector2(z, z)), Color(0.3, 0.5, 1.0, 0.35), true)
+			elif _missing_value.has(v):
+				_overlay.draw_rect(Rect2(o + Vector2(x, y) * z, Vector2(z, z)),
+					Color(1, 0, 1, 0.85) if (x + y) % 2 == 0 else Color(0.25, 0, 0.25, 0.85), true)
+	if show_grid and z >= 6:
+		var gc := Color(1, 1, 1, 0.07)
+		for x in range(vx0, vx1 + 1):
+			_overlay.draw_line(o + Vector2(x * z, vy0 * z), o + Vector2(x * z, vy1 * z), gc, 1.0)
+		for y in range(vy0, vy1 + 1):
+			_overlay.draw_line(o + Vector2(vx0 * z, y * z), o + Vector2(vx1 * z, y * z), gc, 1.0)
+	if mirror:
+		var mx := o.x + CW * 0.5 * z
+		_overlay.draw_line(Vector2(mx, area.position.y), Vector2(mx, area.end.y), Color(0.5, 0.9, 1.0, 0.4), 1.0)
+	var bb := _bounds()
+	if bb.size.x > 0:
+		_overlay.draw_rect(Rect2(o + bb.position * z, bb.size * z).grow(2), Color(1, 0.9, 0.5, 0.35), false, 1.0)
+	if not _canvas.get_global_rect().has_point(get_viewport().get_mouse_position()):
+		return
+	var mouse := _cell_at(_canvas.get_local_mouse_position())
+	var col := Color(1, 1, 1, 0.35)
+	if _drag_from.x >= 0 and (tool == Tool.LINE or tool == Tool.RECT):
+		for p in _shape_cells(mouse):
+			_overlay.draw_rect(Rect2(o + Vector2(p) * z, Vector2(z, z)), col, true)
+			if mirror:
+				_overlay.draw_rect(Rect2(o + Vector2(CW - 1 - p.x, p.y) * z, Vector2(z, z)), col, true)
+		return
+	if tool == Tool.BRUSH:
+		var c := brush.constrain(mouse, Input.is_key_pressed(KEY_SHIFT)) if brush.is_stroking() else mouse
+		for d in brush.offsets():
+			_overlay.draw_rect(Rect2(o + Vector2(c + d) * z, Vector2(z, z)), Color(1, 1, 1, 0.1), true)
+		var guide := brush.lock_guide()
+		if not guide.is_empty() and guide[1] != 0:
+			var a: Vector2i = guide[0]
+			var gcol := Color(0.5, 0.9, 1.0, 0.5)
+			if guide[1] == 1:
+				_overlay.draw_line(Vector2(area.position.x, o.y + (a.y + 0.5) * z), Vector2(area.end.x, o.y + (a.y + 0.5) * z), gcol, 1.0)
+			else:
+				_overlay.draw_line(Vector2(o.x + (a.x + 0.5) * z, area.position.y), Vector2(o.x + (a.x + 0.5) * z, area.end.y), gcol, 1.0)
+	else:
+		_overlay.draw_rect(Rect2(o + Vector2(mouse) * z, Vector2(z, z)), Color(1, 1, 1, 0.8), false, 1.0)
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if not visible or not (event is InputEventKey and event.pressed and not event.echo):
+		return
+	if get_viewport().gui_get_focus_owner() is LineEdit:
+		return
+	var handled := true
+	match event.physical_keycode:
+		KEY_Z when event.ctrl_pressed and event.shift_pressed:
+			_undo_step(_redo, _undo)
+		KEY_Z when event.ctrl_pressed:
+			_undo_step(_undo, _redo)
+		KEY_Y when event.ctrl_pressed:
+			_undo_step(_redo, _undo)
+		KEY_S when event.ctrl_pressed:
+			_save()
+		KEY_B:
+			_set_tool(Tool.BRUSH)
+		KEY_L:
+			_set_tool(Tool.LINE)
+		KEY_R:
+			_set_tool(Tool.RECT)
+		KEY_F:
+			_set_tool(Tool.FILL)
+		KEY_T:
+			brush.toggle_shape()
+			_sync_bar()
+		KEY_X:
+			mirror = not mirror
+			_sync_bar()
+		KEY_G:
+			show_grid = not show_grid
+			_sync_bar()
+		KEY_HOME:
+			_fit_view()
+		_:
+			handled = false
+	if handled:
+		_overlay.queue_redraw()
+		get_viewport().set_input_as_handled()
+
+
+## For the Devkit's GIF recording: the canvas.
+func capture_rect() -> Rect2:
+	return _canvas.get_global_rect()
+
+
+func capture_cell_px() -> int:
+	return ZOOMS[zoom]

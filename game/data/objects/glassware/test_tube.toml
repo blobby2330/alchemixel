@@ -1,0 +1,63 @@
+# An object for the sandbox's palette, made in the object editor (Devkit F3).
+# Each character of rows is one cell: "." is nothing, "~" is inside (vessels
+# only: leave it out and the inside is found automatically), anything else
+# is a substance from [legend]. The id finds a renamed substance again.
+name = "test tube"
+kind = "vessel"
+rows = [
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"gg........gg",
+	"ggg......ggg",
+	"gggg....gggg",
+	".gggggggggg.",
+	"..gggggggg..",
+]
+
+[legend]
+g = { substance = "glass", id = 3 }

@@ -37,6 +37,9 @@ public:
 	void step();
 	void paint(int x, int y, int radius, int material, bool only_empty);
 	void heat(int x, int y, int radius, float delta);
+	// Brush footprints of any shape: cells = x, y pairs.
+	void paint_cells(const PackedInt32Array &cells, int material, bool only_empty);
+	void heat_cells(const PackedInt32Array &cells, float delta);
 	void clear();
 
 	int get_width() const;
@@ -53,6 +56,10 @@ public:
 	// Adds a vessel from a mask image (white = wall, optional blue = inside)
 	// with its wall centroid at (x, y). Returns the id, or -1.
 	int add_vessel(const Ref<Image> &mask, int material, float x, float y);
+	// A vessel from the object editor: classes = w * h of 0 none, 1 wall,
+	// 2 inside; mats = w * h material ids (only wall pixels are read). With no
+	// inside pixels the inside is found as for masks.
+	int add_body(int w, int h, const PackedByteArray &classes, const PackedInt32Array &mats, float x, float y);
 	void remove_vessel(int id);
 	int vessel_at(int x, int y) const;
 	void grab_vessel(int id, float x, float y);

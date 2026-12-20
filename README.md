@@ -18,9 +18,9 @@ through GDExtension.
 | `game/data/substances/` | One TOML file per substance. Edited by the substance designer; hand edits hot-reload too. |
 | `game/data/reactions.toml` | Reactions between substances. Hot-reloaded. |
 | `game/data/scenarios/` | Test bench scenarios: a PNG plus a few lines of TOML each. |
-| `game/data/vessels.toml` | Vessel types and how vessels feel (follow, sloshing, tilt, friction, buoyancy). Hot-reloaded. |
-| `game/vessels/` | Vessel masks: white pixels = glass wall. Placeholder shapes. |
-| `game/data/chunks/` | Premade rigid chunks for the stamp tool: PNGs plus `chunks.toml` (a color legend). Programmer art. |
+| `game/data/objects/` | Objects for the sandbox's palette (vessels and solid ingredients), made in the object editor. One TOML per object; the folder is its category. Programmer art. |
+| `game/data/vessels.toml` | How vessels feel (follow, sloshing, tilt, friction, buoyancy), plus the vessel types test bench scenarios use. Hot-reloaded. |
+| `game/vessels/` | Vessel masks for bench scenarios: white pixels = glass wall. Placeholder shapes. |
 | `game/shaders/cells.gdshader` | Turns cell data into color with each substance's look layers. |
 | `extern/` | `godot-cpp` and `box2d` v3.2 (submodules) and `toml++` (vendored, MIT). |
 
@@ -51,7 +51,7 @@ build\tests\Release\alx_tests.exe
 ```
 
 Then open `game/project.godot` in Godot and press F5. That opens the Devkit:
-F1 is the sandbox, F2 the substance designer.
+F1 is the sandbox, F2 the substance designer, F3 the object editor.
 
 On Linux or macOS the same commands work without the `-G` and `-A` flags.
 
@@ -68,25 +68,61 @@ game (not the editor) and build again.
 | Left mouse | Paint the selected material (or heat / cool) |
 | Left mouse on a vessel | Grab it: drag to carry or swirl, release to drop |
 | Mouse wheel / Q, E while holding | Tilt the held vessel (pour) |
-| 1 to 9 | Spawn a vessel type at the mouse (order from `vessels.toml`) |
-| Delete | Remove the vessel under the mouse (its contents spill) |
+| Palette (right) | Click an object, then click in the world to place it; Q / E turn it, the wheel or G / Shift+G picks the next, Esc stops. Double-click (or Edit) opens it in the object editor. A red badge means a substance it uses was deleted (it cannot be placed until replaced), amber that one was renamed or changed phase |
+| 1 to 9 | Place one of the first nine objects in the palette's category at the mouse |
+| P | Fold the palette away |
+| Ctrl+E | Open the body under the mouse (or the chunk being drawn with B) in the object editor as a new object |
+| Delete | Remove the body under the mouse (a vessel's contents spill) |
 | C / Shift+C | Cork the vessel under the mouse / stopper it with stone (only the glass can give) |
 | B | Draw a chunk: the brush paints a ghost with the selected solid or powder (switch substances mid-way to mix them, right mouse erases ghost cells); releasing the left mouse drops it as one rigid body. Hold Ctrl to keep adding over several strokes, then Enter |
-| G / Shift+G | Stamp premade chunks (`data/chunks/`): G again or the wheel picks, Q / E turn, click places |
 | L | Loosen: the solid under the mouse and all of the same substance touching it becomes a rigid body and falls |
-| Esc | Leave chunk drawing or stamping |
-| Shift + left mouse | Paint only into empty cells |
+| Esc | Leave chunk drawing or placing |
+| Shift while drawing | Keep the stroke on one row or column (whichever way the mouse first moves) |
+| T | Brush shape: round or square |
+| N | Paint only into empty cells |
+| M | Magnifier by the mouse; Ctrl+wheel zooms it |
 | Right mouse | Erase |
-| Mouse wheel | Brush size (when not holding a vessel) |
+| Mouse wheel | Brush size (when not holding a vessel); 0 is one cell |
 | Middle mouse | Pick the substance under the mouse into the brush and open it in the designer |
 | A / D or arrows | Pan around the ring (it wraps) |
 | W / S | Pan up and down |
 | Space | Pause |
 | . | Step one tick (pauses) |
 | O | Cycle overlay: none, temperature, chunk activity |
-| R | Reload vessels.toml (substances reload by themselves) |
-| F1 / F2 | Switch between the sandbox and the substance designer |
+| R | Reload vessels.toml (substances and objects reload by themselves) |
+| F1 / F2 / F3 | Switch between the sandbox, the substance designer and the object editor |
 | X | Reset the world |
+
+## Making objects
+
+Open the object editor with F3. Objects are the vessels and solid ingredients
+(rocks, logs, wax blocks) the sandbox's palette places. The shelf on the left
+lists them by category; the canvas in the middle shows every cell as it will
+look in the sandbox; the inspector on the right names it, sorts it into a
+category, chooses its kind and lists what it is made of.
+
+- A **vessel** carries what is inside it. The inside is found by itself (cells
+  with wall to the left, right and below); paint "Inside" for shapes where that
+  guess is wrong, like a retort's sideways neck.
+- A **chunk** is one rigid lump. It may mix substances: each cell keeps its own.
+
+| Input | Action |
+| --- | --- |
+| Left / right mouse | Paint / erase with the tool: Brush (B), Line (L), Rect (R) or Fill (F) |
+| Shift | Brush: stay on one row or column. Line: snap to 0, 45 or 90 degrees. Rect: square |
+| Ctrl | Rect: outline only |
+| Mouse wheel / Ctrl+wheel | Brush size / zoom at the mouse |
+| Middle mouse | Drag to pan; click to pick the substance under it |
+| T, X, G, Home | Round or square brush, mirror left-right, grid, fit the view |
+| Ctrl+Z, Ctrl+Y, Ctrl+S | Undo, redo, save |
+
+Saving writes `game/data/objects/<category>/<name>.toml`: rows of characters
+with a legend that names each substance and keeps its id. If a substance is
+renamed, the object finds it again by id (amber warning until you save); if it
+is deleted, the object shows a red badge in the palette and the inspector's
+Replace menu swaps every cell of it for another substance. Replace also works
+on any substance, to make a copper version of a glass flask. "Try in sandbox"
+saves and switches to the sandbox with the object ready to place.
 
 ## Making substances
 
@@ -235,11 +271,15 @@ to make lives in [Alchemixel art and audio asset list](https://claude.ai/artifac
 
 ## Vessels
 
-A vessel is a PNG mask drawn at 1 pixel = 1 cell: opaque white is wall,
-transparent is nothing. The inside (what gets carried) is found automatically
-as every cell with wall to its left, right and below it; paint it opaque blue
-for shapes where that guess is wrong. Keep walls 2 pixels thick. Add a
-`[[vessel]]` entry in `game/data/vessels.toml` pointing at the mask.
+Draw vessels in the object editor (F3, see Making objects). The inside (what
+gets carried) is found automatically as every cell with wall to its left, right
+and below it; paint "Inside" for shapes where that guess is wrong. Keep walls 2
+cells thick. A vessel's walls may mix substances (a glass flask with a stone
+foot); the most common one sets its pressure rating.
+
+Test bench scenarios still name vessel types from `game/data/vessels.toml`:
+there a vessel is a PNG mask, opaque white wall and transparent nothing
+(optional opaque blue inside).
 
 How it works: the walls are stamped into the grid as solid cells each tick the
 vessel moves, so everything collides with them normally. Cells inside are
@@ -283,7 +323,7 @@ melts.
 Rocks, logs, lumps of salt: rigid bodies made of substances, for knocking
 about now and grinding in a mortar later. A brush stroke would start to fall
 while it is still being drawn, so chunks are drawn into a ghost layer first
-(B) or stamped whole from `data/chunks/` (G), and become one body at once.
+(B) or placed whole from the palette (objects of kind chunk), and become one body at once.
 Under the hood a chunk is the same thing as a glass shard: a vessel whose
 every pixel is wall, each pixel keeping its own substance (a geode is a stone
 shell around salt). So chunks fall, tumble, float by density, burn, melt and
