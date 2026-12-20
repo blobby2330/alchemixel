@@ -70,7 +70,8 @@ public:
 	//  mass, com (Vector2), submerged, wall_pixels, wall_lost, damage,
 	//  last_impact, max_impact, sealed, pressure (atm), pocket (cells),
 	//  stopper_rating, wall_rating (atm of overpressure; 0 = never gives),
-	//  stopper_material, parent}; empty if no such vessel.
+	//  stopper_material, parent, outside_pressure (atm of the air around it)};
+	//  empty if no such vessel.
 	Dictionary get_vessel_info(int id) const;
 	// Plugs the vessel's mouth with `thickness` rows of material (a cork).
 	// Returns the cells placed.
@@ -92,6 +93,23 @@ public:
 	// x (unwrapped), y, class (1 wall, 2 inside), mask pixel index (y * w + x).
 	// The same raster the sim stamps walls with, for drawing plates on them.
 	PackedInt32Array get_vessel_raster(int id) const;
+
+	// ---- open air (see the air notes in sim/include/alx/world.h)
+	// Size of the air grid in air cells (one per get_air_cell() x get_air_cell() cells).
+	int get_air_width() const;
+	int get_air_height() const;
+	int get_air_cell() const;
+	// {pressure (atm, 1 = the room), wind (Vector2, cells/tick), temperature, open}
+	Dictionary get_air_at(float x, float y) const;
+	// Wind over a disc: (vx, vy) cells per tick, mixed in by amount (0..1). A bellows.
+	void push_air(float x, float y, float radius, float vx, float vy, float amount);
+	// Adds atm of pressure over a disc (negative = suction).
+	void add_air_pressure(float x, float y, float radius, float atm);
+	// RGBA8, one pixel per air cell of the window (in air cells; x0 wraps):
+	// R = pressure (128 + 40 x atm over the room), G, B = wind x, y
+	// (128 + 40 x cells per tick), A = 255 where air flows, 0 where it cannot.
+	// For debug overlays and for effects (heat shimmer, mist blown about).
+	Ref<Image> get_air_image(int x0, int y0, int w, int h) const;
 
 	// ---- sim events (see sim/include/alx/events.h)
 	// Sequence number of the newest event; start a reader's cursor here.
@@ -128,6 +146,7 @@ protected:
 private:
 	std::unique_ptr<alx::World> world_;
 	alx::VesselFeel feel_;
+	alx::AirFeel air_feel_;
 	std::vector<alx::VesselTypeDef> vessel_types_;
 };
 

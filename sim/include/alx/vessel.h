@@ -93,6 +93,24 @@ struct VesselFeel {
 	float blast = 1.0f;         // scales how hard a pop or burst throws contents and nearby things
 };
 
+// Tuning of the open air (World's air grid, see world.h). [air] in vessels.toml.
+struct AirFeel {
+	bool enabled = true;
+	float wave_speed = 0.45f;     // how fast pressure spreads: air cells per tick (< 0.7)
+	float pressure_loss = 0.006f; // share of the over- or underpressure the room soaks up per tick
+	float wind_loss = 0.012f;     // share of the wind lost per tick
+	float advect = 0.4f;          // 0..1, how much the wind carries itself along (swirls, plumes); high values can ring
+	float buoyancy = 0.006f;      // how hard hot air rises (and cold air sinks)
+	float heat_carry = 1.0f;      // 0..1, how much the wind carries the air's heat
+	float gas_drift = 1.0f;       // how readily gases, smoke and fire go with the wind
+	float powder_drift = 1.0f;    // ... powders (above powder_wind)
+	float liquid_drift = 1.0f;    // ... liquids (above liquid_wind)
+	float powder_wind = 1.2f;     // cells per tick of wind before it moves powder of density 1000
+	float liquid_wind = 2.0f;     // ... liquid of density 1000
+	float body_push = 1.0f;       // scales how hard pressure and wind push rigid bodies
+	float vent = 1.0f;            // scales the puff a popped stopper or a burst vessel lets into the room
+};
+
 // A vessel type from vessels.toml: a name, a mask image and a wall material.
 struct VesselTypeDef {
 	std::string name;
@@ -102,8 +120,9 @@ struct VesselTypeDef {
 
 // Parses vessels.toml. On failure returns false and fills error; feel and types
 // are only written on success.
+// With air given, its [air] section is read too.
 bool parse_vessel_config(std::string_view toml_text, VesselFeel &feel, std::vector<VesselTypeDef> &types,
-		std::string &error);
+		std::string &error, AirFeel *air = nullptr);
 
 // Why a vessel lost a wall pixel.
 enum class WallLossCause : uint8_t {
@@ -156,6 +175,7 @@ struct VesselInfo {
 	// Pressure.
 	bool sealed = false;    // part of the inside is closed off from the outside air
 	float pressure = 1.0f;  // atm in the sealed part (1 = ambient; 1 when not sealed)
+	float outside_pressure = 1.0f; // atm of the open air around it (what the walls hold against)
 	int pocket = 0;         // cells in the sealed part (gas, air, liquid and powder)
 	float stopper_rating = 0;  // overpressure the weakest stopper holds (0 = no stopper that can give)
 	float wall_rating = 0;     // overpressure the weakest wall around the pocket holds (0 = never bursts)

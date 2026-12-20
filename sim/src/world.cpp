@@ -102,6 +102,7 @@ World::World(int width, int height, unsigned threads) :
 	for (int y = 0; y < h_; y++)
 		for (int x = 0; x < w_; x++) seed_[idx(x, y)] = seed_noise(x, y, w_);
 	std::fill(std::begin(region_pressure_), std::end(region_pressure_), 1.0f);
+	init_air();
 	init_physics();
 }
 
@@ -237,6 +238,7 @@ void World::clear() {
 	}
 	for (auto &g : region_grav_) g = RegionGravity{};
 	std::fill(std::begin(region_pressure_), std::end(region_pressure_), 1.0f);
+	clear_air();
 	phys_->group.fill(-1);
 	std::fill(owner_.begin(), owner_.end(), 0);
 	std::fill(region_.begin(), region_.end(), 0);
@@ -291,6 +293,10 @@ void World::step() {
 	auto tv = Clock::now();
 	update_vessels();
 	stats_.vessel_ms = ms_since(tv);
+
+	// The open air (single pass over its awake chunks): explosions from the
+	// last tick, then pressure and wind. Cells read the wind as they move.
+	update_air();
 
 	// Promote next-tick dirty rects to this tick.
 	for (int i = 0; i < n_chunks; i++) {
@@ -386,6 +392,7 @@ void World::retry_waiters(int cx, int cy, uint32_t rng) {
 
 void World::heat_chunk(int cx, int cy) {
 	const float air_relax = 0.004f;
+	const float carry = air_calm_ ? 0.0f : air_feel.heat_carry;
 	float max_delta = 0.0f;
 	const int bx = cx * kChunkSize, by = cy * kChunkSize;
 	for (int y = by; y < by + kChunkSize; y++) {
@@ -403,7 +410,31 @@ void World::heat_chunk(int cx, int cy) {
 				sum += c * (temp_[j] - T);
 			}
 			float tn = T + sum / M.heat_capacity;
-			if (mat_[i] == kEmpty) tn += (ambient_temp - tn) * air_relax;
+			if (mat_[i] == kEmpty) {
+				// The wind carries the air's heat (upwind, from air or gas only):
+				// hot air above a flame rises and drafts carry warmth.
+				if (carry > 0.0f) {
+					const size_t c = size_t(y / kAirCell) * size_t(aw_) + size_t(x / kAirCell);
+					float wx = awx_[c] * carry, wy = awy_[c] * carry;
+					const float s = std::fabs(wx) + std::fabs(wy);
+					if (s > 0.6f) {
+						wx *= 0.6f / s;
+						wy *= 0.6f / s;
+					}
+					auto airlike = [&](size_t j) {
+						return mat_[j] == kEmpty || mats_[mat_[j]].phase == Phase::Gas;
+					};
+					if (wx != 0.0f) {
+						const size_t j = idx(wrap_x(x + (wx > 0.0f ? -1 : 1)), y);
+						if (airlike(j)) tn += std::fabs(wx) * (temp_[j] - T);
+					}
+					if (wy != 0.0f) {
+						const int jy = y + (wy > 0.0f ? -1 : 1);
+						if (jy >= 0 && jy < h_ && airlike(idx(x, jy))) tn += std::fabs(wy) * (temp_[idx(x, jy)] - T);
+					}
+				}
+				tn += (ambient_temp - tn) * air_relax;
+			}
 			if (M.fixed_temp) tn = M.spawn_temp;
 			temp_next_[i] = tn;
 			max_delta = std::max(max_delta, std::fabs(tn - T));
@@ -465,6 +496,9 @@ void World::note_wall_loss(size_t i, WallLossCause cause) {
 void World::change_material(int x, int y, MatId into, WallLossCause cause) {
 	size_t i = idx(x, y);
 	if (into == kNoMat) return;
+	// Explosive substances bang as they burn away or react.
+	if (mats_[mat_[i]].explosive > 0.0f && into != mat_[i] && cause != WallLossCause::Erase)
+		note_explosion(x, y, mats_[mat_[i]].explosive / float(kAirCell * kAirCell));
 	if (owner_[i] != 0) note_wall_loss(i, cause);
 	float t = temp_[i];
 	const Material &M = mats_[into];
@@ -626,11 +660,38 @@ void World::update_cell(int x, int y, uint32_t &rng) {
 	}
 
 	// Burning: needs heat above the ignition point and air next to it.
+	// Explosives carry their own air (gunpowder burns inside a pile, so the
+	// whole pile goes up at once).
 	if (M.flammable() && T > M.ignite_above) {
 		static const int dxs[4] = { -1, 1, 0, 0 }, dys[4] = { 0, 0, -1, 1 };
 		int d = int(next_rand(rng) & 3);
 		int fx = wrap_x(x + dxs[d]), fy = y + dys[d];
 		bool air = fy >= 0 && fy < h_ && mat_[idx(fx, fy)] == kEmpty;
+		if (M.explosive > 0.0f) {
+			// It goes off at once and sets off everything within a few cells:
+			// a detonation runs through a pile in a few ticks instead of
+			// fizzling along like a fuse.
+			for (int oy = -3; oy <= 3; oy++) {
+				const int qy = y + oy;
+				if (qy < 0 || qy >= h_) continue;
+				for (int ox = -3; ox <= 3; ox++) {
+					if (ox * ox + oy * oy > 10 || (ox == 0 && oy == 0)) continue;
+					const int qx = wrap_x(x + ox);
+					const size_t j = idx(qx, qy);
+					temp_[j] = std::max(temp_[j], M.burn_temp);
+					chunk_at(qx, qy).hot_next = true;
+					wake(qx, qy);
+				}
+			}
+			if (air && fire_id_ != kNoMat) {
+				init_cell(idx(fx, fy), fire_id_, mats_[fire_id_].spawn_temp);
+				stamp_[idx(fx, fy)] = stamp;
+				wake(fx, fy);
+			}
+			temp_[i] = std::max(T, M.burn_temp);
+			change_material(x, y, M.burn_into, WallLossCause::Burn);
+			return;
+		}
 		if (air) {
 			temp_[i] = std::max(T, M.burn_temp);
 			chunk_at(x, y).hot_next = true;
@@ -783,6 +844,9 @@ void World::move_cell(int x, int y, uint32_t &rng, bool retry) {
 			return;
 		}
 	}
+
+	// The wind: gases go with it, powders and liquids when it blows hard.
+	if (!air_calm_ && air_drift(x, y, M, rng)) return;
 
 	// Movement. Cells fall along gravity: straight down in the open world, or
 	// along the apparent gravity of a sloshing vessel they are inside. Light

@@ -88,7 +88,8 @@ game (not the editor) and build again.
 | W / S | Pan up and down |
 | Space | Pause |
 | . | Step one tick (pauses) |
-| O | Cycle overlay: none, temperature, chunk activity |
+| O | Cycle overlay: none, temperature, chunk activity, air (pressure tint: red over, blue under; arrows for wind; hatched where air cannot flow) |
+| [bellows] tool | Press the left mouse where the nozzle goes and drag to aim it and set how hard it blows; right mouse lets off a puff of pressure |
 | R | Reload vessels.toml (substances and objects reload by themselves) |
 | F1 / F2 / F3 | Switch between the sandbox, the substance designer and the object editor |
 | X | Reset the world |
@@ -304,6 +305,27 @@ body and the contents spray after it; if the walls are weaker (glass 3 atm,
 less when hot) the vessel bursts, and its `shatter_into` (glass shards) flies
 out. A sandbox gauge over each sealed vessel shows how close it is. The
 Pressure bench scenario shows all three cases side by side.
+
+### Air
+
+The open air is a coarse grid (one air cell per 4 x 4 cells) of pressure and
+wind over everything that is not solid, liquid, a body or a sealed vessel's
+inside. Pressure spreads as a wave and blows from high to low; hot air rises
+and draws cooler air in behind it, so a fire makes a plume; the wind carries
+itself, the air's heat, gases, smoke and fire, and once it is strong enough
+powders and liquids; pressure fronts and wind push bodies. A sealed vessel
+holds against the air around it rather than a fixed one atmosphere: a blast
+outside can crush a sealed vial (walls hold 1.5 times more that way round),
+and what a popped stopper or a burst lets out puffs into the room.
+Substances with `explosive` (blastpowder 12) detonate: they burn without air,
+set off everything within a few cells, and leave that much overpressure in
+the air, which throws loose cells and kicks bodies at once and then rolls on
+as a wave. Still air sleeps chunk by chunk, so a calm room costs nothing; a
+whole stirred-up ring costs about 2 ms per tick. Tune it in `[air]` in
+`vessels.toml`. Hooks: `air_puff` and `vessel_implode` events, the air's
+pressure and wind under the mouse, and `SimWorld.get_air_image` for effects
+(heat shimmer, mist that blows about) and a wind sound (`air_max_wind`,
+`air_wind_energy` in the stats).
 
 ### Breaking and sagging
 

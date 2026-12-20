@@ -123,7 +123,7 @@ bool VesselShape::finish(bool auto_inside) {
 // ------------------------------------------------------------------ config
 
 bool parse_vessel_config(std::string_view toml_text, VesselFeel &feel, std::vector<VesselTypeDef> &types,
-		std::string &error) {
+		std::string &error, AirFeel *air) {
 	toml::parse_result parsed = toml::parse(toml_text);
 	if (!parsed) {
 		const auto &e = parsed.error();
@@ -178,6 +178,40 @@ bool parse_vessel_config(std::string_view toml_text, VesselFeel &feel, std::vect
 	f.pop_speed = std::clamp(f.pop_speed, 0.0f, 12.0f);
 	f.blast = std::clamp(f.blast, 0.0f, 10.0f);
 
+	AirFeel a;
+	if (const toml::table *t = root["air"].as_table()) {
+		auto get = [&](const char *key, float &out) {
+			if (auto v = (*t)[key].value<double>()) out = float(*v);
+		};
+		if (auto v = (*t)["enabled"].value<bool>()) a.enabled = *v;
+		get("wave_speed", a.wave_speed);
+		get("pressure_loss", a.pressure_loss);
+		get("wind_loss", a.wind_loss);
+		get("advect", a.advect);
+		get("buoyancy", a.buoyancy);
+		get("heat_carry", a.heat_carry);
+		get("gas_drift", a.gas_drift);
+		get("powder_drift", a.powder_drift);
+		get("liquid_drift", a.liquid_drift);
+		get("powder_wind", a.powder_wind);
+		get("liquid_wind", a.liquid_wind);
+		get("body_push", a.body_push);
+		get("vent", a.vent);
+	}
+	a.wave_speed = std::clamp(a.wave_speed, 0.01f, 0.65f);
+	a.pressure_loss = std::clamp(a.pressure_loss, 0.0f, 1.0f);
+	a.wind_loss = std::clamp(a.wind_loss, 0.0f, 1.0f);
+	a.advect = std::clamp(a.advect, 0.0f, 1.0f);
+	a.buoyancy = std::clamp(a.buoyancy, 0.0f, 0.1f);
+	a.heat_carry = std::clamp(a.heat_carry, 0.0f, 1.0f);
+	a.gas_drift = std::clamp(a.gas_drift, 0.0f, 10.0f);
+	a.powder_drift = std::clamp(a.powder_drift, 0.0f, 10.0f);
+	a.liquid_drift = std::clamp(a.liquid_drift, 0.0f, 10.0f);
+	a.powder_wind = std::clamp(a.powder_wind, 0.0f, 10.0f);
+	a.liquid_wind = std::clamp(a.liquid_wind, 0.0f, 10.0f);
+	a.body_push = std::clamp(a.body_push, 0.0f, 10.0f);
+	a.vent = std::clamp(a.vent, 0.0f, 10.0f);
+
 	std::vector<VesselTypeDef> out;
 	if (const toml::array *arr = root["vessel"].as_array()) {
 		for (const auto &node : *arr) {
@@ -195,6 +229,7 @@ bool parse_vessel_config(std::string_view toml_text, VesselFeel &feel, std::vect
 		}
 	}
 	feel = f;
+	if (air) *air = a;
 	types = std::move(out);
 	return true;
 }
@@ -224,6 +259,8 @@ const char *sim_event_type_name(SimEventType t) {
 		case SimEventType::VesselBurst: return "vessel_burst";
 		case SimEventType::Blast: return "blast";
 		case SimEventType::VesselShatter: return "vessel_shatter";
+		case SimEventType::AirPuff: return "air_puff";
+		case SimEventType::VesselImplode: return "vessel_implode";
 		default: return "none";
 	}
 }
@@ -554,6 +591,7 @@ bool World::vessel_info(int id, VesselInfo &out) const {
 	out.max_impact = v.max_impact;
 	out.sealed = v.sealed;
 	out.pressure = v.pressure;
+	out.outside_pressure = v.outside;
 	out.pocket = int(v.pocket.size());
 	out.stopper_rating = v.stopper_rating;
 	out.wall_rating = v.wall_rating;
@@ -718,6 +756,8 @@ void World::update_vessels() {
 	physics_apply_feel();
 	if (phys_->table_size != mats_.size()) physics_on_materials_changed();
 	const double g = double(vessel_feel.gravity) * kTicksPerSecond * kTicksPerSecond;
+	// Pressure differences and wind in the open air push bodies (and may wake them).
+	apply_air_to_bodies();
 
 	// 1. Before the step: hands, colliders around moving vessels, loads.
 	for (size_t k = 0; k < vessels_.size(); k++) {
