@@ -19,6 +19,10 @@ bool SimWorld::create(int width, int height, int threads) {
 	height = std::max(chh, (height + chh - 1) / chh * chh);
 	world_ = std::make_unique<alx::World>(width, height, unsigned(std::max(0, threads)));
 	world_->vessel_feel = feel_;
+	world_->on_wall_loss = [this](const alx::WallLoss &l) {
+		emit_signal("vessel_wall_lost", l.vessel, l.x, l.y, l.mask_x, l.mask_y,
+				String(alx::wall_loss_cause_name(l.cause)), l.destroyed);
+	};
 	return true;
 }
 
@@ -187,6 +191,62 @@ Dictionary SimWorld::get_vessel_info(int id) const {
 	d["cx"] = v.cx;
 	d["cy"] = v.cy;
 	d["contents"] = v.contents;
+	d["velocity"] = Vector2(v.vx, v.vy);
+	d["angular_velocity"] = v.angular_velocity;
+	d["mass"] = v.mass;
+	d["com"] = Vector2(v.com_x, v.com_y);
+	d["submerged"] = v.submerged;
+	d["wall_pixels"] = v.wall_pixels;
+	d["wall_lost"] = v.wall_lost;
+	d["damage"] = v.damage;
+	d["last_impact"] = v.last_impact;
+	d["max_impact"] = v.max_impact;
+	return d;
+}
+
+PackedInt32Array SimWorld::get_vessel_raster(int id) const {
+	PackedInt32Array out;
+	std::vector<alx::VesselRasterCell> cells;
+	if (!world_ || !world_->vessel_raster(id, cells)) return out;
+	out.resize(int64_t(cells.size()) * 4);
+	int32_t *p = out.ptrw();
+	for (const auto &c : cells) {
+		*p++ = c.x;
+		*p++ = c.y;
+		*p++ = c.cls;
+		*p++ = c.local;
+	}
+	return out;
+}
+
+int64_t SimWorld::get_event_head() const { return world_ ? int64_t(world_->events().head()) : 0; }
+
+Dictionary SimWorld::poll_events(int64_t cursor, int max_events) const {
+	Dictionary d;
+	Array list;
+	uint64_t cur = uint64_t(std::max<int64_t>(0, cursor));
+	uint64_t dropped = 0;
+	if (world_) {
+		std::vector<alx::SimEvent> ev;
+		dropped = world_->events().read(cur, ev, size_t(std::max(1, max_events)));
+		for (const auto &e : ev) {
+			Dictionary x;
+			x["seq"] = int64_t(e.seq);
+			x["tick"] = int64_t(e.tick);
+			x["type"] = String(alx::sim_event_type_name(e.type));
+			const bool wall = e.type == alx::SimEventType::VesselWallLost || e.type == alx::SimEventType::VesselDestroyed;
+			x["cause"] = wall ? String(alx::wall_loss_cause_name(alx::WallLossCause(e.cause))) : String();
+			x["vessel"] = e.vessel;
+			x["x"] = e.x;
+			x["y"] = e.y;
+			x["value"] = e.value;
+			x["data"] = int64_t(e.data);
+			list.push_back(x);
+		}
+	}
+	d["cursor"] = int64_t(cur);
+	d["dropped"] = int64_t(dropped);
+	d["events"] = list;
 	return d;
 }
 
@@ -239,6 +299,9 @@ Dictionary SimWorld::get_stats() const {
 	d["move_ms"] = s.move_ms;
 	d["heat_ms"] = s.heat_ms;
 	d["vessel_ms"] = s.vessel_ms;
+	d["physics_ms"] = s.physics_ms;
+	d["awake_bodies"] = s.awake_bodies;
+	d["terrain_shapes"] = s.terrain_shapes;
 	d["total_chunks"] = world_->chunks_x() * world_->chunks_y();
 	return d;
 }
@@ -316,6 +379,12 @@ void SimWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_vessel_info", "id"), &SimWorld::get_vessel_info);
 	ClassDB::bind_method(D_METHOD("get_vessel_ids"), &SimWorld::get_vessel_ids);
 	ClassDB::bind_method(D_METHOD("get_vessel_lost_cells"), &SimWorld::get_vessel_lost_cells);
+	ClassDB::bind_method(D_METHOD("get_vessel_raster", "id"), &SimWorld::get_vessel_raster);
+	ClassDB::bind_method(D_METHOD("get_event_head"), &SimWorld::get_event_head);
+	ClassDB::bind_method(D_METHOD("poll_events", "cursor", "max_events"), &SimWorld::poll_events, DEFVAL(256));
+	ADD_SIGNAL(MethodInfo("vessel_wall_lost", PropertyInfo(Variant::INT, "vessel"), PropertyInfo(Variant::INT, "x"),
+			PropertyInfo(Variant::INT, "y"), PropertyInfo(Variant::INT, "mask_x"), PropertyInfo(Variant::INT, "mask_y"),
+			PropertyInfo(Variant::STRING, "cause"), PropertyInfo(Variant::BOOL, "destroyed")));
 	ClassDB::bind_method(D_METHOD("get_material_names"), &SimWorld::get_material_names);
 	ClassDB::bind_method(D_METHOD("find_material", "name"), &SimWorld::find_material);
 	ClassDB::bind_method(D_METHOD("get_cell_info", "x", "y"), &SimWorld::get_cell_info);
