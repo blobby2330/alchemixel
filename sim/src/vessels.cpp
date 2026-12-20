@@ -146,6 +146,13 @@ bool parse_vessel_config(std::string_view toml_text, VesselFeel &feel, std::vect
 		get("slosh_freq", f.slosh_freq);
 		get("slosh_damping", f.slosh_damping);
 		get("throw_scale", f.throw_scale);
+		get("hand_mass", f.hand_mass);
+		get("swing", f.swing);
+		get("swing_spring", f.swing_spring);
+		get("swing_damping", f.swing_damping);
+		get("max_swing", f.max_swing);
+		get("shake_threshold", f.shake_threshold);
+		get("fizz_rate", f.fizz_rate);
 		get("friction", f.friction);
 		get("restitution", f.restitution);
 		get("rolling_resistance", f.rolling_resistance);
@@ -167,6 +174,13 @@ bool parse_vessel_config(std::string_view toml_text, VesselFeel &feel, std::vect
 	f.max_accel = std::max(0.01f, f.max_accel);
 	f.tilt_follow = std::clamp(f.tilt_follow, 0.01f, 1.0f);
 	f.slosh_damping = std::clamp(f.slosh_damping, 0.0f, 1.0f);
+	f.hand_mass = std::max(1.0f, f.hand_mass);
+	f.swing = std::clamp(f.swing, 0.0f, 2.0f);
+	f.swing_spring = std::clamp(f.swing_spring, 0.001f, 0.5f);
+	f.swing_damping = std::clamp(f.swing_damping, 0.0f, 2.0f);
+	f.max_swing = std::clamp(f.max_swing, 0.0f, 90.0f);
+	f.shake_threshold = std::clamp(f.shake_threshold, 0.0f, 10.0f);
+	f.fizz_rate = std::clamp(f.fizz_rate, 0.0f, 1.0f);
 	f.slosh_freq = std::clamp(f.slosh_freq, 0.05f, 5.0f);
 	f.friction = std::clamp(f.friction, 0.0f, 2.0f);
 	f.restitution = std::clamp(f.restitution, 0.0f, 1.0f);
@@ -527,6 +541,7 @@ void World::grab_vessel(int id, float wx, float wy) {
 	v.tx = v.pose.x + dx;
 	v.ty = wy;
 	v.ta = v.pose.a;
+	v.swing_a = v.swing_w = 0.0;
 	physics_set_held(v, true);
 	const b2BodyId body = b2LoadBodyId(v.body);
 	b2Body_SetLinearVelocity(body, b2Vec2{ 0.0f, 0.0f });
@@ -553,6 +568,107 @@ void World::release_vessel(int id) {
 	const b2Vec2 lv = b2Body_GetLinearVelocity(body);
 	b2Body_SetLinearVelocity(body, b2Vec2{ lv.x * k, lv.y * k });
 	b2Body_SetAngularVelocity(body, b2Body_GetAngularVelocity(body) * k);
+}
+
+bool World::stow_vessel(int id, StowedBody &out) {
+	if (id < 0 || size_t(id) >= vessels_.size() || !vessels_[size_t(id)].alive) return false;
+	Vessel &v = vessels_[size_t(id)];
+	const uint8_t me = uint8_t(id + 1);
+	out = StowedBody{};
+	// Contents, in upright mask coordinates.
+	if (v.stamped) {
+		const Pose &o = v.stamped_pose;
+		const double ca = std::cos(-o.a), sa = std::sin(-o.a);
+		for (uint32_t i : v.inside_cells) {
+			if (region_[i] != me || owner_[i] != 0 || mat_[i] == kEmpty) continue;
+			const int x = int(i % size_t(w_)), y = int(i / size_t(w_));
+			const double dx = wrap_dx(x + 0.5 - o.x), dy = y + 0.5 - o.y;
+			StowedCell c;
+			c.lx = float(v.shape.cx + ca * dx - sa * dy);
+			c.ly = float(v.shape.cy + sa * dx + ca * dy);
+			c.mat = mat_[i];
+			c.temp = temp_[i];
+			c.life = life_[i];
+			c.seed = seed_[i];
+			c.ess = ess_[i];
+			out.contents.push_back(c);
+			clear_cell(i);
+		}
+		// The walls' temperatures; fused solids go along with the shape.
+		for (size_t k = 0; k < v.wall_cells.size(); k++) {
+			const uint32_t i = v.wall_cells[k];
+			if (owner_[i] != me) continue;
+			v.wall_temp[v.wall_local[k]] = temp_[i];
+			if (v.shape.is_fused(v.wall_local[k])) clear_cell(i);
+		}
+	}
+	out.shape = v.shape;
+	out.wall_mat = v.wall_mat;
+	out.wall_temp = v.wall_temp;
+	out.wall_pixels = v.wall_pixels;
+	out.wall_lost = v.wall_lost;
+	out.mass = float(v.mass);
+	out.max_impact = v.max_impact;
+	remove_vessel(id);
+	return true;
+}
+
+int World::unstow_vessel(const StowedBody &b, float x, float y) {
+	if (b.wall_mat >= mats_.size()) return -1;
+	const int id = add_vessel(b.shape, b.wall_mat, x, y);
+	if (id < 0) return -1;
+	Vessel &v = vessels_[size_t(id)];
+	const uint8_t me = uint8_t(id + 1);
+	if (b.wall_temp.size() == v.wall_temp.size()) v.wall_temp = b.wall_temp;
+	v.wall_pixels = std::max(v.wall_pixels, b.wall_pixels);
+	v.wall_lost = b.wall_lost;
+	v.max_impact = b.max_impact;
+	restamp_vessel(id, v);
+	// Contents where they were in the upright vessel; any that land on a
+	// taken cell (a rounding clash) go to the lowest free cells inside.
+	std::vector<CellData> left;
+	std::vector<uint32_t> left_at;
+	auto data = [&](const StowedCell &c) {
+		MatId m = c.mat < mats_.size() && mats_[c.mat].present ? MatId(c.mat) : kEmpty;
+		return CellData{ m, c.temp, c.life, c.seed, c.ess, 0, 0 };
+	};
+	for (const StowedCell &c : b.contents) {
+		const CellData d = data(c);
+		if (d.mat == kEmpty) continue;
+		double wx, wy;
+		vessel_local_to_world(v.shape, v.pose.x, v.pose.y, v.pose.a, c.lx, c.ly, wx, wy);
+		const int cx = int(std::floor(wx)), cy = int(std::floor(wy));
+		const size_t i = idx(wrap_x(cx), std::clamp(cy, 0, h_ - 1));
+		if (cy >= 0 && cy < h_ && region_[i] == me && owner_[i] == 0 && mat_[i] == kEmpty) {
+			write_cell(i, d);
+		} else {
+			left.push_back(d);
+			left_at.push_back(uint32_t(i));
+		}
+	}
+	if (!left.empty()) {
+		std::vector<uint32_t> free;
+		for (uint32_t i : v.inside_cells)
+			if (region_[i] == me && owner_[i] == 0 && mat_[i] == kEmpty) free.push_back(i);
+		std::sort(free.begin(), free.end(), [](uint32_t a, uint32_t c) { return a > c; }); // lowest rows first
+		size_t k = 0;
+		std::vector<CellData> spill;
+		std::vector<uint32_t> spill_at;
+		for (size_t n = 0; n < left.size(); n++) {
+			if (k < free.size()) write_cell(free[k++], left[n]);
+			else {
+				spill.push_back(left[n]);
+				spill_at.push_back(left_at[n]);
+			}
+		}
+		place_displaced(id, spill, spill_at);
+	}
+	int n = 0;
+	for (uint32_t i : v.inside_cells) n += mat_[i] != kEmpty;
+	v.contents = n;
+	compute_vessel_loads(id, v);
+	physics_set_mass(v);
+	return id;
 }
 
 bool World::vessel_info(int id, VesselInfo &out) const {
@@ -597,6 +713,9 @@ bool World::vessel_info(int id, VesselInfo &out) const {
 	out.wall_rating = v.wall_rating;
 	out.stopper_material = v.stopper_mat;
 	out.parent = v.parent;
+	out.agitation = v.agitation;
+	out.swing = float(v.swing_a);
+	out.fizz = v.fizz;
 	return true;
 }
 
@@ -813,7 +932,10 @@ void World::update_vessels() {
 }
 
 // The hand: steer the body so the grab point follows the target with limited
-// speed and acceleration, and turn it towards the target angle.
+// speed and acceleration, and turn it towards the target angle. Heavy bodies
+// get a weaker hand (slower to start, stop and turn), and the hand's jerks
+// swing a body held off its centre of mass about the grab point, with the
+// wrist as a damped spring pulling it back to the target angle.
 void World::drive_held_vessel(Vessel &v) {
 	const VesselFeel &f = vessel_feel;
 	const b2BodyId body = b2LoadBodyId(v.body);
@@ -822,20 +944,42 @@ void World::drive_held_vessel(Vessel &v) {
 	vessel_local_to_world(v.shape, p.x, p.y, p.a, v.grab_lx, v.grab_ly, gwx, gwy);
 	const b2Vec2 gv = b2Body_GetWorldPointVelocity(body, b2Pos{ float(gwx), float(gwy) });
 	double vgx = gv.x / kTicksPerSecond, vgy = gv.y / kTicksPerSecond;
+	// 1 up to hand_mass, then falling with the square root of the weight.
+	const double heavy = std::clamp(std::sqrt(double(f.hand_mass) / std::max(1.0, v.mass)), 0.25, 1.0);
+	const double max_speed = f.max_speed * (0.5 + 0.5 * heavy);
+	const double max_accel = f.max_accel * heavy;
 	// Velocity the hand asks for, then limited acceleration towards it.
 	double dvx = wrap_dx(v.tx - gwx) * f.follow, dvy = (v.ty - gwy) * f.follow;
 	const double sp = std::hypot(dvx, dvy);
-	if (sp > f.max_speed) { dvx *= f.max_speed / sp; dvy *= f.max_speed / sp; }
+	if (sp > max_speed) { dvx *= max_speed / sp; dvy *= max_speed / sp; }
 	double ax = dvx - vgx, ay = dvy - vgy;
 	const double am = std::hypot(ax, ay);
-	if (am > f.max_accel) { ax *= f.max_accel / am; ay *= f.max_accel / am; }
+	if (am > max_accel) { ax *= max_accel / am; ay *= max_accel / am; }
 	vgx += ax;
 	vgy += ay;
-	const double max_turn = double(f.tilt_speed) * kPi / 180.0;
-	const double da = std::clamp((v.ta - p.a) * f.tilt_follow, -max_turn, max_turn);
-	// Box2D wants the centre of mass's velocity: v_com = v_grab + w x (com - grab).
+	// Swing: in the hand's frame the body feels -a at its centre of mass,
+	// which turns it about the grab point (clockwise positive, y down).
 	const b2Pos c = b2Body_GetWorldCenter(body);
 	const double rx = c.x - gwx, ry = c.y - gwy;
+	const double r2 = rx * rx + ry * ry;
+	if (f.swing > 0.0f && v.mass > 0.0) {
+		const double k = f.swing_spring;
+		const double alpha = f.swing * (ry * ax - rx * ay) / (v.inertia / v.mass + r2 + 1.0);
+		v.swing_w += alpha - k * v.swing_a - 2.0 * f.swing_damping * std::sqrt(k) * v.swing_w;
+		v.swing_a += v.swing_w;
+		const double lim = double(f.max_swing) * kPi / 180.0;
+		if (std::fabs(v.swing_a) > lim) {
+			v.swing_a = std::clamp(v.swing_a, -lim, lim);
+			v.swing_w = 0.0;
+		}
+	} else {
+		v.swing_a = v.swing_w = 0.0;
+	}
+	const double max_turn = double(f.tilt_speed) * kPi / 180.0 * heavy + std::fabs(v.swing_w);
+	const double target = v.ta + v.swing_a;
+	const double da = std::clamp((target - p.a) * std::min(1.0, f.tilt_follow * heavy + (v.swing_a != 0.0 ? 0.3 : 0.0)),
+			-max_turn, max_turn);
+	// Box2D wants the centre of mass's velocity: v_com = v_grab + w x (com - grab).
 	const double vcx = vgx - da * ry, vcy = vgy + da * rx;
 	b2Body_SetLinearVelocity(body, b2Vec2{ float(vcx * kTicksPerSecond), float(vcy * kTicksPerSecond) });
 	b2Body_SetAngularVelocity(body, float(da * kTicksPerSecond));
@@ -1072,6 +1216,11 @@ void World::update_slosh(int id, Vessel &v) {
 	v.hist_n = std::min(v.hist_n + 1, 2);
 	const double amax = 4.0 * f.gravity;
 	const double am = std::hypot(ax, ay);
+	// Shaking: the body's acceleration, smoothed, in units of gravity. A
+	// brisk back-and-forth with the mouse keeps it around 1 to 3.
+	v.agitation = float(0.92 * v.agitation + 0.08 * std::min(am / f.gravity, 6.0));
+	if (v.agitation < 0.01f) v.agitation = 0.0f;
+	update_fizz(id, v);
 	if (am > amax) { ax *= amax / am; ay *= amax / am; }
 	const double G = f.gravity;
 	const double tx = -f.slosh_gain * ax, ty = G - f.slosh_gain * ay;
@@ -1091,10 +1240,33 @@ void World::update_slosh(int id, Vessel &v) {
 		v.sloshing = true;
 	}
 	RegionGravity &rg = region_grav_[id + 1];
+	rg.loosen = float(std::clamp((v.agitation - f.shake_threshold) / 1.5, 0.0, 1.0));
 	rg.active = v.sloshing;
 	rg.gx = v.qx;
 	rg.gy = v.qy;
 	if (v.sloshing) wake_box(v.pose.x, v.pose.y, v.shape.radius);
+}
+
+// Fizz: shaking a sealed vessel shakes gas out of fizzy liquids in it, which
+// adds to its pressure (update_pressure) until it is opened, or slowly goes
+// back in once the shaking stops.
+void World::update_fizz(int id, Vessel &v) {
+	(void)id;
+	if (!v.sealed || v.pocket.empty()) {
+		v.fizz = 0.0f;
+		return;
+	}
+	const VesselFeel &f = vessel_feel;
+	const float over = v.agitation - f.shake_threshold;
+	if (over > 0.0f && f.fizz_rate > 0.0f) {
+		double sum = 0.0;
+		for (uint32_t i : v.pocket) {
+			const MatId m = mat_[i];
+			if (m != kEmpty && mats_[m].fizz > 0.0f && mats_[m].phase == Phase::Liquid) sum += mats_[m].fizz;
+		}
+		v.fizz += float(sum * f.fizz_rate * over);
+	}
+	v.fizz = std::min(v.fizz * 0.998f, 60.0f * float(v.pocket.size()));
 }
 
 // ------------------------------------------------------------------ fusing

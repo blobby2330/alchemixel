@@ -833,6 +833,8 @@ void World::move_cell(int x, int y, uint32_t &rng, bool retry) {
 				grip = std::max(grip, sticky_anchor(wrap_x(x + D8x[k]), qy, m, D8y[k] == 0));
 		}
 		float hold = M.stickiness * grip;
+		// Shaking the vessel it is in shakes it loose.
+		if (region_[i] != 0) hold *= 1.0f - region_grav_[region_[i]].loosen;
 		// A cell with something right under it carries no weight: it lets go
 		// ten times less often, so blobs drip from the bottom instead of
 		// crumbling from the sides.
@@ -918,6 +920,7 @@ void World::move_cell(int x, int y, uint32_t &rng, bool retry) {
 	if (M.phase == Phase::Powder && (M.clumping > 0.0f || M.wet_clumping > 0.0f)) {
 		float c = M.clumping;
 		if (M.wet_clumping > c && touches_phase(x, y, Phase::Liquid)) c = M.wet_clumping;
+		if (reg != 0) c *= 1.0f - region_grav_[reg].loosen;
 		if (c > 0.0f && !in_motion(i) && clump_supported(x, y, m, fdx, fdy) && rand01(rng) < c) return;
 	}
 

@@ -139,6 +139,14 @@ public:
 	// Where the held vessel's grab point should go, and its target angle (radians).
 	void set_vessel_target(int id, float wx, float wy, float angle);
 	void release_vessel(int id);
+	// Takes the body out of the world whole, contents and all (into the
+	// player's hotbar). Contents that are not inside it (spilt) stay behind.
+	// False (and nothing changes) if there is no such body.
+	bool stow_vessel(int id, StowedBody &out);
+	// Puts a stowed body back upright with its wall centroid at (x, y) (moved
+	// up until it fits, as add_vessel), its contents inside it. Returns the id
+	// or -1.
+	int unstow_vessel(const StowedBody &b, float x, float y);
 	bool vessel_info(int id, VesselInfo &out) const;
 	std::vector<int> vessel_ids() const;
 	// Cells of material m inside the vessel right now (kNoMat = any non-empty).
@@ -260,6 +268,9 @@ private:
 		double hist_x[2] = { 0, 0 }, hist_y[2] = { 0, 0 };
 		int hist_n = 0;
 		float qx = 0, qy = 0, qvx = 0, qvy = 0; // apparent gravity and its rate (slosh spring)
+		double swing_a = 0, swing_w = 0; // hand swing off the target angle (radians, per tick)
+		float agitation = 0;             // smoothed shaking (see VesselFeel)
+		float fizz = 0;                  // gas shaken out of fizzy contents (air cells)
 		bool sloshing = false;
 		std::vector<float> wall_temp;       // per mask pixel
 		std::vector<uint32_t> wall_cells;   // world cell indices stamped as walls
@@ -290,6 +301,7 @@ private:
 	struct RegionGravity {
 		bool active = false;
 		float gx = 0, gy = 0;
+		float loosen = 0; // 0..1: shaking loosens clumps and sticky cells inside by this much
 	};
 
 	// A lifted cell: everything that moves with it.
@@ -350,6 +362,7 @@ private:
 	void drive_held_vessel(Vessel &v);
 	void settle_vessel_pose(int id, Vessel &v); // verify Box2D's pose against the grid, restamp, slosh
 	void update_slosh(int id, Vessel &v);
+	void update_fizz(int id, Vessel &v); // shaking a sealed vessel releases gas from fizzy liquids
 	bool vessel_blocked(int id, const Vessel &v, const Pose &p) const;
 	void compute_vessel_loads(int id, Vessel &v);
 	void apply_vessel_loads(Vessel &v);

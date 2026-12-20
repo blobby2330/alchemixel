@@ -24,6 +24,20 @@ slosh_gain = 1.0       # how much the vessel's acceleration tips its contents
 slosh_freq = 1.0       # multiplies the slosh frequency (natural one from width)
 slosh_damping = 0.2    # 0..1. Lower = contents keep sloshing longer
 throw_scale = 1.0      # how much of the hand's velocity a released vessel keeps
+# The hand. Up to hand_mass (in cells of water; glass weighs 2.5 a pixel, so an
+# empty 16 x 22 beaker is ~280) a body follows at full max_speed / max_accel;
+# heavier ones are slower to start, stop and turn (square root of the ratio).
+hand_mass = 300.0
+swing = 0.35           # how far jerking the hand swings a body held off-centre (0 = rigid wrist)
+swing_spring = 0.03    # how quickly the wrist straightens it again
+swing_damping = 0.35   # 0..1, lower = it keeps swinging longer
+max_swing = 40.0       # degrees either way
+# Shaking (jiggle the mouse while holding): a brisk shake is ~1 agitation.
+# Above shake_threshold it loosens clumped powders and sticky liquids inside,
+# and in a sealed vessel shakes gas out of liquids with `fizz` (a substance
+# field, Pressure card), fizz_rate fast.
+shake_threshold = 0.4
+fizz_rate = 0.02
 # Rigid bodies (Box2D). Mass comes from the wall material and whatever is
 # inside, so a full beaker is heavier and tips by where its contents sit.
 friction = 0.6            # against the bench and each other

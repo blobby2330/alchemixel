@@ -1569,6 +1569,153 @@ int main(int argc, char **argv) {
 			 CHECK(ams / 60.0 < 6.0);
 #endif
 		 } },
+		// ------------------------------------------------------------ the hand
+		{ "a heavy body lags the hand more than a light one", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), water = id(*w, "water");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 int light = w->add_vessel(box_shape(16, 22, 2, 2), glass, 60.0f, 100.0f);
+			 int heavy = w->add_vessel(box_shape(16, 22, 2, 2), glass, 160.0f, 100.0f);
+			 run(*w, 30);
+			 fill_inside(*w, heavy, water);
+			 run(*w, 30);
+			 float lag[2] = { 0, 0 }, mass[2] = { 0, 0 };
+			 int ids[2] = { light, heavy };
+			 for (int k = 0; k < 2; k++) {
+				 VesselInfo a;
+				 w->vessel_info(ids[k], a);
+				 mass[k] = a.mass;
+				 w->grab_vessel(ids[k], a.x, a.y - 8);
+				 // The hand jumps 30 cells up; after 8 ticks, how far behind is the grab point?
+				 hold_move(*w, ids[k], a.x, a.y - 38, a.angle, 8);
+				 VesselInfo b;
+				 w->vessel_info(ids[k], b);
+				 lag[k] = std::fabs(b.grab_y - (a.y - 38));
+				 hold_move(*w, ids[k], a.x, a.y - 38, a.angle, 90);
+				 w->vessel_info(ids[k], b);
+				 CHECK(std::fabs(b.grab_y - (a.y - 38)) < 1.5f); // both get there
+				 w->release_vessel(ids[k]);
+			 }
+			 std::printf("    after 8 ticks: empty (%.0f) %.1f cells behind, full (%.0f) %.1f\n", mass[0], lag[0], mass[1], lag[1]);
+			 CHECK(mass[1] > 1.6f * mass[0]);
+			 CHECK(lag[1] > lag[0] + 3.0f);
+		 } },
+		{ "jerking the hand swings a body about the grab point, and it settles back", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 int v = w->add_vessel(box_shape(10, 30, 2, 2), glass, 100.0f, 100.0f);
+			 run(*w, 30);
+			 VesselInfo a;
+			 w->vessel_info(v, a);
+			 w->grab_vessel(v, a.x, a.y - 13); // by the rim: it hangs below the hand
+			 hold_move(*w, v, a.x, a.y - 50, 0.0f, 60);
+			 float max_swing = 0;
+			 for (int t = 0; t < 20; t++) {
+				 hold_move(*w, v, a.x + 40, a.y - 50, 0.0f, 1);
+				 VesselInfo b;
+				 w->vessel_info(v, b);
+				 max_swing = std::max(max_swing, std::fabs(b.angle));
+			 }
+			 hold_move(*w, v, a.x + 40, a.y - 50, 0.0f, 240);
+			 VesselInfo b;
+			 w->vessel_info(v, b);
+			 std::printf("    swung up to %.0f deg; %.1f deg after settling\n", max_swing * 57.3f, b.angle * 57.3f);
+			 CHECK(max_swing > 0.15f);
+			 CHECK(std::fabs(b.angle) < 0.03f);
+		 } },
+		{ "shaking shakes sticky honey out of an upturned beaker", [] {
+			 int left[2] = { 0, 0 };
+			 for (int shake = 0; shake < 2; shake++) {
+				 auto w = make_world();
+				 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), honey = id(*w, "honey");
+				 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+				 int v = w->add_vessel(box_shape(16, 22, 2, 2), glass, 100.0f, 100.0f);
+				 run(*w, 30);
+				 fill_inside(*w, v, honey, 104);
+				 run(*w, 30);
+				 VesselInfo a;
+				 w->vessel_info(v, a);
+				 w->grab_vessel(v, a.x, a.y);
+				 hold_move(*w, v, a.x, a.y - 50, 3.14159f, 60); // upside down, quickly
+				 float max_ag = 0;
+				 for (int t = 0; t < 300; t++) {
+					 const float dx = shake ? ((t / 4) % 2 ? 6.0f : -6.0f) : 0.0f;
+					 hold_move(*w, v, a.x + dx, a.y - 50, 3.14159f, 1);
+					 VesselInfo b;
+					 w->vessel_info(v, b);
+					 max_ag = std::max(max_ag, b.agitation);
+				 }
+				 left[shake] = w->vessel_contents(v, honey);
+				 if (shake) {
+					 std::printf("    agitation up to %.1f\n", max_ag);
+					 CHECK(max_ag > 1.0f);
+				 }
+			 }
+			 std::printf("    honey left inside: held still %d, shaken %d\n", left[0], left[1]);
+			 CHECK(left[1] < left[0] / 2);
+		 } },
+		{ "shaking a corked vial of fizzy moonwater builds pressure; water does not", [] {
+			 float peak[2] = { 0, 0 };
+			 const char *liquids[2] = { "water", "moonwater" };
+			 for (int k = 0; k < 2; k++) {
+				 auto w = make_world();
+				 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), cork = id(*w, "cork"), liq = id(*w, liquids[k]);
+				 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+				 int v = w->add_vessel(box_shape(10, 40, 2, 2), glass, 100.0f, 99.0f);
+				 run(*w, 60);
+				 fill_inside(*w, v, liq, 104);
+				 w->stopper_vessel(v, cork, 3);
+				 run(*w, 10);
+				 VesselInfo a;
+				 w->vessel_info(v, a);
+				 w->grab_vessel(v, a.x, a.y);
+				 for (int t = 0; t < 240; t++) {
+					 hold_move(*w, v, a.x + ((t / 4) % 2 ? 5.0f : -5.0f), a.y - 30, 0.0f, 1);
+					 VesselInfo b;
+					 if (w->vessel_info(v, b) && b.sealed) peak[k] = std::max(peak[k], b.pressure);
+				 }
+			 }
+			 std::printf("    peak while shaking: water %.2f atm, moonwater %.2f atm\n", peak[0], peak[1]);
+			 CHECK(peak[0] < 1.1f);
+			 CHECK(peak[1] > 1.3f);
+		 } },
+		{ "a stowed body comes back with its contents, their heat and its damage", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), water = id(*w, "water"), sand = id(*w, "sand");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 int v = w->add_vessel(box_shape(16, 22, 2, 2), glass, 100.0f, 100.0f);
+			 run(*w, 30);
+			 const int ns = fill_inside(*w, v, sand, 112);
+			 const int nw = fill_inside(*w, v, water, 104);
+			 std::vector<VesselRasterCell> cells;
+			 w->vessel_raster(v, cells);
+			 for (auto &c : cells)
+				 if (c.cls == kVesselInside && w->material_at(c.x, c.y) == water) w->set_cell(c.x, c.y, water, 70.0f);
+			 run(*w, 20);
+			 const int glass_before = w->count(glass);
+			 StowedBody b;
+			 CHECK(w->stow_vessel(v, b));
+			 CHECK(w->vessel_ids().empty());
+			 CHECK(w->count(water) == 0 && w->count(sand) == 0 && w->count(glass) == 0);
+			 CHECK(int(b.contents.size()) >= ns + nw - 2);
+			 int u = w->unstow_vessel(b, 200.0f, 100.0f);
+			 CHECK(u >= 0);
+			 run(*w, 2);
+			 CHECK(w->count(glass) == glass_before);
+			 CHECK(w->vessel_contents(u, water) == w->count(water));
+			 CHECK(w->vessel_contents(u, sand) == w->count(sand));
+			 CHECK(w->count(water) + w->count(sand) == int(b.contents.size()));
+			 // Still warm: the water kept its heat.
+			 float hot = 0;
+			 w->vessel_raster(u, cells);
+			 for (auto &c : cells)
+				 if (w->material_at(c.x, c.y) == water) hot = std::max(hot, w->temperature_at(c.x, c.y));
+			 std::printf("    %zu cells came back; water at %.0f C\n", b.contents.size(), hot);
+			 CHECK(hot > 50.0f);
+			 run(*w, 120);
+			 CHECK(w->vessel_contents(u) == int(b.contents.size())); // nothing spilt as it landed
+		 } },
 	};
 
 	for (auto &t : tests) {

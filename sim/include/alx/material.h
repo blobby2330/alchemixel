@@ -95,6 +95,11 @@ struct Material {
 	// solid patch of it the size of one air cell leaves `explosive` atm of
 	// overpressure behind: a bang that throws powders and knocks things over.
 	float explosive = 0.0f;
+	// Fizz (liquids): shaking a sealed vessel with it inside releases gas
+	// into the sealed part, fizz cells of air per cell of it per tick at an
+	// agitation of 1 (scaled by VesselFeel::fizz_rate). The gas goes back in
+	// once the vessel is opened or left still for a while.
+	float fizz = 0.0f;
 
 	// Breaking (vessel walls and other rigid bodies). A body of it shatters
 	// into rigid shards when something hits it at shatter_speed cells per

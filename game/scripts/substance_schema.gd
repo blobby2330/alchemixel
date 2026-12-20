@@ -97,6 +97,8 @@ const FIELDS: Array[Dictionary] = [
 		phases = ["gas"], help = "How many cells of air one cell of it is worth in a sealed vessel. Steam is 6: boiling water in a stoppered flask builds pressure fast. Hotter gas presses harder."},
 	{key = "burst_pressure", label = "holds (atm)", card = "Pressure", type = "float", default = 0.0, min = 0.0, max = 50.0,
 		phases = ["solid"], help = "Overpressure (atm above the room) it holds back as a stopper or a vessel wall before it gives: a cork pops out, glass bursts. Weaker when hot. 0 = never gives."},
+	{key = "fizz", label = "fizz", card = "Pressure", type = "float", default = 0.0, min = 0.0, max = 1.0,
+		phases = ["liquid"], help = "0 to 1: how much gas shaking it lets loose in a sealed vessel. Shake a corked vial of it and the pressure builds until the cork pops. Moonwater is 0.5."},
 	{key = "explosive", label = "explosive (atm)", card = "Pressure", type = "float", default = 0.0, min = 0.0, max = 100.0,
 		help = "How hard it bangs when it burns away or reacts into something else: the overpressure a patch of it 4 cells across leaves in the open air. Blastpowder is 12. The bang throws powders and knocks vessels over. 0 = no bang."},
 	{key = "shatter_into", label = "shatters into", card = "Pressure", type = "material", default = "",
