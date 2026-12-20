@@ -42,7 +42,9 @@ boil_shift = 15.0      # degrees C liquids boil later (and gases condense sooner
 pop_speed = 2.5        # cells per tick a stopper flies off at 1 atm over (grows with the square root)
 blast = 1.0            # how hard pops and bursts throw the contents and nearby things
 
-# Spawn with the number keys, in this order.
+# Vessel types for test bench scenarios ([[vessel]] in data/scenarios). The
+# sandbox's palette places objects from data/objects instead, which are drawn
+# in the object editor (Devkit F3).
 [[vessel]]
 name = "beaker"
 mask = "vessels/beaker.png"

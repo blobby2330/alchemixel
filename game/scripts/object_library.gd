@@ -1,0 +1,511 @@
+extends Node
+## The object library (autoload "Objects"): vessels and solid ingredients made
+## in the object editor (Devkit F3) and placed from the sandbox's palette.
+##
+## One TOML per object under data/objects/<category>/: its folder is its
+## category. Cells are rows of characters, with a legend that names each
+## substance and keeps its id, so an object can find a substance again after
+## it was renamed. When a substance is deleted or changes phase, check() says
+## so: the palette shows a warning badge and the editor offers to replace it.
+
+signal changed
+
+const DIR := "res://data/objects"
+const INSIDE := 255 ## grid value of a vessel's inside cell; 0 is nothing, 1..n the legend
+const KINDS := ["vessel", "chunk"]
+const EMPTY_CHAR := "."
+const INSIDE_CHAR := "~"
+const CHARS := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+const THUMB := 48 ## palette thumbnails are at most this many pixels a side
+
+enum Level { OK, WARN, ERROR }
+
+## [{name, category, kind, w, h, grid: PackedByteArray, legend: [{substance, id}], path, error}]
+var objects: Array = []
+var error := "" ## the last load problem, "" if all is well
+
+var _parser := SimWorld.new() ## only for parse_toml; never create()d
+var _signature := ""
+var _poll := 0.0
+var _checks: Dictionary = {} ## path -> check() result, cleared when anything changes
+var _thumbs: Dictionary = {} ## path -> ImageTexture
+
+
+func _ready() -> void:
+	reload()
+	Substances.changed.connect(func(_o: Object) -> void: _invalidate())
+
+
+func _process(delta: float) -> void:
+	_poll += delta
+	if _poll < 1.0:
+		return
+	_poll = 0.0
+	if _dir_signature() != _signature:
+		reload()
+
+
+# ------------------------------------------------------------------ reading
+
+func reload() -> void:
+	objects.clear()
+	error = ""
+	for path in _files():
+		var o := parse(FileAccess.get_file_as_string(path), path)
+		if not str(o.error).is_empty():
+			error = "%s: %s" % [path.get_file(), o.error]
+			push_warning("objects: " + error)
+			if o.w == 0:
+				continue
+		objects.append(o)
+	objects.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return a.category < b.category if a.category != b.category else str(a.name).naturalnocasecmp_to(b.name) < 0)
+	_signature = _dir_signature()
+	_invalidate()
+
+
+func _files() -> PackedStringArray:
+	var out: PackedStringArray = []
+	var root := DirAccess.open(DIR)
+	if root == null:
+		return out
+	var dirs := root.get_directories()
+	dirs.sort()
+	for d in dirs:
+		var sub := DirAccess.open(DIR + "/" + d)
+		if sub == null:
+			continue
+		var files := sub.get_files()
+		files.sort()
+		for f in files:
+			if f.get_extension() == "toml":
+				out.append(DIR + "/" + d + "/" + f)
+	return out
+
+
+func _dir_signature() -> String:
+	var parts: PackedStringArray = []
+	for p in _files():
+		parts.append("%s@%d" % [p, FileAccess.get_modified_time(p)])
+	return "|".join(parts)
+
+
+## Reads one object file. On a problem, error is set (and w is 0 if nothing usable was read).
+func parse(text: String, path: String = "") -> Dictionary:
+	var o := {name = path.get_file().get_basename().replace("_", " "), category = path.get_base_dir().get_file(),
+		kind = "chunk", w = 0, h = 0, grid = PackedByteArray(), legend = [], path = path, error = ""}
+	var parsed := _parser.parse_toml(text)
+	if not parsed.ok:
+		o.error = str(parsed.error)
+		return o
+	var data: Dictionary = parsed.data
+	o.name = str(data.get("name", o.name))
+	o.kind = str(data.get("kind", "chunk"))
+	if not o.kind in KINDS:
+		o.error = "kind must be vessel or chunk, not " + o.kind
+		o.kind = "chunk"
+	var chars := {}
+	var leg: Dictionary = data.get("legend", {})
+	for ch in leg:
+		var e: Variant = leg[ch]
+		var entry := {substance = "", id = -1}
+		if e is Dictionary:
+			entry.substance = str(e.get("substance", ""))
+			entry.id = int(e.get("id", -1))
+		else:
+			entry.substance = str(e)
+		o.legend.append(entry)
+		chars[str(ch)] = o.legend.size()
+	var rows: Array = data.get("rows", [])
+	var h := rows.size()
+	var w := 0
+	for r in rows:
+		w = maxi(w, str(r).length())
+	if w == 0 or h == 0:
+		o.error = "no rows"
+		return o
+	o.w = w
+	o.h = h
+	o.grid.resize(w * h)
+	for y in h:
+		var r := str(rows[y])
+		for x in r.length():
+			var ch := r[x]
+			if ch == EMPTY_CHAR or ch == " ":
+				continue
+			if ch == INSIDE_CHAR:
+				o.grid[y * w + x] = INSIDE
+			elif chars.has(ch):
+				o.grid[y * w + x] = chars[ch]
+			else:
+				o.error = "character %s (row %d) is not in the legend" % [ch, y + 1]
+	return o
+
+
+# ------------------------------------------------------------------ writing
+
+## The TOML text of an object (trimmed to what is drawn; unused legend entries dropped).
+func to_toml(o: Dictionary) -> String:
+	var t := trimmed(o)
+	var used := {}
+	for v in t.grid:
+		if v != 0 and v != INSIDE:
+			used[v] = true
+	var char_of := {}
+	var taken := {}
+	var keys := used.keys()
+	keys.sort()
+	for i in keys:
+		var sub := str(t.legend[i - 1].substance)
+		var ch := ""
+		for c in [sub.left(1).to_lower(), sub.left(1).to_upper()]:
+			if not c.is_empty() and CHARS.contains(c) and not taken.has(c):
+				ch = c
+				break
+		if ch.is_empty():
+			for c in CHARS:
+				if not taken.has(c):
+					ch = c
+					break
+		taken[ch] = true
+		char_of[i] = ch
+	var lines: PackedStringArray = [
+		"# An object for the sandbox's palette, made in the object editor (Devkit F3).",
+		"# Each character of rows is one cell: \".\" is nothing, \"~\" is inside (vessels",
+		"# only: leave it out and the inside is found automatically), anything else",
+		"# is a substance from [legend]. The id finds a renamed substance again.",
+		"name = %s" % _q(t.name),
+		"kind = %s" % _q(t.kind),
+		"rows = [",
+	]
+	for y in t.h:
+		var r := ""
+		for x in t.w:
+			var v: int = t.grid[y * t.w + x]
+			r += EMPTY_CHAR if v == 0 else (INSIDE_CHAR if v == INSIDE else char_of[v])
+		lines.append("\t\"%s\"," % r)
+	lines.append("]")
+	lines.append("")
+	lines.append("[legend]")
+	for i in keys:
+		var e: Dictionary = t.legend[i - 1]
+		var id := _id_of(str(e.substance))
+		if id < 0:
+			id = int(e.get("id", -1))
+		lines.append("%s = { substance = %s, id = %d }" % [char_of[i], _q(str(e.substance)), id])
+	return "\n".join(lines) + "\n"
+
+
+func _q(s: String) -> String:
+	return "\"%s\"" % s.replace("\\", "\\\\").replace("\"", "\\\"")
+
+
+static func slug(s: String) -> String:
+	var out := ""
+	for c in s.strip_edges().to_lower():
+		out += c if (c >= "a" and c <= "z") or (c >= "0" and c <= "9") or c == "_" or c == "-" else "_"
+	return out.trim_prefix("_").trim_suffix("_")
+
+
+func path_for(name: String, category: String) -> String:
+	return "%s/%s/%s.toml" % [DIR, slug(category), slug(name)]
+
+
+## Writes an object to data/objects/<category>/<name>.toml. old_path is the
+## file it was read from: when the name or category changed, that file goes.
+## Returns "" or the problem.
+func save_object(o: Dictionary, old_path: String = "") -> String:
+	if slug(o.name).is_empty():
+		return "give it a name"
+	if slug(o.category).is_empty():
+		return "give it a category"
+	var t := trimmed(o)
+	if t.w == 0:
+		return "nothing is drawn"
+	var path := path_for(o.name, o.category)
+	if path != old_path and FileAccess.file_exists(path):
+		return "%s already has an object called %s" % [slug(o.category), o.name]
+	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f == null:
+		return "could not write %s (%s)" % [path, error_string(FileAccess.get_open_error())]
+	f.store_string(to_toml(o))
+	f.close()
+	if not old_path.is_empty() and old_path != path and FileAccess.file_exists(old_path):
+		DirAccess.remove_absolute(old_path)
+		_remove_empty_dir(old_path.get_base_dir())
+	reload()
+	return ""
+
+
+func delete_object(path: String) -> String:
+	if not FileAccess.file_exists(path):
+		return "no file " + path
+	var err := DirAccess.remove_absolute(path)
+	if err != OK:
+		return "could not delete %s (%s)" % [path, error_string(err)]
+	_remove_empty_dir(path.get_base_dir())
+	reload()
+	return ""
+
+
+func _remove_empty_dir(dir: String) -> void:
+	var d := DirAccess.open(dir)
+	if d != null and d.get_files().is_empty() and d.get_directories().is_empty():
+		DirAccess.remove_absolute(dir)
+
+
+func find(path: String) -> Dictionary:
+	for o in objects:
+		if o.path == path:
+			return o
+	return {}
+
+
+func categories() -> PackedStringArray:
+	var out: PackedStringArray = []
+	for o in objects:
+		if not out.has(o.category):
+			out.append(o.category)
+	return out
+
+
+func in_category(category: String) -> Array:
+	return objects if category.is_empty() else objects.filter(func(o: Dictionary) -> bool: return o.category == category)
+
+
+# ------------------------------------------------------------------ grids
+
+## A copy cropped to the drawn cells.
+static func trimmed(o: Dictionary) -> Dictionary:
+	var x0: int = o.w
+	var y0: int = o.h
+	var x1 := -1
+	var y1 := -1
+	for y in o.h:
+		for x in o.w:
+			if o.grid[y * o.w + x] != 0:
+				x0 = mini(x0, x)
+				y0 = mini(y0, y)
+				x1 = maxi(x1, x)
+				y1 = maxi(y1, y)
+	var t := o.duplicate()
+	if x1 < 0:
+		t.w = 0
+		t.h = 0
+		t.grid = PackedByteArray()
+		return t
+	t.w = x1 - x0 + 1
+	t.h = y1 - y0 + 1
+	var g := PackedByteArray()
+	g.resize(t.w * t.h)
+	for y in t.h:
+		for x in t.w:
+			g[y * t.w + x] = o.grid[(y + y0) * o.w + x + x0]
+	t.grid = g
+	return t
+
+
+## The grid turned by quarter turns clockwise: {w, h, grid}.
+static func rotated(o: Dictionary, turns: int) -> Dictionary:
+	var w: int = o.w
+	var h: int = o.h
+	var g: PackedByteArray = o.grid
+	for t in posmod(turns, 4):
+		var n := PackedByteArray()
+		n.resize(w * h)
+		for y in h:
+			for x in w:
+				n[x * h + (h - 1 - y)] = g[y * w + x] # (x, y) -> (h-1-y, x) in a h-wide grid
+		g = n
+		var k := w
+		w = h
+		h = k
+	return {w = w, h = h, grid = g}
+
+
+# ------------------------------------------------------------------ substances
+
+func _id_of(name: String) -> int:
+	return int(Substances.get_value(name, "id")) if Substances.has(name) else -1
+
+
+## Which substance a legend entry means now: its name, or (when that is gone)
+## the substance that has its id, which is most likely the same one renamed.
+## Returns {name, how}: how is "ok", "renamed" or "missing".
+func resolve(entry: Dictionary) -> Dictionary:
+	var n := str(entry.get("substance", ""))
+	if Substances.has(n):
+		return {name = n, how = "ok"}
+	var id := int(entry.get("id", -1))
+	if id > 0:
+		for s in Substances.subs:
+			if int(Substances.subs[s].get("id", -1)) == id:
+				return {name = s, how = "renamed"}
+	return {name = "", how = "missing"}
+
+
+## What is wrong with an object now that substances may have changed:
+## {level: Level, problems: PackedStringArray, names: Array (substance per
+## legend entry, "" if missing), counts: Array (cells per legend entry)}.
+func check(o: Dictionary) -> Dictionary:
+	if o.path != "" and _checks.has(o.path):
+		return _checks[o.path]
+	var r := {level = Level.OK, problems = PackedStringArray(), names = [], counts = []}
+	r.counts.resize(o.legend.size())
+	r.counts.fill(0)
+	for v in o.grid:
+		if v != 0 and v != INSIDE and v <= o.legend.size():
+			r.counts[v - 1] += 1
+	if not str(o.get("error", "")).is_empty():
+		r.problems.append(str(o.error))
+		r.level = Level.ERROR
+	for i in o.legend.size():
+		var e: Dictionary = o.legend[i]
+		var res := resolve(e)
+		r.names.append(res.name)
+		if r.counts[i] == 0:
+			continue
+		match res.how:
+			"missing":
+				r.problems.append("%s no longer exists (%d cells)" % [e.substance, r.counts[i]])
+				r.level = Level.ERROR
+			"renamed":
+				r.problems.append("%s was renamed to %s (found by its id; save the object to keep it)" % [e.substance, res.name])
+				r.level = maxi(r.level, Level.WARN)
+		if res.how != "missing":
+			var phase := str(Substances.get_value(res.name, "phase"))
+			if phase != "solid" and phase != "powder":
+				r.problems.append("%s is a %s now: it will be held rigid as part of the %s" % [res.name, phase, o.kind])
+				r.level = maxi(r.level, Level.WARN)
+	if o.path != "":
+		_checks[o.path] = r
+	return r
+
+
+func _invalidate() -> void:
+	_checks.clear()
+	_thumbs.clear()
+	changed.emit()
+
+
+# ------------------------------------------------------------------ spawning
+
+## Places the object centered on (x, y) in a world, turned by quarter turns.
+## Returns the body id, or -1 and the reason in `why`.
+func spawn(sim: SimWorld, o: Dictionary, x: float, y: float, turns: int = 0, why: Array = []) -> int:
+	var c := check(o)
+	if c.level == Level.ERROR:
+		why.append("%s: %s (fix it in the object editor, F3)" % [o.name, "; ".join(c.problems)])
+		return -1
+	var mats := PackedInt32Array()
+	for n in c.names:
+		mats.append(sim.find_material(n) if n != "" else -1)
+	var r := rotated(o, turns)
+	var w: int = r.w
+	var h: int = r.h
+	if o.kind == "vessel":
+		var classes := PackedByteArray()
+		var cm := PackedInt32Array()
+		classes.resize(w * h)
+		cm.resize(w * h)
+		for i in w * h:
+			var v: int = r.grid[i]
+			if v == INSIDE:
+				classes[i] = 2
+			elif v != 0 and mats[v - 1] > 0:
+				classes[i] = 1
+				cm[i] = mats[v - 1]
+		var id := sim.add_body(w, h, classes, cm, x, y)
+		if id < 0:
+			why.append("%s could not be placed there" % o.name)
+		return id
+	var cells := PackedInt32Array()
+	var x0 := int(floor(x)) - w / 2
+	var y0 := int(floor(y)) - h / 2
+	for yy in h:
+		for xx in w:
+			var v: int = r.grid[yy * w + xx]
+			if v == 0 or v == INSIDE or mats[v - 1] <= 0:
+				continue
+			cells.append(x0 + xx)
+			cells.append(y0 + yy)
+			cells.append(mats[v - 1])
+	var cid := sim.add_chunk(cells)
+	if cid < 0:
+		why.append("no room for %s there" % o.name)
+	return cid
+
+
+## Cells relative to the center for a ghost preview: [Vector3i(dx, dy, legend value)].
+func preview_cells(o: Dictionary, turns: int) -> Array[Vector3i]:
+	var r := rotated(o, turns)
+	var out: Array[Vector3i] = []
+	for y in r.h:
+		for x in r.w:
+			var v: int = r.grid[y * r.w + x]
+			if v != 0 and v != INSIDE:
+				out.append(Vector3i(x - r.w / 2, y - r.h / 2, v))
+	return out
+
+
+# ------------------------------------------------------------------ looks
+
+## A color for every cell of an object, in its substances' ramps; missing
+## substances show as a magenta checker.
+func image_of(o: Dictionary, names: Array) -> Image:
+	var img := Image.create_empty(maxi(1, o.w), maxi(1, o.h), false, Image.FORMAT_RGBA8)
+	var ramps := []
+	for n in names:
+		ramps.append(Substances.ramp_of(n) if n != "" else [])
+	for y in o.h:
+		for x in o.w:
+			var v: int = o.grid[y * o.w + x]
+			if v == 0:
+				continue
+			if v == INSIDE:
+				img.set_pixel(x, y, Color(0.3, 0.5, 1.0, 0.18))
+				continue
+			var ramp: Array = ramps[v - 1] if v <= ramps.size() else []
+			if ramp.is_empty():
+				img.set_pixel(x, y, Color(1, 0, 1) if (x + y) % 2 == 0 else Color(0.1, 0, 0.1))
+			else:
+				var h := hash(Vector2i(x, y)) & 0xffff
+				img.set_pixel(x, y, ramp[h % ramp.size()])
+	return img
+
+
+## The palette's picture of an object, with a warning badge when it has problems.
+func thumbnail(o: Dictionary) -> Texture2D:
+	if _thumbs.has(o.path):
+		return _thumbs[o.path]
+	var c := check(o)
+	var img := image_of(o, c.names)
+	var k := maxi(1, mini(THUMB / maxi(1, o.w), THUMB / maxi(1, o.h)))
+	if k > 1:
+		img.resize(o.w * k, o.h * k, Image.INTERPOLATE_NEAREST)
+	elif o.w > THUMB or o.h > THUMB:
+		var s := minf(float(THUMB) / o.w, float(THUMB) / o.h)
+		img.resize(maxi(1, int(o.w * s)), maxi(1, int(o.h * s)), Image.INTERPOLATE_NEAREST)
+	var canvas := Image.create_empty(THUMB, THUMB, false, Image.FORMAT_RGBA8)
+	canvas.blit_rect(img, Rect2i(Vector2i.ZERO, img.get_size()), (Vector2i(THUMB, THUMB) - img.get_size()) / 2)
+	if c.level != Level.OK:
+		_badge(canvas, Color(1.0, 0.25, 0.2) if c.level == Level.ERROR else Color(1.0, 0.75, 0.2))
+	var tex := ImageTexture.create_from_image(canvas)
+	_thumbs[o.path] = tex
+	return tex
+
+
+## A small warning triangle with a "!" in the top-right corner.
+static func _badge(img: Image, col: Color) -> void:
+	var s := 13
+	var x0 := img.get_width() - s
+	for y in s:
+		var half := y / 2
+		for x in range(s / 2 - half - 1, s / 2 + half + 2):
+			if x < 0 or x >= s:
+				continue
+			var edge := x == s / 2 - half - 1 or x == s / 2 + half + 1 or y == s - 1
+			img.set_pixel(x0 + x, y, Color.BLACK if edge else col)
+	for y in [3, 4, 5, 6, 7, 9]:
+		img.set_pixel(x0 + s / 2, y + 1, Color.BLACK)

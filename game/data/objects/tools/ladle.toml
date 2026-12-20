@@ -1,0 +1,25 @@
+# An object for the sandbox's palette, made in the object editor (Devkit F3).
+# Each character of rows is one cell: "." is nothing, "~" is inside (vessels
+# only: leave it out and the inside is found automatically), anything else
+# is a substance from [legend]. The id finds a renamed substance again.
+name = "ladle"
+kind = "vessel"
+rows = [
+	"................................................................",
+	"................................................................",
+	".ss..................sssssssssssssssssssssssssssssssssssssssssss",
+	".ss..................sssssssssssssssssssssssssssssssssssssssssss",
+	".ss..................sssssssssssssssssssssssssssssssssssssssssss",
+	".sss................sss.........................................",
+	".sss................sss.........................................",
+	"..sss..............sss..........................................",
+	"..ssss............ssss..........................................",
+	"...ssss..........ssss...........................................",
+	"....sssss......sssss............................................",
+	".....ssssssssssssss.............................................",
+	".......ssssssssss...............................................",
+	"................................................................",
+]
+
+[legend]
+s = { substance = "stone", id = 1 }

@@ -105,6 +105,17 @@ void SimWorld::heat(int x, int y, int radius, float delta) {
 	if (world_) world_->heat_circle(x, y, std::max(0, radius), delta);
 }
 
+void SimWorld::paint_cells(const PackedInt32Array &cells, int material, bool only_empty) {
+	if (!world_ || material < 0) return;
+	for (int64_t k = 0; k + 1 < cells.size(); k += 2)
+		world_->paint_circle(cells[k], cells[k + 1], 0, alx::MatId(material), only_empty);
+}
+
+void SimWorld::heat_cells(const PackedInt32Array &cells, float delta) {
+	if (!world_) return;
+	for (int64_t k = 0; k + 1 < cells.size(); k += 2) world_->heat_circle(cells[k], cells[k + 1], 0, delta);
+}
+
 void SimWorld::clear() {
 	if (world_) world_->clear();
 }
@@ -153,6 +164,43 @@ int SimWorld::add_vessel(const Ref<Image> &mask, int material, float x, float y)
 		return -1;
 	}
 	return world_->add_vessel(shape, alx::MatId(material), x, y);
+}
+
+int SimWorld::add_body(int w, int h, const PackedByteArray &classes, const PackedInt32Array &mats, float x, float y) {
+	if (!world_ || w <= 0 || h <= 0) return -1;
+	const int64_t n = int64_t(w) * int64_t(h);
+	if (classes.size() != n || mats.size() != n) return -1;
+	alx::VesselShape shape;
+	shape.w = w;
+	shape.h = h;
+	shape.px.assign(classes.ptr(), classes.ptr() + n);
+	bool any_inside = false;
+	std::vector<std::pair<alx::MatId, int>> counts;
+	for (int64_t i = 0; i < n; i++) {
+		if (shape.px[size_t(i)] > alx::kVesselInside) shape.px[size_t(i)] = alx::kVesselNone;
+		if (shape.px[size_t(i)] == alx::kVesselInside) any_inside = true;
+		if (shape.px[size_t(i)] != alx::kVesselWall) continue;
+		const alx::MatId m = alx::MatId(std::max(0, int(mats[i])));
+		if (m == 0) {
+			shape.px[size_t(i)] = alx::kVesselNone;
+			continue;
+		}
+		auto it = std::find_if(counts.begin(), counts.end(), [&](const auto &p) { return p.first == m; });
+		if (it == counts.end()) counts.push_back({ m, 1 });
+		else it->second++;
+	}
+	if (counts.empty()) return -1;
+	// The most common substance is the vessel's main one (pressure ratings).
+	const alx::MatId main = std::max_element(counts.begin(), counts.end(), [](const auto &a, const auto &b) {
+		return a.second < b.second;
+	})->first;
+	if (counts.size() > 1) {
+		shape.mat.assign(size_t(n), main);
+		for (int64_t i = 0; i < n; i++)
+			if (shape.px[size_t(i)] == alx::kVesselWall) shape.mat[size_t(i)] = alx::MatId(mats[i]);
+	}
+	if (!shape.finish(!any_inside)) return -1;
+	return world_->add_vessel(shape, main, x, y);
 }
 
 void SimWorld::remove_vessel(int id) {
@@ -397,6 +445,8 @@ void SimWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("step"), &SimWorld::step);
 	ClassDB::bind_method(D_METHOD("paint", "x", "y", "radius", "material", "only_empty"), &SimWorld::paint, DEFVAL(false));
 	ClassDB::bind_method(D_METHOD("heat", "x", "y", "radius", "delta"), &SimWorld::heat);
+	ClassDB::bind_method(D_METHOD("paint_cells", "cells", "material", "only_empty"), &SimWorld::paint_cells, DEFVAL(false));
+	ClassDB::bind_method(D_METHOD("heat_cells", "cells", "delta"), &SimWorld::heat_cells);
 	ClassDB::bind_method(D_METHOD("clear"), &SimWorld::clear);
 	ClassDB::bind_method(D_METHOD("get_width"), &SimWorld::get_width);
 	ClassDB::bind_method(D_METHOD("get_height"), &SimWorld::get_height);
@@ -405,6 +455,7 @@ void SimWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("load_vessel_config", "toml_text"), &SimWorld::load_vessel_config);
 	ClassDB::bind_method(D_METHOD("get_vessel_types"), &SimWorld::get_vessel_types);
 	ClassDB::bind_method(D_METHOD("add_vessel", "mask", "material", "x", "y"), &SimWorld::add_vessel);
+	ClassDB::bind_method(D_METHOD("add_body", "w", "h", "classes", "mats", "x", "y"), &SimWorld::add_body);
 	ClassDB::bind_method(D_METHOD("remove_vessel", "id"), &SimWorld::remove_vessel);
 	ClassDB::bind_method(D_METHOD("vessel_at", "x", "y"), &SimWorld::vessel_at);
 	ClassDB::bind_method(D_METHOD("grab_vessel", "id", "x", "y"), &SimWorld::grab_vessel);

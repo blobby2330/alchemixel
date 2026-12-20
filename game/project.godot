@@ -13,6 +13,7 @@ config/features=PackedStringArray("4.8")
 [autoload]
 
 Substances="*res://scripts/substance_library.gd"
+Objects="*res://scripts/object_library.gd"
 
 [display]
 
