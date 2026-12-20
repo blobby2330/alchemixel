@@ -8,3 +8,6 @@ burn_into = "smoke"
 burn_duration = 3
 burn_temp = 1400
 colors = ["#2b2b30", "#34343a", "#26262a", "#3b3b42"]
+sound = "grains"
+sound_pitch = 1.1
+sound_roughness = 0.8

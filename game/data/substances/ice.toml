@@ -13,3 +13,6 @@ grain = "veins"
 grain_scale = 7
 top_highlight = 1
 frost_below = -5
+sound = "glass"
+sound_pitch = 0.8
+sound_roughness = 0.3

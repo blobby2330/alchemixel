@@ -12,3 +12,7 @@ top_highlight = 1
 depth_darken = 2
 depth_cells = 12
 bubbles = 0.15
+sound = "goo"
+sound_pitch = 0.8
+sound_loudness = 0.4
+sound_roughness = 0.4

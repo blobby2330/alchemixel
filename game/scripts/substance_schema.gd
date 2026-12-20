@@ -16,7 +16,12 @@ const PHASES := ["solid", "powder", "liquid", "gas"]
 ## is shown (and so where it matters).
 const BEHAVIOR_CARDS := ["Phase", "Flow", "Sticking", "Clumping", "Heat", "State changes", "Burning", "Corrosion", "Lifetime", "Essences"]
 const LOOK_CARDS := ["Palette", "Grain", "Surface", "Depth", "Glow", "Heat response", "Sparkle", "Mixture", "Relief", "Label"]
+const SOUND_CARDS := ["Voice"]
 const GRAINS := ["speckle", "blotches", "strata", "veins", "stripes"]
+## Sound families for the audio system to come (procedural, chip-style, driven
+## by sim events: pouring, landing, splashing, burning, boiling, reacting).
+## Only tags for now; the Sound tab's Play button gives a rough preview.
+const SOUNDS := ["none", "grains", "pebbles", "splash", "goo", "hiss", "crackle", "sizzle", "glass", "stone", "wood", "metal", "bubble", "chime"]
 const GRAIN_STICKS := ["cells", "world"]
 
 const FIELDS: Array[Dictionary] = [
@@ -153,6 +158,15 @@ const FIELDS: Array[Dictionary] = [
 
 	{key = "label", label = "label", card = "Label", type = "text", default = "",
 		help = "A flavor line for its bottle label in the game."},
+
+	{key = "sound", label = "sound", card = "Voice", type = "choice", options = SOUNDS, default = "none",
+		help = "What it sounds like when it pours, lands, splashes or breaks. A tag for the audio system to come."},
+	{key = "sound_pitch", label = "pitch", card = "Voice", type = "float", default = 1.0, min = 0.25, max = 4.0, exp = true,
+		help = "Higher for small, light things; lower for heavy ones. 1 = the family's usual pitch."},
+	{key = "sound_loudness", label = "loudness", card = "Voice", type = "float", default = 0.5, min = 0.0, max = 1.0,
+		help = "How loud it is compared with other substances. Quiet things (smoke) near 0."},
+	{key = "sound_roughness", label = "roughness", card = "Voice", type = "float", default = 0.5, min = 0.0, max = 1.0,
+		help = "0 = clean and tonal, 1 = noisy and gritty."},
 ]
 
 ## The fields of one reaction in reactions.toml, in file order. Material

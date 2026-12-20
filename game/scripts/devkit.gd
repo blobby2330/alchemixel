@@ -9,6 +9,20 @@ var designer: Designer
 var _tabs: Array[Button] = []
 var _current := -1
 
+## F9 records the active workspace's view (the sandbox, or the bench) to an
+## animated GIF in game/recordings/: for bug reports and showing substances.
+const REC_DIR := "res://recordings"
+const REC_DELAY_CS := 4 ## 25 frames a second
+const REC_MAX_SECONDS := 20.0
+var _rec: GifRecorder
+var _rec_rect := Rect2()
+var _rec_time := 0.0
+var _rec_accum := 0.0
+var _rec_label: LinkButton
+var _rec_message_time := 0.0
+var _bar: Control
+var _title := ""
+
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -37,12 +51,29 @@ func _ready() -> void:
 		b.pressed.connect(func() -> void: show_workspace(i))
 		bar.add_child(b)
 		_tabs.append(b)
+	_rec_label = LinkButton.new()
+	_rec_label.focus_mode = Control.FOCUS_NONE
+	_rec_label.underline = LinkButton.UNDERLINE_MODE_ON_HOVER
+	_rec_label.tooltip_text = "Open the recordings folder"
+	_rec_label.text = ""
+	_rec_label.pressed.connect(func() -> void: OS.shell_open(ProjectSettings.globalize_path(REC_DIR)))
+	var rec_btn := Button.new()
+	rec_btn.text = "F9  Record GIF"
+	rec_btn.focus_mode = Control.FOCUS_NONE
+	rec_btn.tooltip_text = "Record the sandbox view, or the test bench, to an animated GIF in game/recordings (F9 again to stop; at most 20 s)"
+	rec_btn.pressed.connect(toggle_recording)
+	bar.add_child(rec_btn)
+	bar.add_child(_rec_label)
+	_bar = bar
+
 	show_workspace(0)
 
 
 func show_workspace(i: int) -> void:
 	if i == _current:
 		return
+	if _rec != null:
+		stop_recording()
 	_current = i
 	var spaces: Array[Control] = [sandbox, designer]
 	for k in spaces.size():
@@ -61,3 +92,82 @@ func _input(event: InputEvent) -> void:
 			KEY_F2:
 				show_workspace(1)
 				get_viewport().set_input_as_handled()
+			KEY_F9:
+				toggle_recording()
+				get_viewport().set_input_as_handled()
+
+
+# ------------------------------------------------------------------ recording
+
+func toggle_recording() -> void:
+	if _rec == null:
+		start_recording()
+	else:
+		stop_recording()
+
+
+func _workspace() -> Control:
+	return sandbox if _current == 0 else designer
+
+
+func start_recording() -> void:
+	var ws := _workspace()
+	if not ws.has_method("capture_rect"):
+		return
+	_rec_rect = ws.capture_rect()
+	var cell_px: int = maxi(1, ws.capture_cell_px())
+	var cells := Vector2i(_rec_rect.size / cell_px)
+	if cells.x <= 0 or cells.y <= 0:
+		return
+	_rec = GifRecorder.new()
+	# Small views (the bench) come out at 2 pixels per cell, big ones at 1.
+	_rec.start(cells.x, cells.y, REC_DELAY_CS, 2 if cells.x <= 320 else 1)
+	_rec_time = 0.0
+	_rec_accum = 1.0 # take the first frame at once
+	if ws.has_method("set_recording"):
+		ws.set_recording(true)
+	# Nothing of ours over the picture: the window title shows the recording.
+	_bar.visible = false
+	_rec_label.visible = false
+	_title = get_window().title
+
+
+func stop_recording() -> void:
+	if _rec == null:
+		return
+	var rec := _rec
+	_rec = null
+	var ws := _workspace()
+	if ws.has_method("set_recording"):
+		ws.set_recording(false)
+	_bar.visible = true
+	_rec_label.visible = true
+	get_window().title = _title
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(REC_DIR))
+	var stamp := Time.get_datetime_string_from_system().replace(":", "").replace("-", "").replace("T", "-")
+	var name := "%s_%s.gif" % ["sandbox" if ws == sandbox else "bench", stamp]
+	var path := ProjectSettings.globalize_path(REC_DIR + "/" + name)
+	var err := rec.save(path)
+	_rec_label.text = ("Saved game/recordings/%s (%d frames). Click to open the folder." % [name, rec.get_frame_count()]) \
+		if err.is_empty() else "Recording failed: " + err
+	_rec_message_time = 10.0
+
+
+func _process(delta: float) -> void:
+	if _rec == null:
+		if _rec_message_time > 0.0:
+			_rec_message_time -= delta
+			if _rec_message_time <= 0.0:
+				_rec_label.text = ""
+		return
+	_rec_time += delta
+	_rec_accum += delta
+	get_window().title = "● REC %.1f s (F9 to stop) - %s" % [_rec_time, _title]
+	if _rec_accum >= REC_DELAY_CS / 100.0:
+		_rec_accum = fmod(_rec_accum, REC_DELAY_CS / 100.0)
+		var shot := get_viewport().get_texture().get_image()
+		var r := Rect2i(_rec_rect).intersection(Rect2i(Vector2i.ZERO, shot.get_size()))
+		if r.size.x > 0 and r.size.y > 0:
+			_rec.add_frame(shot.get_region(r))
+	if _rec_time >= REC_MAX_SECONDS:
+		stop_recording()

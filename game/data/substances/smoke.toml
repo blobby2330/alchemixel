@@ -7,3 +7,7 @@ conductivity = 0.05
 lifetime = 220
 decay_into = "empty"
 colors = ["#55504e99", "#4a4644aa", "#5e5957aa", "#43403e99"]
+sound = "hiss"
+sound_pitch = 0.6
+sound_loudness = 0.1
+sound_roughness = 1.0

@@ -15,3 +15,5 @@ colors = ["#74c828", "#7fd42f", "#8de03a", "#9aea48"]
 bubbles = 0.5
 top_highlight = 1
 glow_color = "#b6ff5a"
+sound = "sizzle"
+sound_roughness = 0.8

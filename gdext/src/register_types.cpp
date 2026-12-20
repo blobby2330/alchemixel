@@ -1,3 +1,4 @@
+#include "gif_recorder.h"
 #include "sim_world.h"
 
 #include <gdextension_interface.h>
@@ -10,6 +11,7 @@ using namespace godot;
 static void initialize_alchemixel(ModuleInitializationLevel level) {
 	if (level != MODULE_INITIALIZATION_LEVEL_SCENE) return;
 	GDREGISTER_CLASS(SimWorld);
+	GDREGISTER_CLASS(GifRecorder);
 }
 
 static void uninitialize_alchemixel(ModuleInitializationLevel level) {

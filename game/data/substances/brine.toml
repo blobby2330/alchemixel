@@ -8,3 +8,7 @@ heat_capacity = 4
 boil_above = 105
 boil_into = "steam"
 colors = ["#4f86a8cc", "#5590b2cc", "#4a7f9fcc", "#5a93b4cc"]
+sound = "splash"
+sound_pitch = 0.9
+sound_loudness = 0.6
+sound_roughness = 0.6

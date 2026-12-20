@@ -25,6 +25,8 @@ var _tabs: TabContainer
 var _behavior: VBoxContainer
 var _look: VBoxContainer
 var _reactions: VBoxContainer
+var _sound: VBoxContainer
+var _sound_player: AudioStreamPlayer
 var _scroll: Array[ScrollContainer] = []
 var _undo_btn: Button
 var _redo_btn: Button
@@ -262,6 +264,9 @@ func _build() -> void:
 	_behavior = _tab("Behavior")
 	_look = _tab("Look")
 	_reactions = _tab("Reactions")
+	_sound = _tab("Sound")
+	_sound_player = AudioStreamPlayer.new()
+	add_child(_sound_player)
 
 	# Footer.
 	var foot := HBoxContainer.new()
@@ -401,7 +406,7 @@ func _rebuild_inspector() -> void:
 	var scroll_pos: Array = []
 	for s in _scroll:
 		scroll_pos.append(s.scroll_vertical)
-	for box in [_behavior, _look, _reactions]:
+	for box in [_behavior, _look, _reactions, _sound]:
 		for c in box.get_children():
 			c.queue_free()
 	_rows.clear()
@@ -416,6 +421,14 @@ func _rebuild_inspector() -> void:
 	for card in SubstanceSchema.LOOK_CARDS:
 		_add_card(_look, card, phase)
 	_build_reactions()
+	var note := Label.new()
+	note.text = "Sound tags for the audio system to come. Play gives a rough programmer preview, not the final sound."
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	note.add_theme_color_override("font_color", Color(1, 1, 1, 0.6))
+	_sound.add_child(note)
+	_sound.add_child(_button("Play", func() -> void: _play_sound(selected), "Preview this substance's sound (a rough placeholder)"))
+	for card in SubstanceSchema.SOUND_CARDS:
+		_add_card(_sound, card, phase)
 	_refresh_dots()
 	await get_tree().process_frame
 	for i in _scroll.size():
@@ -852,6 +865,74 @@ func _rename(t: String) -> void:
 func _duplicate() -> void:
 	if not selected.is_empty():
 		select(Substances.create(selected, self))
+
+
+## For the Devkit's GIF recording: the bench views (both, when split).
+func capture_rect() -> Rect2:
+	return bench.capture_rect()
+
+
+func capture_cell_px() -> int:
+	return bench.view_scale
+
+
+func set_recording(on: bool) -> void:
+	bench.recording = on
+
+
+## A rough preview of a sound family: a short burst built from noise and a
+## tone, shaped by pitch, loudness and roughness. Placeholder only.
+func _play_sound(name: String) -> void:
+	var family := str(Substances.get_value(name, "sound"))
+	if family == "none":
+		_say("This substance has no sound yet: pick one under Voice.")
+		return
+	var pitch := float(Substances.get_value(name, "sound_pitch"))
+	var loud := float(Substances.get_value(name, "sound_loudness"))
+	var rough := float(Substances.get_value(name, "sound_roughness"))
+	var rate := 22050.0
+	var length := 0.45
+	var base := {grains = 2400.0, pebbles = 900.0, splash = 500.0, goo = 160.0, hiss = 4000.0, crackle = 1500.0,
+		sizzle = 3000.0, glass = 2200.0, stone = 300.0, wood = 420.0, metal = 1300.0, bubble = 600.0, chime = 1760.0}
+	var tone_freq: float = base.get(family, 440.0) * pitch
+	var tonal := family in ["glass", "metal", "chime", "bubble", "wood", "stone"]
+	var bursts := family in ["grains", "pebbles", "crackle", "sizzle"]
+	var n := int(rate * length)
+	var data := PackedByteArray()
+	data.resize(n * 2)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(name)
+	var phase := 0.0
+	var lp := 0.0
+	var burst_env := 0.0
+	for i in n:
+		var t := float(i) / rate
+		var env := exp(-t * (14.0 if tonal else 6.0))
+		var freq := tone_freq
+		if family == "bubble":
+			freq = tone_freq * (1.0 + 2.5 * t / length)
+		elif family == "goo" or family == "splash":
+			freq = tone_freq * (1.0 - 0.5 * t / length)
+		phase += TAU * freq / rate
+		var square := 1.0 if fmod(phase, TAU) < PI else -1.0
+		var noise := rng.randf_range(-1.0, 1.0)
+		# Low-pass the noise toward the family's pitch.
+		var k := clampf(freq / rate * 2.0, 0.02, 1.0)
+		lp += (noise - lp) * k
+		if bursts:
+			if rng.randf() < 0.002 * pitch * (1.0 + 4.0 * rough):
+				burst_env = 1.0
+			burst_env *= 0.996
+			env *= burst_env
+		var mix := lerpf(square * 0.6, lp * 1.6, rough if not tonal else rough * 0.4)
+		var v := clampf(mix * env * loud, -1.0, 1.0)
+		data.encode_s16(i * 2, int(v * 30000.0))
+	var stream := AudioStreamWAV.new()
+	stream.format = AudioStreamWAV.FORMAT_16_BITS
+	stream.mix_rate = int(rate)
+	stream.data = data
+	_sound_player.stream = stream
+	_sound_player.play()
 
 
 func _ask_scenario_name() -> void:

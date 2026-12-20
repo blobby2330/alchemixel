@@ -5,3 +5,7 @@ density = 500
 conductivity = 0.05
 clumping = 0.4
 colors = ["#4a4643", "#55504c", "#3f3b39", "#5d5854"]
+sound = "grains"
+sound_pitch = 0.7
+sound_loudness = 0.2
+sound_roughness = 0.9

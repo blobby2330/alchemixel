@@ -17,3 +17,6 @@ sparkle = 0.35
 glow_color = "#c8d0ff"
 top_highlight = 1
 essence_tint = 0.3
+sound = "splash"
+sound_pitch = 1.3
+sound_roughness = 0.3

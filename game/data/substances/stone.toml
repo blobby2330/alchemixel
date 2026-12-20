@@ -9,3 +9,5 @@ melt_into = "lava"
 colors = ["#5c5853", "#625d58", "#6b6660", "#736e67"]
 grain = "blotches"
 edge_darken = 1
+sound = "stone"
+sound_loudness = 0.6

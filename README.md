@@ -193,7 +193,20 @@ changes (some numbers move 30 to 60 percent, essences drift, the colors shift
 hue, now and then the phase flips) and names it after a mood. Undo if it is
 boring.
 
+The **Sound** tab tags each substance for the audio system to come: a sound
+family (grains, splash, hiss, glass, ...), pitch, loudness and roughness. Play
+gives a rough programmer preview, not the final sound.
+
 Scenarios are described in `game/data/scenarios/README.md`.
+
+## Recording GIFs
+
+F9 (or the Record GIF button) records the active workspace's view, the
+sandbox world or the test bench, to an animated GIF; F9 again stops (at most
+20 seconds). Files go to `game/recordings/` (not committed); click the note
+that appears to open the folder. While recording, the sandbox hides its panel
+and text so only the world is in the picture, and the window title shows the
+time. The bench is recorded at 2 pixels per cell, the sandbox at 1.
 
 ## Tests
 
