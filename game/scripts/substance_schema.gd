@@ -14,7 +14,7 @@ const PHASES := ["solid", "powder", "liquid", "gas"]
 
 ## The cards of the Behavior tab, in order. A field's "phases" limits where it
 ## is shown (and so where it matters).
-const BEHAVIOR_CARDS := ["Phase", "Flow", "Sticking", "Clumping", "Heat", "State changes", "Burning", "Corrosion", "Lifetime", "Essences"]
+const BEHAVIOR_CARDS := ["Phase", "Flow", "Sticking", "Clumping", "Heat", "State changes", "Burning", "Corrosion", "Pressure", "Lifetime", "Essences"]
 const LOOK_CARDS := ["Palette", "Grain", "Surface", "Depth", "Glow", "Heat response", "Sparkle", "Mixture", "Relief", "Label"]
 const SOUND_CARDS := ["Voice"]
 const GRAINS := ["speckle", "blotches", "strata", "veins", "stripes"]
@@ -92,6 +92,13 @@ const FIELDS: Array[Dictionary] = [
 		phases = ["solid", "powder"], help = "0 to 1: how well it stands up to corrosive things. 1 is never eaten (glass, so acid can be kept in a flask)."},
 	{key = "corroded_into", label = "eaten into", card = "Corrosion", type = "material", default = "",
 		phases = ["solid", "powder"], help = "What is left when something corrodes it. None = air (rust, sludge...)."},
+
+	{key = "gas_expansion", label = "expansion", card = "Pressure", type = "float", default = 1.0, min = 0.0, max = 100.0,
+		phases = ["gas"], help = "How many cells of air one cell of it is worth in a sealed vessel. Steam is 6: boiling water in a stoppered flask builds pressure fast. Hotter gas presses harder."},
+	{key = "burst_pressure", label = "holds (atm)", card = "Pressure", type = "float", default = 0.0, min = 0.0, max = 50.0,
+		phases = ["solid"], help = "Overpressure (atm above the room) it holds back as a stopper or a vessel wall before it gives: a cork pops out, glass bursts. Weaker when hot. 0 = never gives."},
+	{key = "shatter_into", label = "shatters into", card = "Pressure", type = "material", default = "",
+		phases = ["solid"], help = "What a wall of it leaves behind when it bursts, thrown out with the blast. None = nothing."},
 
 	{key = "lifetime", label = "lifetime (ticks)", card = "Lifetime", type = "int", default = 0, min = 0, max = 255,
 		help = "Ticks until it decays. 0 = lives forever. 60 ticks is one second."},

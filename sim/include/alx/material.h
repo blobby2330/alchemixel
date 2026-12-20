@@ -80,6 +80,17 @@ struct Material {
 	float corrosion_resistance = 0.0f;
 	MatId corroded_into = kEmpty;
 
+	// Pressure (sealed vessels). A gas cell counts as gas_expansion cells of
+	// air at the same temperature: steam from boiling water fills a stoppered
+	// flask with far more pressure than its cell count suggests. burst_pressure
+	// is how much overpressure (atmospheres above ambient) a solid holds back
+	// as a stopper or a vessel wall before it gives: a cork pops, glass bursts.
+	// 0 = never gives. A wall that bursts leaves shatter_into behind (air by
+	// default).
+	float gas_expansion = 1.0f;
+	float burst_pressure = 0.0f;
+	MatId shatter_into = kEmpty;
+
 	// Lifetime (fire, smoke, sparks): counts down, then becomes decay_into
 	int lifetime = 0; // 0 = lives forever
 	MatId decay_into = kEmpty;
@@ -95,7 +106,8 @@ struct Material {
 	bool present = true;
 
 	// Unresolved names from the data file, resolved after all materials load.
-	std::string melt_name, boil_name, freeze_name, condense_name, burn_name, decay_name, spent_name, corroded_name;
+	std::string melt_name, boil_name, freeze_name, condense_name, burn_name, decay_name, spent_name, corroded_name,
+			shatter_name;
 
 	bool flammable() const { return ignite_above < 1e8f; }
 	bool moves() const { return phase == Phase::Powder || phase == Phase::Liquid || phase == Phase::Gas; }

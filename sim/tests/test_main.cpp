@@ -911,6 +911,176 @@ int main() {
 			 CHECK(walls > 0 && match == walls);
 			 CHECK(walls == w->count(glass));
 		 } },
+		{ "open vessels are not sealed; stoppered and closed ones are", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), cork = id(*w, "cork");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 int open = w->add_vessel(box_shape(10, 40, 2, 2), glass, 60.0f, 99.0f);
+			 int corked = w->add_vessel(box_shape(10, 40, 2, 2), glass, 100.0f, 99.0f);
+			 int ring = w->add_vessel(ring_shape(10, 2), glass, 150.0f, 109.0f);
+			 run(*w, 60);
+			 CHECK(w->stopper_vessel(corked, cork, 3) == 18); // three rows of a 6-wide neck
+			 run(*w, 2);
+			 VesselInfo a, b, c;
+			 w->vessel_info(open, a);
+			 w->vessel_info(corked, b);
+			 w->vessel_info(ring, c);
+			 CHECK(!a.sealed && a.pressure == 1.0f);
+			 CHECK(b.sealed && std::fabs(b.pressure - 1.0f) < 0.05f);
+			 CHECK(b.pocket > 150);
+			 CHECK(std::fabs(b.stopper_rating - 1.5f) < 0.01f); // cork
+			 CHECK(std::fabs(b.wall_rating - 3.0f) < 0.01f);    // cold glass
+			 CHECK(b.stopper_material == cork);
+			 CHECK(c.sealed);
+			 CHECK(w->count(cork) == 18);
+		 } },
+		{ "pressure follows temperature and gas expansion", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), steam = id(*w, "steam");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 int v = w->add_vessel(ring_shape(10, 2), glass, 100.0f, 109.0f);
+			 run(*w, 30);
+			 VesselInfo info;
+			 w->vessel_info(v, info);
+			 CHECK(info.sealed && std::fabs(info.pressure - 1.0f) < 0.02f);
+			 // Heat the air inside by about one ambient's worth of kelvin: pressure about doubles.
+			 std::vector<VesselRasterCell> cells;
+			 w->vessel_raster(v, cells);
+			 for (auto &c : cells)
+				 if (c.cls == kVesselInside) w->set_cell(c.x, c.y, kEmpty, w->ambient_temp + 293.15f);
+			 run(*w, 1);
+			 w->vessel_info(v, info);
+			 std::printf("    hot air: %.2f atm\n", info.pressure);
+			 CHECK(info.pressure > 1.8f && info.pressure < 2.1f);
+			 // An eighth of it steam at 110 C (expansion 10): far more.
+			 int n = 0;
+			 for (auto &c : cells)
+				 if (c.cls == kVesselInside && (n++ % 8) == 0) w->set_cell(c.x, c.y, steam);
+			 run(*w, 1);
+			 w->vessel_info(v, info);
+			 std::printf("    an eighth of it steam: %.2f atm\n", info.pressure);
+			 CHECK(info.pressure > 3.0f);
+		 } },
+		{ "a heated corked vial pops its cork, which flies out as a body", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), cork = id(*w, "cork"), water = id(*w, "water");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 int v = w->add_vessel(box_shape(10, 40, 2, 2), glass, 100.0f, 99.0f);
+			 run(*w, 60);
+			 fill_inside(*w, v, water, 104);
+			 w->stopper_vessel(v, cork, 3);
+			 run(*w, 30);
+			 const int water_before = w->count(water);
+			 uint64_t cursor = w->events().head();
+			 bool popped = false, burst = false;
+			 float max_p = 0;
+			 int t = 0;
+			 for (; t < 1500 && !popped; t++) {
+				 w->heat_circle(100, 112, 4, 3.0f); // a burner under the water
+				 w->step();
+				 VesselInfo info;
+				 if (w->vessel_info(v, info)) max_p = std::max(max_p, info.pressure);
+				 std::vector<SimEvent> ev;
+				 w->events().read(cursor, ev);
+				 for (auto &e : ev) {
+					 popped |= e.type == SimEventType::VesselPop;
+					 burst |= e.type == SimEventType::VesselBurst;
+				 }
+			 }
+			 std::printf("    popped after %d ticks at %.2f atm (water %d -> steam %d)\n", t, max_p, water_before,
+					 w->count(id(*w, "steam")));
+			 CHECK(popped);
+			 CHECK(!burst);
+			 CHECK(max_p > 2.0f);
+			 w->step();
+			 // The cork is now its own body, flying up out of the neck.
+			 int body = -1;
+			 for (int o : w->vessel_ids())
+				 if (o != v) body = o;
+			 CHECK(body >= 0);
+			 VesselInfo ci, vi;
+			 if (body >= 0) {
+				 w->vessel_info(body, ci);
+				 CHECK(ci.vy < -1.0f);
+				 CHECK(ci.parent == v);
+				 CHECK(ci.wall_pixels == 18 && ci.wall_lost == 0); // all of the cork
+			 }
+			 CHECK(w->count(cork) >= 18); // its walls in the grid (rotated, the raster is a little fatter)
+			 w->vessel_info(v, vi);
+			 CHECK(!vi.sealed);
+			 run(*w, 600);
+			 if (body >= 0 && w->vessel_info(body, ci)) {
+				 std::printf("    the cork came to rest at (%.1f, %.1f)\n", ci.x, ci.y);
+				 CHECK(ci.resting && ci.y > 60.0f); // came back down
+				 CHECK(ci.parent == -1);
+				 CHECK(ci.wall_lost == 0);
+			 }
+			 CHECK(w->vessel_lost_cells() == 0);
+		 } },
+		{ "a stone stopper holds, so the glass bursts", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), water = id(*w, "water"), shards = id(*w, "glass_shards");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 int v = w->add_vessel(box_shape(10, 40, 2, 2), glass, 100.0f, 99.0f);
+			 run(*w, 60);
+			 fill_inside(*w, v, water, 104);
+			 w->stopper_vessel(v, stone, 3);
+			 run(*w, 30);
+			 const int glass_before = w->count(glass);
+			 uint64_t cursor = w->events().head();
+			 bool burst = false, pop = false;
+			 int t = 0;
+			 for (; t < 2500 && !burst; t++) {
+				 w->heat_circle(100, 112, 4, 3.0f);
+				 w->step();
+				 std::vector<SimEvent> ev;
+				 w->events().read(cursor, ev);
+				 for (auto &e : ev) {
+					 burst |= e.type == SimEventType::VesselBurst;
+					 pop |= e.type == SimEventType::VesselPop;
+				 }
+			 }
+			 run(*w, 2);
+			 VesselInfo info;
+			 w->vessel_info(v, info);
+			 std::printf("    burst after %d ticks; %d glass pixels lost, %d shards\n", t, info.wall_lost, w->count(shards));
+			 CHECK(burst);
+			 CHECK(!pop);
+			 CHECK(info.wall_lost > 0);
+			 CHECK(!info.sealed);
+			 CHECK(w->count(shards) > 0);
+			 CHECK(w->count(glass) < glass_before);
+			 CHECK(w->vessel_lost_cells() == 0);
+		 } },
+		{ "under pressure water boils later", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), water = id(*w, "water"), steam = id(*w, "steam");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 // Two sealed rings: one with a little 120 C water in plain air, one
+			 // with the same water under a head of steam (several atm).
+			 int a = w->add_vessel(ring_shape(10, 2), glass, 60.0f, 109.0f);
+			 int b = w->add_vessel(ring_shape(10, 2), glass, 140.0f, 109.0f);
+			 run(*w, 30);
+			 for (int id2 : { a, b }) {
+				 std::vector<VesselRasterCell> cells;
+				 w->vessel_raster(id2, cells);
+				 for (auto &c : cells) {
+					 if (c.cls != kVesselInside) continue;
+					 if (c.y >= 112) w->set_cell(c.x, c.y, water, 108.0f);
+					 else if (id2 == b && (c.x + c.y) % 5 == 0) w->set_cell(c.x, c.y, steam, 150.0f);
+				 }
+			 }
+			 const int wa = w->vessel_contents(a, water), wb = w->vessel_contents(b, water);
+			 run(*w, 3);
+			 VesselInfo ia, ib;
+			 w->vessel_info(a, ia);
+			 w->vessel_info(b, ib);
+			 std::printf("    plain air %.2f atm: water %d -> %d; under steam %.2f atm: water %d -> %d\n", ia.pressure, wa,
+					 w->vessel_contents(a, water), ib.pressure, wb, w->vessel_contents(b, water));
+			 CHECK(ib.pressure > 2.0f);
+			 CHECK(w->vessel_contents(a, water) < wa / 2);   // boils at once
+			 CHECK(w->vessel_contents(b, water) >= wb - 2);  // held down by the pressure
+		 } },
 		{ "resting vessels go to sleep and cost next to nothing", [] {
 			 auto w = make_world(3840, 128);
 			 VesselShape s = beaker_shape(30, 40);

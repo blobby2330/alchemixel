@@ -105,6 +105,10 @@ struct Physics {
 	std::vector<float> density;      // material id -> density / 1000 (water = 1)
 	std::vector<float> viscosity;    // material id -> viscosity
 	size_t table_size = 0;
+	// Per vessel id: the vessel whose walls it passes through for now (a
+	// stopper popping out of a neck), or -1. See World::ignoring.
+	std::array<int16_t, 256> ignore_parent;
+	Physics() { ignore_parent.fill(-1); }
 };
 
 } // namespace alx

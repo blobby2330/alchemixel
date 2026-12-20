@@ -208,6 +208,7 @@ func _build_world(a: String, swap: String) -> SimWorld:
 		return w
 	# Vessels first, so the picture paints around their walls.
 	var filled: Array = []
+	var stoppered: Array = [] ## [vessel id, stopper substance]
 	var kinds := {}
 	for v in sc.get("vessel", []):
 		var type_name := str(v.get("type", "beaker"))
@@ -216,22 +217,28 @@ func _build_world(a: String, swap: String) -> SimWorld:
 			kinds[id] = [type_name, _last_wall_mat]
 			if v.has("fill"):
 				filled.append([id, str(v.fill), float(v.get("level", 0.6))])
+			if v.has("stopper"):
+				stoppered.append([id, str(v.stopper)])
 	if swap.is_empty() and a == slot_a:
 		_vessel_kind = kinds
 	_paint_image(w, sc, a)
-	if not filled.is_empty():
+	if not filled.is_empty() or not stoppered.is_empty():
 		# Let the vessels land before filling them, so what goes in is
 		# carried from the start.
 		for i in 300:
 			w.step()
 			var resting := true
-			for f in filled:
+			for f in filled + stoppered:
 				var info := w.get_vessel_info(f[0])
 				resting = resting and (info.is_empty() or info.resting)
 			if resting:
 				break
 		for f in filled:
 			_fill_vessel(w, f[0], _slot(w, f[1], a), f[2])
+		for s in stoppered:
+			var m := _slot(w, s[1], a)
+			if m > 0:
+				w.stopper_vessel(s[0], m, 3)
 	return w
 
 
@@ -280,13 +287,14 @@ func _fill_vessel(w: SimWorld, id: int, mat: int, level: float) -> void:
 	var info := w.get_vessel_info(id)
 	if info.is_empty():
 		return
-	var x0 := int(info.x - info.cx) - 1
+	# Only the vessel's inside (vessel_at also answers for a margin around the
+	# walls, which would spill some outside).
+	var raster := w.get_vessel_raster(id)
 	var y0 := int(info.y - info.cy) - 1
 	var top := y0 + int(float(info.h) * (1.0 - level))
-	for y in range(top, y0 + int(info.h) + 2):
-		for x in range(x0, x0 + int(info.w) + 2):
-			if w.vessel_at(x, y) == id:
-				w.paint(x, y, 0, mat, true)
+	for k in range(0, raster.size(), 4):
+		if raster[k + 2] == 2 and raster[k + 1] >= top:
+			w.paint(raster[k], raster[k + 1], 0, mat, true)
 
 
 func _load_vessel_config(w: SimWorld) -> void:

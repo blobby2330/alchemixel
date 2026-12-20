@@ -6,6 +6,7 @@ dispersion = 2
 conductivity = 0.05
 lifetime = 220
 decay_into = "empty"
+gas_expansion = 1.5
 colors = ["#55504e99", "#4a4644aa", "#5e5957aa", "#43403e99"]
 sound = "hiss"
 sound_pitch = 0.6

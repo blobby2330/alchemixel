@@ -61,8 +61,15 @@ public:
 	// {x, y, angle, grab_x, grab_y, held, resting, sloshing, gravity (Vector2),
 	//  w, h, cx, cy, contents, velocity (Vector2, cells/tick), angular_velocity,
 	//  mass, com (Vector2), submerged, wall_pixels, wall_lost, damage,
-	//  last_impact, max_impact}; empty if no such vessel.
+	//  last_impact, max_impact, sealed, pressure (atm), pocket (cells),
+	//  stopper_rating, wall_rating (atm of overpressure; 0 = never gives),
+	//  stopper_material, parent}; empty if no such vessel.
 	Dictionary get_vessel_info(int id) const;
+	// Plugs the vessel's mouth with `thickness` rows of material (a cork).
+	// Returns the cells placed.
+	int stopper_vessel(int id, int material, int thickness);
+	// A pressure blast: throws loose cells outwards and kicks bodies.
+	void blast(float x, float y, float strength, float radius);
 	PackedInt32Array get_vessel_ids() const;
 	int get_vessel_lost_cells() const;
 	// The world cells the vessel covers as stamped now, 4 ints per cell:

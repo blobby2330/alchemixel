@@ -69,6 +69,7 @@ game (not the editor) and build again.
 | Mouse wheel / Q, E while holding | Tilt the held vessel (pour) |
 | 1 to 9 | Spawn a vessel type at the mouse (order from `vessels.toml`) |
 | Delete | Remove the vessel under the mouse (its contents spill) |
+| C / Shift+C | Cork the vessel under the mouse / stopper it with stone (only the glass can give) |
 | Shift + left mouse | Paint only into empty cells |
 | Right mouse | Erase |
 | Mouse wheel | Brush size (when not holding a vessel) |
@@ -243,3 +244,18 @@ nearest free cell (so dipping a beaker raises the basin level and water pours in
 over the rim), and while the vessel accelerates its contents fall along
 "gravity minus acceleration" through a damped spring, which is what makes them
 slosh. Tune it all in the `[feel]` section of `vessels.toml`.
+
+### Pressure
+
+A vessel is sealed when part of its inside can only reach the outside air
+through solids: a cork in its neck (C in the sandbox), a stone stopper, or a
+closed shape. The sealed part's pressure is its gas over its room: an air cell
+counts 1 and a gas cell its `gas_expansion` (steam 10), each times its
+absolute temperature over the room's. So heating a corked vial raises its
+pressure, boiling water in it raises it fast, and under pressure liquids boil
+later (`[pressure] boil_shift`). When the overpressure passes the weakest
+stopper's `burst_pressure` (cork 1.5 atm) the stopper pops out as a rigid
+body and the contents spray after it; if the walls are weaker (glass 3 atm,
+less when hot) the vessel bursts, and its `shatter_into` (glass shards) flies
+out. A sandbox gauge over each sealed vessel shows how close it is. The
+Pressure bench scenario shows all three cases side by side.

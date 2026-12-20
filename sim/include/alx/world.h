@@ -135,6 +135,27 @@ public:
 	// Called for every lost wall pixel (see WallLoss), during step().
 	std::function<void(const WallLoss &)> on_wall_loss;
 
+	// ---------------------------------------------------------- pressure
+	// A vessel is sealed when part of its inside cannot reach the outside air
+	// through anything but solids: a stopper in its neck, or a closed shape.
+	// The sealed part's pressure, in atm, is the gas in it over the room it
+	// has: every air cell counts 1 and every gas cell its gas_expansion, each
+	// scaled by its absolute temperature over the ambient one. Liquids and
+	// powders take room but add none. So heating a stoppered flask raises its
+	// pressure, boiling water in it raises it a lot, and under pressure
+	// liquids boil later (VesselFeel::boil_shift). When the overpressure
+	// passes what the weakest stopper holds (its burst_pressure), the stopper
+	// pops out as a rigid body and the contents spray after it; if the walls
+	// are weaker (hot glass is weaker), the vessel bursts instead.
+	//
+	// Plugs the vessel's mouth (where its inside meets the outside, in the
+	// mask) with `thickness` rows of material m, pushing whatever was there
+	// aside. Returns the cells placed (0 if no such vessel or no mouth).
+	int stopper_vessel(int id, MatId m, int thickness = 3);
+	// A pressure blast at (x, y): loose cells within radius are thrown
+	// outwards and rigid bodies get a kick. strength ~ atm of overpressure.
+	void blast(float x, float y, float strength, float radius);
+
 	// ---------------------------------------------------------- events
 	// Things that happened, for sound and cosmetic effects. See events.h.
 	const EventRing &events() const { return events_; }
@@ -185,6 +206,18 @@ private:
 		std::vector<uint32_t> wall_local;   // matching mask pixel index
 		std::vector<uint32_t> inside_cells; // world cells marked inside
 		int contents = 0;
+		// Pressure (update_pressure).
+		bool sealed = false;
+		float pressure = 1.0f;
+		float stopper_rating = 0.0f, wall_rating = 0.0f;
+		MatId stopper_mat = kEmpty;
+		uint32_t weak_wall = 0, weak_stopper = 0; // the cells that give first
+		std::vector<uint32_t> pocket;       // sealed inside cells (world indices)
+		uint64_t pressure_tick = 0;         // last tick the pocket was measured
+		// A body that came out of another vessel (a popped stopper) ignores
+		// that vessel's walls until it is clear of them.
+		int parent = -1;
+		uint64_t ignore_until = 0;
 	};
 
 	// Apparent gravity for cells inside each vessel (index = vessel id + 1).
@@ -256,6 +289,21 @@ private:
 	void apply_vessel_loads(Vessel &v);
 	void process_wall_losses();
 	void wall_shape_changed(int id, Vessel &v);
+	int alloc_vessel_id();
+	bool ignoring(const Vessel &v, uint8_t owner) const; // v passes through that vessel's walls for now
+
+	// Pressure (pressure.cpp)
+	void update_pressures();
+	void update_pressure(int id, Vessel &v);
+	void pop_stopper(int id, Vessel &v);
+	void burst_vessel(int id, Vessel &v);
+	void eject_pocket(int id, double ox, double oy, double dx, double dy, double spread, int count, double reach);
+	void blast_impl(double x, double y, double strength, double radius);
+	bool throw_cell(CellData d, double ox, double oy, double ang, double far, uint8_t me);
+	int new_bfs_mark();
+	// Lifts the given cells (all solid, of one body's worth) out of the grid
+	// and turns them into a new rigid body. Returns its id or -1.
+	int detach_body(const std::vector<uint32_t> &cells, int parent, double vx, double vy, double av);
 
 	// Rigid bodies (physics.cpp)
 	void init_physics();
@@ -312,6 +360,7 @@ private:
 	std::vector<PendingLoss> pending_losses_;
 	EventRing events_;
 	RegionGravity region_grav_[256];
+	float region_pressure_[256];       // atm for cells inside each vessel (index = vessel id + 1; 1 = open)
 	int vessel_lost_ = 0;
 	std::vector<int> bfs_seen_; // scratch, tick stamp per cell
 	int bfs_stamp_ = 0;

@@ -33,6 +33,16 @@ angular_damping = 0.05    # per second
 buoyancy = 1.0            # lift from liquids (0 = everything sinks)
 fluid_drag = 8.0          # per second, when fully under a thin liquid (thicker ones drag more)
 
+# Pressure in sealed vessels (a stopper in the neck, or a closed shape). How
+# much a gas presses is its gas_expansion and how much a stopper or wall holds
+# is its burst_pressure: both are substance fields (Pressure card in the
+# designer). Press C over a vessel to cork it, Shift+C for a stone stopper.
+[pressure]
+boil_shift = 15.0      # degrees C liquids boil later (and gases condense sooner) per atm of overpressure
+pop_speed = 2.5        # cells per tick a stopper flies off at 1 atm over (grows with the square root)
+blast = 1.0            # how hard pops and bursts throw the contents and nearby things
+burst_hole = 3.0       # radius in cells of the hole a burst blows in a wall
+
 # Spawn with the number keys, in this order.
 [[vessel]]
 name = "beaker"

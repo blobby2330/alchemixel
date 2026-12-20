@@ -46,6 +46,15 @@ b2Filter vessel_filter(bool held) {
 	return f;
 }
 
+// Bodies that came out of a vessel (popped stoppers) do not collide with it
+// until they are clear.
+bool custom_filter(b2ShapeId a, b2ShapeId b, void *ctx) {
+	const Physics *P = static_cast<const Physics *>(ctx);
+	const int ia = vessel_id_of(b2Shape_GetBody(a)), ib = vessel_id_of(b2Shape_GetBody(b));
+	if (ia < 0 || ib < 0 || ia > 255 || ib > 255) return true;
+	return P->ignore_parent[size_t(ia)] != ib && P->ignore_parent[size_t(ib)] != ia;
+}
+
 } // namespace
 
 void PhysicsDeleter::operator()(Physics *p) const {
@@ -64,6 +73,7 @@ static Physics *create_physics(int w, int h, const VesselFeel &feel) {
 	wd.workerCount = 1;                               // deterministic, and vessels are few
 	wd.hitEventThreshold = 0.25f * kTicksPerSecond;   // a quarter cell per tick
 	p->world = b2CreateWorld(&wd);
+	b2World_SetCustomFilterCallback(p->world, custom_filter, p);
 	b2BodyDef bd = b2DefaultBodyDef();
 	bd.type = b2_staticBody;
 	p->ground = b2CreateBody(p->world, &bd);
@@ -140,6 +150,7 @@ void World::physics_build_shapes(int, Vessel &v) {
 	sd.filter = vessel_filter(v.held);
 	sd.material = surface(vessel_feel);
 	sd.enableHitEvents = true;
+	sd.enableCustomFiltering = true;
 	sd.updateBodyMass = false;
 	for (const CellRect &r : rects) {
 		const float hw = float(r.x1 - r.x0 + 1) * 0.5f, hh = float(r.y1 - r.y0 + 1) * 0.5f;

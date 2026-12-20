@@ -30,6 +30,7 @@ x = 128
 y = 76
 fill = "slot_a"          # optional contents
 level = 0.55             # how full, 0..1
+stopper = "cork"         # optional: plug its mouth with this (after filling)
 ```
 
 "Save as scenario" in the designer writes a new pair of files from whatever

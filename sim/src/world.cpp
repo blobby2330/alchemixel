@@ -1,4 +1,5 @@
 #include "alx/world.h"
+#include "physics.h"
 
 #include <algorithm>
 #include <chrono>
@@ -100,6 +101,7 @@ World::World(int width, int height, unsigned threads) :
 	// the seed in the shader.
 	for (int y = 0; y < h_; y++)
 		for (int x = 0; x < w_; x++) seed_[idx(x, y)] = seed_noise(x, y, w_);
+	std::fill(std::begin(region_pressure_), std::end(region_pressure_), 1.0f);
 	init_physics();
 }
 
@@ -234,6 +236,8 @@ void World::clear() {
 		pending_losses_.clear();
 	}
 	for (auto &g : region_grav_) g = RegionGravity{};
+	std::fill(std::begin(region_pressure_), std::end(region_pressure_), 1.0f);
+	phys_->ignore_parent.fill(-1);
 	std::fill(owner_.begin(), owner_.end(), 0);
 	std::fill(region_.begin(), region_.end(), 0);
 	std::fill(fx_.begin(), fx_.end(), 0);
@@ -652,12 +656,15 @@ void World::update_cell(int x, int y, uint32_t &rng) {
 		case Phase::Powder:
 			if (T > M.melt_above) into = M.melt_into;
 			break;
-		case Phase::Liquid:
-			if (T > M.boil_above) into = M.boil_into;
+		case Phase::Liquid: {
+			// Under pressure (a sealed vessel) liquids boil later.
+			const float shift = region_[i] ? vessel_feel.boil_shift * (region_pressure_[region_[i]] - 1.0f) : 0.0f;
+			if (T > M.boil_above + shift) into = M.boil_into;
 			else if (T < M.freeze_below) into = M.freeze_into;
 			break;
+		}
 		case Phase::Gas:
-			if (T < M.condense_below) {
+			if (T < M.condense_below + (region_[i] ? vessel_feel.boil_shift * (region_pressure_[region_[i]] - 1.0f) : 0.0f)) {
 				if (M.condense_chance >= 1.0f || rand01(rng) < M.condense_chance) into = M.condense_into;
 				else wake(x, y); // try again next tick
 			}

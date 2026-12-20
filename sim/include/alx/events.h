@@ -21,6 +21,9 @@ enum class SimEventType : uint16_t {
 	VesselWallLost = 2,  // value = damage after (0..1), cause = WallLossCause, data = material it became
 	VesselDestroyed = 3, // the last wall pixel went; cause = WallLossCause
 	VesselSplash = 4,    // entered a liquid; value = speed (cells/tick), data = liquid material id
+	VesselPop = 5,       // a stopper gave way; value = overpressure (atm), data = stopper material id
+	VesselBurst = 6,     // a wall gave way under pressure; value = overpressure (atm), data = wall material id
+	Blast = 7,           // a pressure blast threw things around; value = strength, data = radius (cells)
 };
 const char *sim_event_type_name(SimEventType t);
 

@@ -1,0 +1,51 @@
+name = "Pressure"
+order = 7
+description = "Three test tubes of it over burners: corked (the cork pops), stoppered with stone (nothing gives but the glass) and open."
+image = "pressure.png"
+
+[legend]
+"#808080" = "stone"
+
+[[vessel]]
+type = "test tube"
+x = 64
+y = 74
+fill = "slot_a"
+level = 0.4
+stopper = "cork"
+
+[[vessel]]
+type = "test tube"
+x = 128
+y = 74
+fill = "slot_a"
+level = 0.4
+stopper = "stone"
+
+[[vessel]]
+type = "test tube"
+x = 192
+y = 74
+fill = "slot_a"
+level = 0.4
+
+[[spout]]
+substance = "fire"
+x = 64
+y = 114
+radius = 3
+ticks = 100000
+
+[[spout]]
+substance = "fire"
+x = 128
+y = 114
+radius = 3
+ticks = 100000
+
+[[spout]]
+substance = "fire"
+x = 192
+y = 114
+radius = 3
+ticks = 100000

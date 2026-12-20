@@ -58,6 +58,8 @@ var held_vessel := -1
 var held_angle := 0.0
 var hover_vessel := -1
 var grab_stroke := false ## the current left press started on a vessel: do not paint
+var event_cursor := 0 ## sim event reader (pops, bursts, blasts)
+var flashes: Array = [] ## [{pos: Vector2, age: float, size: float, color: Color}] for pops and bursts
 var _ui_panel: Control
 
 
@@ -130,6 +132,7 @@ func _build_ui() -> void:
 	help_label.add_theme_color_override("font_shadow_color", Color.BLACK)
 	help_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.75))
 	help_label.text = "LMB paint (or grab a vessel: drag to carry, wheel or Q/E to tilt)   RMB erase   Shift+LMB empty only   wheel brush   MMB pick (opens the designer)\n" \
+		+ "C cork the vessel under the mouse (Shift+C stone stopper: it never pops, so the glass bursts)\n" \
 		+ "1-9 spawn vessel   Del remove vessel   A/D or arrows pan   W/S up/down   Space pause   . step   O overlay   R reload vessels   X reset   F2 designer   F9 record GIF"
 	add_child(help_label)
 
@@ -330,6 +333,7 @@ func _process(delta: float) -> void:
 		if FileAccess.get_modified_time(VESSELS_PATH) != vessels_mtime:
 			_load_vessels()
 
+	_poll_events(delta)
 	_upload_view()
 	shader_time += delta
 	shader_mat.set_shader_parameter("time", shader_time)
@@ -486,6 +490,11 @@ func _unhandled_input(event: InputEvent) -> void:
 				held_vessel = -1
 				sim.clear()
 				_build_workbench()
+			KEY_C:
+				if hover_vessel >= 0:
+					var stopper := sim.find_material("stone" if event.shift_pressed else "cork")
+					if stopper > 0:
+						sim.stopper_vessel(hover_vessel, stopper, 3)
 			KEY_DELETE, KEY_BACKSPACE:
 				if hover_vessel >= 0:
 					if hover_vessel == held_vessel:
@@ -530,6 +539,8 @@ func _update_labels() -> void:
 			lines.append("vessel %d  angle %.0f deg  contents %d cells  %s%s" % [hover_vessel, rad_to_deg(v.angle), v.contents,
 				"held" if v.held else ("resting" if v.resting else "moving"),
 				("  sloshing (gravity tipped %.0f deg)" % rad_to_deg(atan2(g.x, g.y))) if v.sloshing else ""])
+			if v.sealed:
+				lines.append("sealed: %.2f atm   %s" % [v.pressure, _limits_text(v)])
 	if not materials_error.is_empty():
 		lines.append("substances error: " + materials_error)
 	if not vessels_error.is_empty():
@@ -549,6 +560,59 @@ func _update_labels() -> void:
 		brush_radius, overlay_names[overlay_mode], Engine.get_frames_per_second()]
 
 
+## "cork pops at 2.5 atm, glass bursts at 5.0" for a sealed vessel.
+func _limits_text(v: Dictionary) -> String:
+	var names := sim.get_material_names()
+	var parts: PackedStringArray = []
+	if float(v.stopper_rating) > 0.0:
+		var m := int(v.stopper_material)
+		parts.append("%s pops at %.1f atm" % [names[m] if m < names.size() else "stopper", 1.0 + float(v.stopper_rating)])
+	if float(v.wall_rating) > 0.0:
+		parts.append("walls burst at %.1f atm" % (1.0 + float(v.wall_rating)))
+	if parts.is_empty():
+		return "nothing gives"
+	return ", ".join(parts)
+
+
+## Pops and bursts flash on the overlay (placeholder until the cosmetic FX layer).
+func _poll_events(delta: float) -> void:
+	var r := sim.poll_events(event_cursor, 256)
+	event_cursor = int(r.cursor)
+	for e in r.events:
+		match str(e.type):
+			"vessel_pop":
+				flashes.append({pos = Vector2(e.x, e.y), age = 0.0, size = 6.0, color = Color(1, 0.95, 0.7)})
+			"vessel_burst":
+				flashes.append({pos = Vector2(e.x, e.y), age = 0.0, size = 14.0, color = Color(1, 0.75, 0.4)})
+	for f in flashes:
+		f.age += delta
+	flashes = flashes.filter(func(f: Dictionary) -> bool: return f.age < 0.35)
+
+
+## A small gauge over each sealed vessel in view: how close it is to giving way.
+func _draw_pressure_gauges() -> void:
+	for id in sim.get_vessel_ids():
+		var v := sim.get_vessel_info(id)
+		if v.is_empty() or not v.sealed:
+			continue
+		var limit := INF
+		if float(v.stopper_rating) > 0.0:
+			limit = minf(limit, float(v.stopper_rating))
+		if float(v.wall_rating) > 0.0:
+			limit = minf(limit, float(v.wall_rating))
+		var frac := 0.0 if limit == INF else clampf((float(v.pressure) - 1.0) / limit, 0.0, 1.0)
+		var top := Vector2(_near_view(float(v.x)), float(v.y) - maxf(float(v.w), float(v.h)) * 0.5 - 4.0)
+		var p := view_origin + (top - Vector2(cam_x, cam_y)) * pixel_scale
+		var size := Vector2(12, 2) * pixel_scale
+		var rect := Rect2(p - Vector2(size.x * 0.5, 0), size)
+		if not view_rect.get_rect().has_point(p):
+			continue
+		overlay_layer.draw_rect(rect, Color(0, 0, 0, 0.5), true)
+		var col := Color(0.4, 1.0, 0.4).lerp(Color(1.0, 0.25, 0.15), frac)
+		overlay_layer.draw_rect(Rect2(rect.position, Vector2(size.x * frac, size.y)), col, true)
+		overlay_layer.draw_rect(rect, Color(1, 1, 1, 0.5), false, 1.0)
+
+
 ## Picks the copy of a wrapped world x that is nearest the view.
 func _near_view(x: float) -> float:
 	var mid := cam_x + VIEW_W * 0.5
@@ -556,6 +620,14 @@ func _near_view(x: float) -> float:
 
 
 func _draw_overlay() -> void:
+	_draw_pressure_gauges()
+	for f in flashes:
+		var k: float = f.age / 0.35
+		var fp: Vector2 = f.pos
+		fp.x = _near_view(fp.x)
+		var c: Color = f.color
+		c.a = 1.0 - k
+		overlay_layer.draw_arc(view_origin + (fp - Vector2(cam_x, cam_y)) * pixel_scale, (2.0 + f.size * k) * pixel_scale, 0, TAU, 24, c, 2.0)
 	# Hovered or held vessel: a faint outline of its mask bounds, and the hand.
 	if hover_vessel >= 0:
 		var v := sim.get_vessel_info(hover_vessel)
