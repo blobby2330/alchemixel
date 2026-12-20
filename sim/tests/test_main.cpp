@@ -548,7 +548,8 @@ int main() {
 			 std::printf("    inside after %d of %d\n", count_inside(*w, v, water), n);
 			 CHECK(w->count(water) == n);
 			 CHECK(w->vessel_lost_cells() == 0);
-			 CHECK(count_inside(*w, v, water) >= n * 9 / 10);
+			 CHECK(w->count(water) == n);              // one cell of water per cell of ice
+			 CHECK(count_inside(*w, v, water) == n);   // and all of it still in the beaker
 		 } },
 		{ "tilting a vessel pours it out", [] {
 			 auto w = make_world();
@@ -741,7 +742,7 @@ int main() {
 			 CHECK(f.submerged > 0.2f && f.submerged < 0.95f);
 			 CHECK(f.y < 170.0f);                  // well off the bottom (192)
 			 CHECK(w->vessel_contents(floater, water) < 20);
-			 CHECK(s.y > 180.0f);                  // on the bottom
+			 CHECK(s.y > 172.0f);                  // on the bottom (upright ~185, tipped on its side ~177)
 			 CHECK(w->count(water) == water_n);
 			 CHECK(w->count(sand) == sand_n);
 			 CHECK(w->vessel_lost_cells() == 0);
@@ -1012,7 +1013,9 @@ int main() {
 			 run(*w, 600);
 			 if (body >= 0 && w->vessel_info(body, ci)) {
 				 std::printf("    the cork came to rest at (%.1f, %.1f)\n", ci.x, ci.y);
-				 CHECK(ci.resting && ci.y > 60.0f); // came back down
+				 // Came back down. (It may land beside the vial and bob in a
+				 // drop of spilt water rather than fall asleep.)
+				 CHECK(ci.y > 60.0f && std::fabs(ci.vx) < 0.2f && std::fabs(ci.vy) < 0.2f);
 				 CHECK(ci.parent == -1);
 				 CHECK(ci.wall_lost == 0);
 			 }
@@ -1221,6 +1224,146 @@ int main() {
 			 CHECK(ib.pressure > 2.0f);
 			 CHECK(w->vessel_contents(a, water) < wa / 2);   // boils at once
 			 CHECK(w->vessel_contents(b, water) >= wb - 2);  // held down by the pressure
+		 } },
+		{ "a vessel's mouth passing over stone leaves the stone where it is", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass");
+			 for (int x = 0; x < 256; x++) for (int y = 118; y < 128; y++) w->set_cell(x, y, stone);
+			 for (int x = 100; x < 104; x++) for (int y = 106; y < 118; y++) w->set_cell(x, y, stone); // a pillar
+			 const int stone0 = w->count(stone);
+			 int v = w->add_vessel(box_shape(16, 22, 2, 2), glass, 60.0f, 60.0f);
+			 run(*w, 60);
+			 VesselInfo info;
+			 w->vessel_info(v, info);
+			 w->grab_vessel(v, info.x, info.y);
+			 hold_move(*w, v, info.x, info.y, 3.14159f, 40);  // upside down
+			 hold_glide(*w, v, 102, 95, 60, 20);              // over the pillar
+			 hold_glide(*w, v, 102, 104, 40, 20);             // down over it: the pillar is in its mouth
+			 hold_glide(*w, v, 102, 70, 40, 20);              // and off again
+			 hold_move(*w, v, 60, 60, 0.0f, 120);
+			 int pillar = 0;
+			 for (int x = 100; x < 104; x++) for (int y = 106; y < 118; y++) pillar += w->material_at(x, y) == stone;
+			 std::printf("    pillar %d/48 cells, stone %d -> %d\n", pillar, stone0, w->count(stone));
+			 CHECK(pillar == 48);
+			 CHECK(w->count(stone) == stone0);
+		 } },
+		{ "a cork turns with its vessel and keeps it sealed", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), cork = id(*w, "cork");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 int v = w->add_vessel(box_shape(10, 30, 2, 2), glass, 100.0f, 80.0f);
+			 run(*w, 60);
+			 CHECK(w->stopper_vessel(v, cork, 3) == 18);
+			 run(*w, 2);
+			 VesselInfo info;
+			 w->vessel_info(v, info);
+			 CHECK(info.wall_lost == 0); // the cork is not counted as wall
+			 w->grab_vessel(v, info.x, info.y);
+			 int lo = 1 << 30, hi = 0;
+			 for (int turn = 0; turn < 12; turn++) {
+				 hold_move(*w, v, 100.0f + (turn % 2 ? 30.0f : -30.0f), 60.0f, (turn + 1) * 1.1f, 40);
+				 lo = std::min(lo, w->count(cork));
+				 hi = std::max(hi, w->count(cork));
+			 }
+			 hold_move(*w, v, 100.0f, 60.0f, 0.0f, 200);
+			 w->vessel_info(v, info);
+			 std::printf("    cork cells while turning %d..%d, sealed %d, stopper %s\n", lo, hi, int(info.sealed),
+					 info.stopper_material == int(cork) ? "cork" : "?");
+			 CHECK(lo >= 18 && hi <= 32); // the raster may draw a pixel into two cells, never fewer
+			 CHECK(info.sealed);
+			 CHECK(info.stopper_material == int(cork));
+			 CHECK(std::fabs(info.stopper_rating - 1.5f) < 0.01f);
+		 } },
+		{ "ice fused into a moving beaker melts back into its contents", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), ice = id(*w, "ice"), water = id(*w, "water");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 int v = w->add_vessel(box_shape(16, 24, 2, 2), glass, 100.0f, 80.0f);
+			 run(*w, 60);
+			 std::vector<VesselRasterCell> cells;
+			 w->vessel_raster(v, cells);
+			 int n = 0;
+			 for (auto &c : cells)
+				 if (c.cls == kVesselInside && c.y >= 113) { w->set_cell(c.x, c.y, ice, -60.0f); n++; }
+			 VesselInfo info;
+			 w->vessel_info(v, info);
+			 w->grab_vessel(v, info.x, info.y);
+			 hold_glide(*w, v, 140.0f, 70.0f, 60, 0);
+			 hold_move(*w, v, 140.0f, 70.0f, 0.5f, 40);
+			 const int ice_moving = w->count(ice);
+			 int t = 0;
+			 for (; t < 3000 && w->count(ice) > 0; t++) {
+				 w->set_vessel_target(v, 140.0f + 10.0f * std::sin(t * 0.05f), 70.0f, 0.0f);
+				 VesselInfo now;
+				 w->vessel_info(v, now);
+				 w->heat_circle(int(now.x), int(now.y), 14, 0.4f); // warm, not boiling
+				 w->step();
+			 }
+			 hold_move(*w, v, 140.0f, 70.0f, 0.0f, 120);
+			 w->vessel_info(v, info);
+			 std::printf("    ice %d, %d while moving; melted after %d ticks, water inside %d, walls lost %d\n", n,
+					 ice_moving, t, count_inside(*w, v, water), info.wall_lost);
+			 CHECK(ice_moving >= n);
+			 CHECK(w->count(ice) == 0);
+			 CHECK(w->count(water) == n);              // one cell of water per cell of ice
+			 CHECK(count_inside(*w, v, water) == n);   // and all of it still in the beaker
+			 CHECK(info.wall_lost == 0);
+		 } },
+		{ "a bowl full of chunks follows the hand smoothly", [] {
+			 auto w = make_world(384, 192);
+			 MatId stone = id(*w, "stone"), wood = id(*w, "wood"), wax = id(*w, "wax");
+			 for (int x = 0; x < 384; x++) for (int y = 182; y < 192; y++) w->set_cell(x, y, stone);
+			 int bowl = w->add_vessel(box_shape(60, 20, 3, 3), stone, 100.0f, 167.0f);
+			 run(*w, 30);
+			 for (int k = 0; k < 18; k++) {
+				 std::vector<World::ChunkCell> cells;
+				 const int cx = 76 + (k % 6) * 8, cy = 100 + (k / 6) * 10;
+				 const MatId m = k % 3 == 0 ? stone : (k % 3 == 1 ? wood : wax);
+				 for (int y = 0; y < 3 + (k % 2) * 2; y++)
+					 for (int x = 0; x < 4 + k % 3; x++) cells.push_back({ cx + x, cy + y, m });
+				 CHECK(w->add_chunk(cells) >= 0);
+			 }
+			 run(*w, 300);
+			 VesselInfo i0;
+			 w->vessel_info(bowl, i0);
+			 w->grab_vessel(bowl, i0.x, i0.y - 6);
+			 // The hand moves at a steady pace; count ticks the bowl hardly moved.
+			 int stalls = 0;
+			 double worst = 0;
+			 auto leg = [&](float tx, float ty, int ticks) {
+				 VesselInfo a;
+				 w->vessel_info(bowl, a);
+				 const float sx = a.grab_x, sy = a.grab_y;
+				 float px = sx, py = sy;
+				 const double step = std::hypot(tx - sx, ty - sy) / ticks;
+				 for (int k = 1; k <= ticks; k++) {
+					 const float f = float(k) / ticks;
+					 w->set_vessel_target(bowl, sx + (tx - sx) * f, sy + (ty - sy) * f, 0.0f);
+					 w->step();
+					 VesselInfo b;
+					 w->vessel_info(bowl, b);
+					 if (std::hypot(b.grab_x - px, b.grab_y - py) < 0.2 * step) stalls++;
+					 worst = std::max(worst, double(std::hypot(b.grab_x - (sx + (tx - sx) * f), b.grab_y - (sy + (ty - sy) * f))));
+					 px = b.grab_x;
+					 py = b.grab_y;
+				 }
+			 };
+			 leg(i0.x + 80, i0.y - 26, 120);
+			 leg(i0.x - 40, i0.y - 26, 120);
+			 VesselInfo i1;
+			 w->vessel_info(bowl, i1);
+			 int carried = 0;
+			 for (int c : w->vessel_ids()) {
+				 if (c == bowl) continue;
+				 VesselInfo q;
+				 w->vessel_info(c, q);
+				 carried += std::fabs(q.x - i1.x) < 30 && q.y < i1.y + 8 && q.y > i1.y - 25;
+			 }
+			 std::printf("    stalled %d of 240 ticks, worst lag %.1f cells, %d of 18 chunks carried\n", stalls, worst, carried);
+			 CHECK(stalls <= 4);
+			 CHECK(worst < 6.0);
+			 CHECK(carried >= 15);
+			 CHECK(w->vessel_lost_cells() == 0);
 		 } },
 		{ "resting vessels go to sleep and cost next to nothing", [] {
 			 auto w = make_world(3840, 128);

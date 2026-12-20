@@ -2,6 +2,8 @@
 // and blasts. See the pressure notes in alx/world.h.
 #include "physics.h"
 
+#include <unordered_set>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -168,6 +170,12 @@ void World::update_pressure(int id, Vessel &v) {
 	const float damage = v.wall_pixels > 0 ? float(v.wall_lost) / float(v.wall_pixels) : 0.0f;
 	const Material &W = mats_[v.wall_mat];
 	float wall_r = kNever, stop_r = kNever, weakest_wall_t = -1e9f;
+	// Fused solids (a cork in the neck) are owned like walls but hold like
+	// stoppers.
+	std::unordered_set<uint32_t> fused;
+	if (!v.shape.fused.empty())
+		for (size_t k = 0; k < v.wall_cells.size(); k++)
+			if (v.shape.is_fused(v.wall_local[k])) fused.insert(v.wall_cells[k]);
 	for (uint32_t i : v.pocket) {
 		const int x = int(i % uint32_t(w_)), y = int(i / uint32_t(w_));
 		for (int k = 0; k < 8; k++) {
@@ -175,7 +183,8 @@ void World::update_pressure(int id, Vessel &v) {
 			if (ny < 0 || ny >= h_) continue;
 			const size_t j = idx(wrap_x(x + D8x[k]), ny);
 			if (bfs_seen_[j] == in_pocket) continue;
-			if (owner_[j] == me) {
+			const bool plug = owner_[j] == me ? fused.count(uint32_t(j)) != 0 : inside(j) && solid(mat_[j]);
+			if (owner_[j] == me && !plug) {
 				if (W.burst_pressure <= 0.0f) continue;
 				const float r = W.burst_pressure * heat_weakening(W, temp_[j]) * (1.0f - 0.7f * damage);
 				if (r < wall_r - 1e-4f || (r < wall_r + 1e-4f && temp_[j] > weakest_wall_t)) {
@@ -183,7 +192,7 @@ void World::update_pressure(int id, Vessel &v) {
 					weakest_wall_t = temp_[j];
 					v.weak_wall = uint32_t(j);
 				}
-			} else if (inside(j) && solid(mat_[j])) {
+			} else if (plug) {
 				const Material &S = mats_[mat_[j]];
 				if (S.burst_pressure <= 0.0f) continue;
 				const float r = S.burst_pressure * heat_weakening(S, temp_[j]);
@@ -220,10 +229,28 @@ void World::pop_stopper(int id, Vessel &vref) {
 				const int ny = y + D8y[k];
 				if (ny < 0 || ny >= h_) continue;
 				const size_t j = idx(wrap_x(x + D8x[k]), ny);
-				if (bfs_seen_[j] == mark || mat_[j] != sm || owner_[j] != 0 || region_[j] != me) continue;
+				if (bfs_seen_[j] == mark || mat_[j] != sm) continue;
+				if (owner_[j] == me ? !fused_cell(vref, uint32_t(j)) : (owner_[j] != 0 || region_[j] != me)) continue;
 				bfs_seen_[j] = mark;
 				plug.push_back(uint32_t(j));
 			}
+		}
+		// A fused plug comes out of the mask first: it is a loose solid
+		// again for the moment it takes to leave as its own body.
+		bool unfused = false;
+		for (uint32_t c : plug) {
+			if (owner_[c] != me) continue;
+			for (size_t k = 0; k < vref.wall_cells.size(); k++) {
+				if (vref.wall_cells[k] != c) continue;
+				unfuse_pixel(id, vref, vref.wall_local[k], c);
+				unfused = true;
+				break;
+			}
+		}
+		if (unfused) {
+			// Copies a fatter raster drew are gone: one cell per pixel leaves.
+			plug.erase(std::remove_if(plug.begin(), plug.end(), [&](uint32_t c) { return mat_[c] != sm; }), plug.end());
+			wall_shape_changed(id, vref);
 		}
 	}
 
@@ -623,6 +650,7 @@ int World::stopper_vessel(int id, MatId m, int thickness) {
 		placed++;
 	}
 	place_displaced(id, displaced, origins);
+	fuse_solids(id, v); // the stopper turns with the vessel from now on
 	v.pressure_tick = 0;
 	b2Body_SetAwake(b2LoadBodyId(v.body), true);
 	return placed;
