@@ -24,6 +24,9 @@ struct PhysicsDeleter {
 };
 
 constexpr int kChunkSize = 64;
+// How far down a cell at a chunk border looks to tell a falling column from
+// a resting pile (see World::move_cell).
+constexpr int kFallLookahead = 16;
 // Cells never move further than this per tick, so chunks two apart in the
 // checkerboard never write to the same cells.
 constexpr int kMaxReach = kChunkSize / 2 - 1;
@@ -214,6 +217,7 @@ private:
 		std::atomic<int> nx0{ kChunkSize }, ny0{ kChunkSize }, nx1{ -1 }, ny1{ -1 };
 		bool hot = false;
 		std::atomic<bool> hot_next{ false };
+		std::atomic<bool> waiters{ false }; // cells here waited on a falling column below this tick
 	};
 
 	size_t idx(int x, int y) const { return size_t(y) * size_t(w_) + size_t(x); }
@@ -229,6 +233,8 @@ private:
 	bool touches(int x, int y, MatId m) const; // a 4-neighbor is m
 	bool touches_phase(int x, int y, Phase p) const;
 	bool in_motion(size_t j) const;
+	void move_cell(int x, int y, uint32_t &rng, bool retry);
+	void retry_waiters(int cx, int cy, uint32_t rng);
 	float sticky_anchor(int x, int y, MatId m, bool side_only) const;
 	bool clump_supported(int x, int y, MatId m, int fdx, int fdy) const;
 	bool corrode(int x, int y, const Material &M, uint32_t &rng);

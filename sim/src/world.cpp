@@ -321,25 +321,63 @@ void World::step() {
 	});
 	stats_.heat_ms = ms_since(t0);
 
-	// Movement and state changes: four checkerboard passes.
+	// Movement and state changes: chunk rows from the bottom up, each row in
+	// two passes (even chunk columns, then odd) so no two neighbors run at
+	// once. Bottom-up matters: whatever falls into the row below finds it
+	// already moved, so a falling stream keeps its speed across chunk
+	// borders. (With a checkerboard order, streams lost half their speed
+	// above every other border and seemed to speed up below it.)
 	t0 = Clock::now();
 	std::vector<int> batch;
-	for (int pass = 0; pass < 4; pass++) {
-		int px = pass & 1, py = pass >> 1;
-		batch.clear();
-		for (int cy = py; cy < ch_; cy += 2) {
+	for (int cy = ch_ - 1; cy >= 0; cy--) {
+		for (int px = 0; px < 2; px++) {
+			batch.clear();
 			for (int cx = px; cx < cw_; cx += 2) {
 				const Chunk &c = chunks_[size_t(cy) * cw_ + cx];
 				if (c.x0 <= c.x1) batch.push_back(cy * cw_ + cx);
 			}
+			if (batch.empty()) continue;
+			pool_->parallel_for(int(batch.size()), [&](int k) {
+				int ci = batch[k];
+				uint32_t seed = hash32(uint32_t(tick_) * 0x9E3779B9u ^ uint32_t(ci) * 0x85EBCA6Bu) | 1u;
+				update_chunk(ci % cw_, ci / cw_, seed);
+			});
 		}
-		pool_->parallel_for(int(batch.size()), [&](int k) {
-			int ci = batch[k];
-			uint32_t seed = hash32(uint32_t(tick_) * 0x9E3779B9u ^ uint32_t(ci) * 0x85EBCA6Bu) | 1u;
-			update_chunk(ci % cw_, ci / cw_, seed);
-		});
+	}
+
+	// Retry the cells that waited on the row above (rising gas, or contents
+	// of a vessel tipped upside down): that row has moved by now. Top row
+	// first, so chains of waiters across several rows resolve in one tick.
+	for (int cy = 0; cy < ch_; cy++) {
+		for (int px = 0; px < 2; px++) {
+			batch.clear();
+			for (int cx = px; cx < cw_; cx += 2) {
+				Chunk &c = chunks_[size_t(cy) * cw_ + cx];
+				if (c.waiters.exchange(false)) batch.push_back(cy * cw_ + cx);
+			}
+			if (batch.empty()) continue;
+			pool_->parallel_for(int(batch.size()), [&](int k) {
+				int ci = batch[k];
+				uint32_t seed = hash32(uint32_t(tick_) * 0x2545F491u ^ uint32_t(ci) * 0x9E3779B9u) | 1u;
+				retry_waiters(ci % cw_, ci / cw_, seed);
+			});
+		}
 	}
 	stats_.move_ms = ms_since(t0);
+}
+
+void World::retry_waiters(int cx, int cy, uint32_t rng) {
+	const Chunk &c = chunks_[size_t(cy) * cw_ + cx];
+	const int bx = cx * kChunkSize, by = cy * kChunkSize;
+	const uint8_t wait_stamp = uint8_t(tick_ & 0x7F);
+	for (int ly = c.y1; ly >= c.y0; ly--) {
+		for (int lx = c.x0; lx <= c.x1; lx++) {
+			const size_t i = idx(bx + lx, by + ly);
+			if (stamp_[i] != wait_stamp || mat_[i] == kEmpty) continue;
+			stamp_[i] = uint8_t((tick_ - 1) & 0x7F); // not waiting any more (may wait again below)
+			move_cell(bx + lx, by + ly, rng, true);
+		}
+	}
 }
 
 void World::heat_chunk(int cx, int cy) {
@@ -688,6 +726,17 @@ void World::update_cell(int x, int y, uint32_t &rng) {
 	// Corrosion: eat one neighboring solid or powder.
 	if (M.corrosion > 0.0f && corrode(x, y, M, rng)) return;
 
+	move_cell(x, y, rng, false);
+}
+
+// Movement half of update_cell. The retry pass after the four checkerboard
+// passes calls it again for cells that waited on a falling column below.
+void World::move_cell(int x, int y, uint32_t &rng, bool retry) {
+	const size_t i = idx(x, y);
+	const MatId m = mat_[i];
+	if (m == kEmpty) return;
+	const uint8_t stamp = uint8_t((tick_ & 0x7F) | 0x80);
+	const Material &M = mats_[m];
 	if (!M.moves()) return;
 
 	// Sticking: hold still against a solid surface, or hang from cells of its
@@ -820,33 +869,44 @@ void World::update_cell(int x, int y, uint32_t &rng) {
 			}
 			return;
 		}
-		// Chunks update in checkerboard passes, so the cells below may sit in
-		// a chunk that has not updated yet this tick. If they are a falling
-		// column with room under it, they are about to move out of the way:
-		// wait for them instead of sliding off diagonally. Without this, a
-		// falling stream scatters into a zigzag wherever it crosses into such
-		// a chunk.
+		// Chunk rows update bottom-up, so cells moving up (rising gas) can
+		// meet cells in the row above that have not had their turn yet. If
+		// they are a moving column, wait for them instead of sliding off
+		// diagonally (a rising plume would scatter into a zigzag there).
 		// A cell that waits is marked, and cells stacked on it wait too.
 		const uint8_t wait_stamp = uint8_t(tick_ & 0x7F);
-		if (ty >= 0 && ty < h_ && stamp_[idx(tx, ty)] == wait_stamp && mat_[idx(tx, ty)] != kEmpty) {
+		// On the retry pass the chunk below has had its turn: what has not
+		// moved will not move this tick, so nothing waits any more.
+		// (No wake: the retry pass runs this same tick, and a cell that still
+		// cannot move there may sleep.)
+		if (!retry && ty >= 0 && ty < h_ && stamp_[idx(tx, ty)] == wait_stamp && mat_[idx(tx, ty)] != kEmpty) {
 			stamp_[i] = wait_stamp;
-			wake(x, y);
+			chunk_at(x, y).waiters = true;
 			return;
 		}
-		if (ty >= 0 && ty < h_ && ty / kChunkSize != y / kChunkSize) {
+		if (!retry && ty >= 0 && ty < h_ && ty / kChunkSize < y / kChunkSize) {
+			// Moving up into the chunk row above (rising gas, or the contents
+			// of an upturned vessel): that row updates after this one. If the
+			// cells ahead are a moving column (things that move, none moved
+			// yet, with room beyond them or longer than we look), wait: the
+			// retry pass gives this cell its turn back once that row has
+			// moved, and only then does it slide aside if still blocked. A
+			// resting layer ahead does not make it wait.
 			int cx2 = tx, cy2 = ty;
-			for (int k = 0; k < kChunkSize; k++) {
+			bool falling = true;
+			for (int k = 0; k < kFallLookahead; k++) {
 				const size_t j = idx(cx2, cy2);
 				const MatId b = mat_[j];
-				if (b == kEmpty) {
-					stamp_[i] = wait_stamp;
-					wake(x, y);
-					return;
-				}
-				if (stamp_[j] == stamp || !mats_[b].moves()) break;
+				if (b == kEmpty) break;
+				if (stamp_[j] == stamp || !mats_[b].moves()) { falling = false; break; }
 				cx2 = wrap_x(cx2 + fdx);
 				cy2 += fdy;
-				if (cy2 < 0 || cy2 >= h_) break;
+				if (cy2 < 0 || cy2 >= h_) { falling = false; break; }
+			}
+			if (falling) {
+				stamp_[i] = wait_stamp;
+				chunk_at(x, y).waiters = true;
+				return;
 			}
 		}
 	}

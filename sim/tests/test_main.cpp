@@ -342,6 +342,37 @@ int main() {
 			 CHECK(w->count(etchant) < etch0);
 			 CHECK(w->count(water) > 0);
 		 } },
+		{ "streams keep one speed across chunk borders", [] {
+			 // A steady pour fills every stretch of its fall equally only if it
+			 // falls at the same speed everywhere (it used to run at half speed
+			 // above every other chunk border).
+			 auto w = make_world(256, 320);
+			 MatId sand = id(*w, "sand"), water = id(*w, "water");
+			 for (MatId m : {sand, water}) {
+				 w->clear();
+				 const bool up = false;
+				 std::vector<int> occ(320, 0);
+				 for (int t = 0; t < 600; t++) {
+					 for (int x = 0; x < 3; x++) w->set_cell(100 + x, up ? 317 : 2, m, up ? 150.0f : 20.0f);
+					 w->step();
+					 if (t > 400)
+						 for (int y = 0; y < 320; y++)
+							 for (int x = 90; x < 112; x++) occ[y] += w->material_at(x, y) == m;
+				 }
+				 // Cells per row, averaged over each chunk row the stream crosses.
+				 int lo = 1 << 30, hi = 0;
+				 std::string line;
+				 for (int cy = 0; cy < 4; cy++) {
+					 int y0 = up ? 320 - 64 * (cy + 1) + 8 : 64 * cy + 8, sum = 0;
+					 for (int y = y0; y < y0 + 48; y++) sum += occ[y];
+					 lo = std::min(lo, sum);
+					 hi = std::max(hi, sum);
+					 line += std::to_string(sum / 48) + " ";
+				 }
+				 std::printf("    %s per chunk row: %s\n", m == sand ? "sand" : "water", line.c_str());
+				 CHECK(hi < lo * 5 / 4);
+			 }
+		 } },
 		{ "steam bubbles rise through water", [] {
 			 auto w = make_world();
 			 MatId water = id(*w, "water"), steam = id(*w, "steam"), stone = id(*w, "stone");
@@ -623,7 +654,9 @@ int main() {
 				 w->set_cell(100, 2, sand);
 				 w->step();
 				 if (t > 250)
-					 for (int y = 0; y < 200; y++) scattered += w->material_at(99, y) == sand || w->material_at(101, y) == sand;
+					 for (int y = 0; y < 200; y++) {
+						 scattered += w->material_at(99, y) == sand || w->material_at(101, y) == sand;
+					 }
 			 }
 			 std::printf("    off-column stream cells: %d\n", scattered);
 			 CHECK(scattered == 0);
