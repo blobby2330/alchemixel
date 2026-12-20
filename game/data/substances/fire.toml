@@ -8,6 +8,7 @@ spawn_temp = 900
 fixed_temp = true
 lifetime = 18
 decay_into = "smoke"
+gas_expansion = 3
 glow = 1.0
 colors = ["#ffcf3a", "#ff9a1f", "#ffe36b", "#ff7a14"]
 sound = "crackle"

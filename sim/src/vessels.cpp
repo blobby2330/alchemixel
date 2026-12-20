@@ -60,7 +60,6 @@ bool VesselShape::from_rgba(const uint8_t *rgba, int width, int height, std::str
 	px.assign(size_t(w) * size_t(h), kVesselNone);
 	bool explicit_inside = false;
 	int walls = 0;
-	double sx = 0, sy = 0;
 	for (int y = 0; y < h; y++) {
 		for (int x = 0; x < w; x++) {
 			const uint8_t *p = rgba + (size_t(y) * size_t(w) + size_t(x)) * 4;
@@ -68,8 +67,6 @@ bool VesselShape::from_rgba(const uint8_t *rgba, int width, int height, std::str
 			if (p[0] >= 128 && p[1] >= 128 && p[2] >= 128) {
 				px[size_t(y) * w + x] = kVesselWall;
 				walls++;
-				sx += x + 0.5;
-				sy += y + 0.5;
 			} else if (p[2] >= 128 && p[0] < 128) {
 				px[size_t(y) * w + x] = kVesselInside;
 				explicit_inside = true;
@@ -80,7 +77,14 @@ bool VesselShape::from_rgba(const uint8_t *rgba, int width, int height, std::str
 		error = "the mask has no wall pixels (opaque white)";
 		return false;
 	}
-	if (!explicit_inside) {
+	return finish(!explicit_inside);
+}
+
+bool VesselShape::finish(bool auto_inside) {
+	if (w <= 0 || h <= 0 || px.size() != size_t(w) * size_t(h)) return false;
+	if (auto_inside) {
+		for (uint8_t &p : px)
+			if (p == kVesselInside) p = kVesselNone;
 		for (int y = 0; y < h; y++) {
 			for (int x = 0; x < w; x++) {
 				if (px[size_t(y) * w + x] != kVesselNone) continue;
@@ -92,6 +96,16 @@ bool VesselShape::from_rgba(const uint8_t *rgba, int width, int height, std::str
 			}
 		}
 	}
+	int walls = 0;
+	double sx = 0, sy = 0;
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++)
+			if (px[size_t(y) * w + x] == kVesselWall) {
+				walls++;
+				sx += x + 0.5;
+				sy += y + 0.5;
+			}
+	if (walls == 0) return false;
 	inside_count = int(std::count(px.begin(), px.end(), kVesselInside));
 	cx = float(sx / walls);
 	cy = float(sy / walls);
@@ -135,6 +149,15 @@ bool parse_vessel_config(std::string_view toml_text, VesselFeel &feel, std::vect
 		get("buoyancy", f.buoyancy);
 		get("fluid_drag", f.fluid_drag);
 	}
+	if (const toml::table *t = root["pressure"].as_table()) {
+		auto get = [&](const char *key, float &out) {
+			if (auto v = (*t)[key].value<double>()) out = float(*v);
+		};
+		get("boil_shift", f.boil_shift);
+		get("pop_speed", f.pop_speed);
+		get("blast", f.blast);
+		get("burst_hole", f.burst_hole);
+	}
 	f.gravity = std::max(0.001f, f.gravity);
 	f.follow = std::clamp(f.follow, 0.01f, 1.0f);
 	f.max_speed = std::clamp(f.max_speed, 0.1f, float(kMaxReach) * 0.5f);
@@ -148,6 +171,10 @@ bool parse_vessel_config(std::string_view toml_text, VesselFeel &feel, std::vect
 	f.angular_damping = std::clamp(f.angular_damping, 0.0f, 50.0f);
 	f.buoyancy = std::clamp(f.buoyancy, 0.0f, 10.0f);
 	f.fluid_drag = std::clamp(f.fluid_drag, 0.0f, 50.0f);
+	f.boil_shift = std::clamp(f.boil_shift, 0.0f, 500.0f);
+	f.pop_speed = std::clamp(f.pop_speed, 0.0f, 12.0f);
+	f.blast = std::clamp(f.blast, 0.0f, 10.0f);
+	f.burst_hole = std::clamp(f.burst_hole, 1.0f, 12.0f);
 
 	std::vector<VesselTypeDef> out;
 	if (const toml::array *arr = root["vessel"].as_array()) {
@@ -179,6 +206,7 @@ const char *wall_loss_cause_name(WallLossCause c) {
 		case WallLossCause::React: return "react";
 		case WallLossCause::Decay: return "decay";
 		case WallLossCause::Erase: return "erase";
+		case WallLossCause::Burst: return "burst";
 		default: return "other";
 	}
 }
@@ -189,6 +217,9 @@ const char *sim_event_type_name(SimEventType t) {
 		case SimEventType::VesselWallLost: return "vessel_wall_lost";
 		case SimEventType::VesselDestroyed: return "vessel_destroyed";
 		case SimEventType::VesselSplash: return "vessel_splash";
+		case SimEventType::VesselPop: return "vessel_pop";
+		case SimEventType::VesselBurst: return "vessel_burst";
+		case SimEventType::Blast: return "blast";
 		default: return "none";
 	}
 }
@@ -293,6 +324,7 @@ bool World::vessel_blocked(int id, const Vessel &v, const Pose &p) const {
 		size_t i = idx(wrap_x(x), y);
 		MatId m = mat_[i];
 		if (m == kEmpty || owner_[i] == me || region_[i] == me) return false;
+		if (owner_[i] != 0 && ignoring(v, owner_[i])) return false;
 		Phase ph = mats_[m].phase;
 		if (ph == Phase::Solid) return true;
 		// A hand can push a vessel into sand (scooping); a dropped one rests on it.
@@ -328,15 +360,8 @@ void wall_mass_props(const VesselShape &s, double density, double &m, double &mx
 
 int World::add_vessel(const VesselShape &shape, MatId wall_material, float x, float y) {
 	if (shape.w <= 0 || shape.h <= 0 || shape.px.empty() || wall_material >= mats_.size()) return -1;
-	int id = -1;
-	for (size_t k = 0; k < vessels_.size(); k++) {
-		if (!vessels_[k].alive) { id = int(k); break; }
-	}
-	if (id < 0) {
-		if (vessels_.size() >= 255) return -1;
-		vessels_.emplace_back();
-		id = int(vessels_.size()) - 1;
-	}
+	const int id = alloc_vessel_id();
+	if (id < 0) return -1;
 	if (phys_->table_size != mats_.size()) physics_on_materials_changed();
 	Vessel &v = vessels_[size_t(id)];
 	v = Vessel{};
@@ -349,9 +374,22 @@ int World::add_vessel(const VesselShape &shape, MatId wall_material, float x, fl
 	v.qx = 0.0f;
 	v.qy = vessel_feel.gravity;
 	region_grav_[id + 1] = RegionGravity{};
+	region_pressure_[id + 1] = 1.0f;
 	wall_shape_changed(id, v);
 	v.wall_lost = 0;
 	return id;
+}
+
+int World::alloc_vessel_id() {
+	for (size_t k = 0; k < vessels_.size(); k++)
+		if (!vessels_[k].alive) return int(k);
+	if (vessels_.size() >= 255) return -1;
+	vessels_.emplace_back();
+	return int(vessels_.size()) - 1;
+}
+
+bool World::ignoring(const Vessel &v, uint8_t owner) const {
+	return v.parent >= 0 && owner == uint8_t(v.parent + 1) && tick_ < v.ignore_until;
 }
 
 void World::unstamp_vessel(int id, Vessel &v) {
@@ -381,6 +419,10 @@ void World::remove_vessel(int id) {
 			v.pose.y + v.shape.radius + 2);
 	v = Vessel{};
 	region_grav_[id + 1] = RegionGravity{};
+	region_pressure_[id + 1] = 1.0f;
+	phys_->ignore_parent[size_t(id)] = -1;
+	for (Vessel &o : vessels_)
+		if (o.parent == id) o.parent = -1;
 }
 
 void World::clear_vessels() {
@@ -480,6 +522,13 @@ bool World::vessel_info(int id, VesselInfo &out) const {
 	out.damage = v.wall_pixels > 0 ? float(v.wall_lost) / float(v.wall_pixels) : 0.0f;
 	out.last_impact = v.last_impact;
 	out.max_impact = v.max_impact;
+	out.sealed = v.sealed;
+	out.pressure = v.pressure;
+	out.pocket = int(v.pocket.size());
+	out.stopper_rating = v.stopper_rating;
+	out.wall_rating = v.wall_rating;
+	out.stopper_material = v.stopper_mat;
+	out.parent = v.parent;
 	return true;
 }
 
@@ -670,6 +719,9 @@ void World::update_vessels() {
 	for (size_t k = 0; k < vessels_.size(); k++) {
 		if (vessels_[k].alive) settle_vessel_pose(int(k), vessels_[k]);
 	}
+
+	// 4. Pressure in sealed vessels; stoppers pop and walls burst.
+	update_pressures();
 }
 
 // The hand: steer the body so the grab point follows the target with limited
@@ -970,6 +1022,19 @@ void World::restamp_vessel(int id, Vessel &v) {
 	// 3. Rasterize the new pose and claim its cells.
 	std::vector<uint32_t> nw, nwl, ni;
 	raster_vessel(v, v.pose, &nw, &nwl, &ni);
+	// Never take over another vessel's wall cell (a stopper on its way out of
+	// a neck passes through it for a moment; see ignoring()).
+	{
+		size_t keep = 0;
+		for (size_t k = 0; k < nw.size(); k++) {
+			if (owner_[nw[k]] != 0 && owner_[nw[k]] != me) continue;
+			nw[keep] = nw[k];
+			nwl[keep] = nwl[k];
+			keep++;
+		}
+		nw.resize(keep);
+		nwl.resize(keep);
+	}
 	for (uint32_t i : ni) region_[i] = me;
 	for (uint32_t i : nw) {
 		owner_[i] = me;

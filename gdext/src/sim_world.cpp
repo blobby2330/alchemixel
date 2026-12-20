@@ -201,7 +201,23 @@ Dictionary SimWorld::get_vessel_info(int id) const {
 	d["damage"] = v.damage;
 	d["last_impact"] = v.last_impact;
 	d["max_impact"] = v.max_impact;
+	d["sealed"] = v.sealed;
+	d["pressure"] = v.pressure;
+	d["pocket"] = v.pocket;
+	d["stopper_rating"] = v.stopper_rating;
+	d["wall_rating"] = v.wall_rating;
+	d["stopper_material"] = v.stopper_material;
+	d["parent"] = v.parent;
 	return d;
+}
+
+int SimWorld::stopper_vessel(int id, int material, int thickness) {
+	if (!world_ || material < 0) return 0;
+	return world_->stopper_vessel(id, alx::MatId(material), thickness);
+}
+
+void SimWorld::blast(float x, float y, float strength, float radius) {
+	if (world_) world_->blast(x, y, strength, radius);
 }
 
 PackedInt32Array SimWorld::get_vessel_raster(int id) const {
@@ -377,6 +393,8 @@ void SimWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_vessel_target", "id", "x", "y", "angle"), &SimWorld::set_vessel_target);
 	ClassDB::bind_method(D_METHOD("release_vessel", "id"), &SimWorld::release_vessel);
 	ClassDB::bind_method(D_METHOD("get_vessel_info", "id"), &SimWorld::get_vessel_info);
+	ClassDB::bind_method(D_METHOD("stopper_vessel", "id", "material", "thickness"), &SimWorld::stopper_vessel, DEFVAL(3));
+	ClassDB::bind_method(D_METHOD("blast", "x", "y", "strength", "radius"), &SimWorld::blast);
 	ClassDB::bind_method(D_METHOD("get_vessel_ids"), &SimWorld::get_vessel_ids);
 	ClassDB::bind_method(D_METHOD("get_vessel_lost_cells"), &SimWorld::get_vessel_lost_cells);
 	ClassDB::bind_method(D_METHOD("get_vessel_raster", "id"), &SimWorld::get_vessel_raster);

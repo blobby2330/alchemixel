@@ -9,6 +9,7 @@ burn_duration = 200
 burn_temp = 500
 slick = 0.9
 corrosion_resistance = 0.8
+burst_pressure = 0.8
 colors = ["#d8c9a0", "#e3d5ad", "#ece0bb", "#f4ebcb"]
 grain = "blotches"
 top_highlight = 1

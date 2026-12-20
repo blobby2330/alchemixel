@@ -46,6 +46,12 @@ struct VesselShape {
 	// upright vessel, there is wall to its left, to its right and below it.
 	// Returns false (and fills error) if there are no wall pixels.
 	bool from_rgba(const uint8_t *rgba, int width, int height, std::string &error);
+
+	// For shapes built in code (px filled in, w and h set): finds the inside
+	// automatically if auto_inside (as from_rgba does for masks without blue)
+	// and computes the centroid, radius and inside count. False if there are
+	// no wall pixels.
+	bool finish(bool auto_inside);
 };
 
 // Feel tuning, all per sim tick (60 ticks per second) and in cells.
@@ -68,6 +74,11 @@ struct VesselFeel {
 	float angular_damping = 0.05f;    // per second, always on
 	float buoyancy = 1.0f;            // scales the lift liquids give (0 = vessels sink like stones)
 	float fluid_drag = 8.0f;          // per second of damping when fully submerged in a thin liquid
+	// Pressure in sealed vessels (see World's pressure notes in world.h).
+	float boil_shift = 15.0f;   // degrees C a liquid's boiling point (and a gas's condensing point) rises per atm of overpressure
+	float pop_speed = 2.5f;     // cells per tick a popped stopper leaves with at 1 atm of overpressure (grows with its square root)
+	float blast = 1.0f;         // scales how hard a pop or burst throws contents and nearby things
+	float burst_hole = 3.0f;    // radius in cells of the hole a burst blows in a wall
 };
 
 // A vessel type from vessels.toml: a name, a mask image and a wall material.
@@ -90,6 +101,7 @@ enum class WallLossCause : uint8_t {
 	Decay = 4, // a wall material with a lifetime ran out
 	Erase = 5, // edited away (erase brush, set_cell)
 	Other = 6,
+	Burst = 7, // overpressure blew it out
 };
 const char *wall_loss_cause_name(WallLossCause c);
 
@@ -128,6 +140,14 @@ struct VesselInfo {
 	float damage = 0;       // wall_lost / wall_pixels
 	float last_impact = 0;  // approach speed of the hardest hit in the last tick, cells/tick
 	float max_impact = 0;   // hardest hit since the vessel was made, cells/tick
+	// Pressure.
+	bool sealed = false;    // part of the inside is closed off from the outside air
+	float pressure = 1.0f;  // atm in the sealed part (1 = ambient; 1 when not sealed)
+	int pocket = 0;         // cells in the sealed part (gas, air, liquid and powder)
+	float stopper_rating = 0;  // overpressure the weakest stopper holds (0 = no stopper that can give)
+	float wall_rating = 0;     // overpressure the weakest wall around the pocket holds (0 = never bursts)
+	int stopper_material = 0;  // what the weakest stopper is made of (0 = none)
+	int parent = -1;        // a stopper that popped out of this vessel (or -1)
 };
 
 // ------------------------------------------------------------- rasterizing

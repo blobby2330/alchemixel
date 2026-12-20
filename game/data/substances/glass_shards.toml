@@ -1,0 +1,15 @@
+name = "glass_shards"
+id = 25
+phase = "powder"
+density = 2500
+conductivity = 0.15
+heat_capacity = 2
+melt_above = 900
+melt_into = "molten_glass"
+corrosion_resistance = 1
+colors = ["#7fb3c0cc", "#9dd0dccc", "#c4ecf2dd", "#e6fbffee"]
+grain = "speckle"
+sound = "glass"
+sound_pitch = 1.4
+sound_loudness = 0.4
+sound_roughness = 0.6

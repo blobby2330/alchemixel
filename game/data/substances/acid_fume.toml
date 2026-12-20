@@ -8,6 +8,7 @@ condense_below = 60
 condense_into = "acid"
 lifetime = 200
 decay_into = "empty"
+gas_expansion = 2
 colors = ["#a8e86a77", "#9adf5a66", "#b6f07a77", "#8fd65066"]
 sound = "hiss"
 sound_pitch = 1.2
