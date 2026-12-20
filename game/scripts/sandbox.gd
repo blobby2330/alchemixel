@@ -58,6 +58,7 @@ var held_vessel := -1
 var held_angle := 0.0
 var hover_vessel := -1
 var grab_stroke := false ## the current left press started on a vessel: do not paint
+var _ui_panel: Control
 
 
 func _ready() -> void:
@@ -101,6 +102,7 @@ func _build_ui() -> void:
 	add_child(overlay_layer)
 
 	var panel := PanelContainer.new()
+	_ui_panel = panel
 	panel.position = Vector2(8, 8)
 	panel.modulate = Color(1, 1, 1, 0.9)
 	add_child(panel)
@@ -128,8 +130,25 @@ func _build_ui() -> void:
 	help_label.add_theme_color_override("font_shadow_color", Color.BLACK)
 	help_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.75))
 	help_label.text = "LMB paint (or grab a vessel: drag to carry, wheel or Q/E to tilt)   RMB erase   Shift+LMB empty only   wheel brush   MMB pick (opens the designer)\n" \
-		+ "1-9 spawn vessel   Del remove vessel   A/D or arrows pan   W/S up/down   Space pause   . step   O overlay   R reload vessels   X reset   F2 designer"
+		+ "1-9 spawn vessel   Del remove vessel   A/D or arrows pan   W/S up/down   Space pause   . step   O overlay   R reload vessels   X reset   F2 designer   F9 record GIF"
 	add_child(help_label)
+
+
+## For the Devkit's GIF recording: the view on screen and its pixels per cell.
+func capture_rect() -> Rect2:
+	return Rect2(view_rect.global_position, view_rect.size)
+
+
+func capture_cell_px() -> int:
+	return pixel_scale
+
+
+## While recording, the panel and text lines step aside so the GIF shows the
+## world only (middle-click still picks a substance from the world).
+func set_recording(on: bool) -> void:
+	for c in [_ui_panel, info_label, status_label, help_label]:
+		if c:
+			c.visible = not on
 
 
 func _layout() -> void:

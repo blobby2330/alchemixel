@@ -53,6 +53,7 @@ var _last_wall_mat := -1
 var _mouse_lane := -1 ## which view the mouse is over: 0 = A, 1 = B, -1 = neither
 var _vessel_kind: Dictionary = {} ## vessel id -> [type name, wall material id], for save_as_scenario
 var show_loupe := true
+var recording := false ## hides the loupe while the Devkit records a GIF
 var _loupe: TextureRect
 var _loupe_tex: ImageTexture
 var _loupe_shader: ShaderMaterial
@@ -412,7 +413,7 @@ func _refresh_palette() -> void:
 
 ## The loupe: the cells around the mouse at 8x, in the bench's top-right corner.
 func _update_loupe() -> void:
-	var on := show_loupe and mouse_in_view()
+	var on := show_loupe and not recording and mouse_in_view()
 	_loupe.visible = on
 	if not on:
 		return
@@ -450,6 +451,15 @@ func _layout() -> void:
 	_view.position = origin + Vector2(0, LABEL_H)
 	_view_b.size = px
 	_view_b.position = origin + Vector2(0, 2 * LABEL_H + 6 + px.y)
+
+
+## The views on screen (A, or A and B with their labels), for recording.
+func capture_rect() -> Rect2:
+	var r := Rect2(_view.global_position, _view.size)
+	if sim_b != null:
+		r = r.merge(Rect2(_view_b.global_position, _view_b.size))
+		r = r.grow_side(SIDE_TOP, LABEL_H)
+	return r
 
 
 func _lane_sim() -> SimWorld:

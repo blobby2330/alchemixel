@@ -10,3 +10,6 @@ condense_below = 95
 condense_into = "water"
 condense_chance = 0.05
 colors = ["#d8dde288", "#cfd5db77", "#e2e6ea88", "#c8ced477"]
+sound = "hiss"
+sound_loudness = 0.3
+sound_roughness = 0.9

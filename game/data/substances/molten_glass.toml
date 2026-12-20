@@ -15,3 +15,5 @@ grain = "blotches"
 grain_sticks = "world"
 grain_scale = 8
 top_highlight = 1
+sound = "goo"
+sound_pitch = 0.6

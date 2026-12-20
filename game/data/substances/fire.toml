@@ -10,3 +10,5 @@ lifetime = 18
 decay_into = "smoke"
 glow = 1.0
 colors = ["#ffcf3a", "#ff9a1f", "#ffe36b", "#ff7a14"]
+sound = "crackle"
+sound_roughness = 0.9

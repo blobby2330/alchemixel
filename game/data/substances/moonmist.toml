@@ -9,3 +9,7 @@ condense_into = "moonwater"
 glow = 0.6
 essences = [0, 0, 160, 30]
 colors = ["#c9d1ff88", "#b9c3ff77", "#d6dcff88", "#adb8f777"]
+sound = "hiss"
+sound_pitch = 1.5
+sound_loudness = 0.15
+sound_roughness = 0.6

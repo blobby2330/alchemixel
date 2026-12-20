@@ -11,3 +11,5 @@ corrosion_resistance = 0.9
 colors = ["#c7a86c", "#ccae72", "#d6b97c", "#dfc287"]
 grain = "blotches"
 top_highlight = 1
+sound = "grains"
+sound_roughness = 0.8

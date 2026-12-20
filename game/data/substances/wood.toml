@@ -12,3 +12,5 @@ corrosion_resistance = 0.7
 colors = ["#6e4a2b", "#714c2c", "#7a5230", "#835936"]
 grain = "strata"
 grain_scale = 5
+sound = "wood"
+sound_roughness = 0.4

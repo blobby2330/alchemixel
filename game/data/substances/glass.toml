@@ -10,3 +10,6 @@ corrosion_resistance = 1
 colors = ["#86bdcb99", "#8fc7d499", "#9dd0dc99", "#a8d8e2aa"]
 top_highlight = 1
 edge_darken = 1
+sound = "glass"
+sound_loudness = 0.6
+sound_roughness = 0.1

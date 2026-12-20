@@ -9,3 +9,7 @@ condense_into = "acid"
 lifetime = 200
 decay_into = "empty"
 colors = ["#a8e86a77", "#9adf5a66", "#b6f07a77", "#8fd65066"]
+sound = "hiss"
+sound_pitch = 1.2
+sound_loudness = 0.2
+sound_roughness = 0.9

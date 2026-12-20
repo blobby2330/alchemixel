@@ -7,3 +7,7 @@ wet_clumping = 0.5
 colors = ["#dcd6ce", "#e4dfd8", "#eeeae4", "#f6f3ee"]
 sparkle = 0.5
 top_highlight = 1
+sound = "grains"
+sound_pitch = 1.4
+sound_loudness = 0.4
+sound_roughness = 0.7

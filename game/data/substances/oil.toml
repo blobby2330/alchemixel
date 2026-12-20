@@ -11,3 +11,6 @@ burn_into = "smoke"
 burn_duration = 60
 burn_temp = 800
 colors = ["#5c4a1e", "#66532a", "#524219", "#6d5830"]
+sound = "goo"
+sound_pitch = 1.3
+sound_loudness = 0.4

@@ -17,3 +17,7 @@ grain_sticks = "world"
 top_highlight = 1
 bubbles = 0.4
 glow_color = "#ff9a40"
+sound = "goo"
+sound_pitch = 0.5
+sound_loudness = 0.8
+sound_roughness = 0.7
