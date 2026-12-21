@@ -32,6 +32,10 @@ const CHUNK_STAMP := 2 ## G or a click in the palette: click in the world to pla
 const LOUPE_PX := 216 ## the magnifier's size on screen
 const LOUPE_ZOOMS := [2, 3, 4, 6, 8, 12] ## magnification over the view's own scale
 const PALETTE_W := 196
+## Preloaded rather than found by class_name: a script new to the project is
+## missing from Godot's class cache until the editor has rescanned, and the
+## sandbox would fail to load until then.
+const HotbarScript := preload("res://scripts/hotbar.gd")
 
 var sim: SimWorld
 var view_tex: ImageTexture
@@ -73,7 +77,7 @@ var grab_stroke := false ## the current left press started on a vessel: do not p
 var held_sticky := false ## taken out of the hotbar: held without a button until the next click
 var tilt_drag_x := NAN ## RMB drag while holding tilts: the mouse x where the drag was last seen
 var body_names := {} ## body id -> object name (for hotbar slots)
-var hotbar: Hotbar
+var hotbar: HotbarScript
 var event_cursor := 0 ## sim event reader (pops, bursts, blasts)
 var flashes: Array = [] ## [{pos: Vector2, age: float, size: float, color: Color}] for pops and bursts
 var _ui_panel: Control
@@ -206,7 +210,7 @@ func _build_ui() -> void:
 
 	_build_palette()
 
-	hotbar = Hotbar.new()
+	hotbar = HotbarScript.new()
 	hotbar.sim = sim
 	hotbar.color_of = _mat_color
 	hotbar.slot_clicked.connect(_on_slot_clicked)
@@ -864,7 +868,7 @@ func _unhandled_input(event: InputEvent) -> void:
 					if k >= KEY_1 and k <= KEY_9 and _mouse_in_view() and k - KEY_1 < palette_objects.size():
 						var m := _mouse_world()
 						spawn_object(palette_objects[k - KEY_1], m.x, m.y)
-				elif k >= KEY_1 and k < KEY_1 + Hotbar.SLOTS:
+				elif k >= KEY_1 and k < KEY_1 + HotbarScript.SLOTS:
 					if held_vessel >= 0:
 						_stow_held(k - KEY_1)
 					else:
