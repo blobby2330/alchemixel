@@ -12,6 +12,7 @@
 #include <godot_cpp/variant/packed_int32_array.hpp>
 #include <godot_cpp/variant/array.hpp>
 
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -70,9 +71,25 @@ public:
 	//  mass, com (Vector2), submerged, wall_pixels, wall_lost, damage,
 	//  last_impact, max_impact, sealed, pressure (atm), pocket (cells),
 	//  stopper_rating, wall_rating (atm of overpressure; 0 = never gives),
-	//  stopper_material, parent, outside_pressure (atm of the air around it)};
+	//  stopper_material, parent, outside_pressure (atm of the air around it),
+	//  agitation (how hard it is being shaken: ~1 brisk), swing (radians),
+	//  fizz (gas shaken loose in it, cells of air), push (0..1.5: how hard the
+	//  hand presses it on), grinding (pixels it ground or squeezed last tick)};
 	//  empty if no such vessel.
 	Dictionary get_vessel_info(int id) const;
+	// ---- the hotbar: bodies taken out of the world whole
+	// Takes the body out of the world with its contents and keeps it here.
+	// Returns a token for it (>= 1), or 0 if there is no such body.
+	int stow_vessel(int id);
+	// Puts a stowed body back, upright, its wall centroid at (x, y) (moved up
+	// until it fits). The token is used up. Returns the new id, or -1.
+	int unstow_vessel(int token, float x, float y);
+	// {w, h, pixels (PackedInt32Array, w * h material ids: walls and the
+	// contents where they sit, 0 = nothing), mass, contents (cells),
+	// material (the wall's substance id), damage}; empty for an unknown token.
+	Dictionary get_stowed_info(int token) const;
+	// Throws a stowed body away.
+	void forget_stowed(int token);
 	// Plugs the vessel's mouth with `thickness` rows of material (a cork).
 	// Returns the cells placed.
 	int stopper_vessel(int id, int material, int thickness);
@@ -148,6 +165,8 @@ private:
 	alx::VesselFeel feel_;
 	alx::AirFeel air_feel_;
 	std::vector<alx::VesselTypeDef> vessel_types_;
+	std::map<int, alx::StowedBody> stowed_;
+	int next_stow_ = 1;
 };
 
 } // namespace godot

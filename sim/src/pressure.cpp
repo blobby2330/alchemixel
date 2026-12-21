@@ -174,6 +174,7 @@ void World::update_pressure(int id, Vessel &v) {
 			room++;
 		}
 	}
+	gas += double(v.fizz); // shaken out of fizzy liquids (update_fizz)
 	v.sealed = true;
 	v.pressure = room > 0 ? float(std::min(gas / room, 100.0)) : 1.0f;
 	region_pressure_[me] = v.pressure;

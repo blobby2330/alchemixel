@@ -1,0 +1,16 @@
+name = "glass_dust"
+id = 28
+phase = "powder"
+density = 1400
+hardness = 5
+conductivity = 0.2
+heat_capacity = 2
+melt_above = 900
+melt_into = "molten_glass"
+corrosion_resistance = 0.95
+colors = ["#cfe3e8", "#e2f1f4", "#b9d2d8", "#f2fbfc"]
+grain = "speckle"
+sparkle = 0.5
+sound = "grains"
+sound_pitch = 1.6
+sound_roughness = 0.4

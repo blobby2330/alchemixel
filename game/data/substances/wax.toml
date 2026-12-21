@@ -2,6 +2,7 @@ name = "wax"
 id = 23
 phase = "solid"
 density = 900
+hardness = 1
 conductivity = 0.05
 heat_capacity = 3
 ignite_above = 250

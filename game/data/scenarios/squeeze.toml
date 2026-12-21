@@ -1,0 +1,28 @@
+name = "Squeeze"
+order = 10
+description = "A lump of it in a wooden press tub, and a heavy press block screwed down on it: the juice it squeezes into and what it leaves behind (Tools card). Glass under the block cracks."
+image = "tools_floor.png"
+
+[legend]
+"#808080" = "stone"
+
+[[object]]
+name = "press tub"
+x = 128
+y = 112
+
+[[lump]]
+substance = "slot_a"
+x = 128
+y = 104
+w = 18
+h = 7
+
+[[hand]]
+name = "press block"
+x = 128
+y = 60
+motion = "press"
+depth = 10
+period = 180
+start = 60

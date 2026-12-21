@@ -263,7 +263,56 @@ Dictionary SimWorld::get_vessel_info(int id) const {
 	d["wall_rating"] = v.wall_rating;
 	d["stopper_material"] = v.stopper_material;
 	d["parent"] = v.parent;
+	d["agitation"] = v.agitation;
+	d["swing"] = v.swing;
+	d["fizz"] = v.fizz;
+	d["push"] = v.push;
+	d["grinding"] = v.grinding;
 	return d;
+}
+
+int SimWorld::stow_vessel(int id) {
+	if (!world_) return 0;
+	alx::StowedBody b;
+	if (!world_->stow_vessel(id, b)) return 0;
+	const int token = next_stow_++;
+	stowed_[token] = std::move(b);
+	return token;
+}
+
+int SimWorld::unstow_vessel(int token, float x, float y) {
+	auto it = stowed_.find(token);
+	if (!world_ || it == stowed_.end()) return -1;
+	const int id = world_->unstow_vessel(it->second, x, y);
+	if (id >= 0) stowed_.erase(it);
+	return id;
+}
+
+Dictionary SimWorld::get_stowed_info(int token) const {
+	Dictionary d;
+	auto it = stowed_.find(token);
+	if (it == stowed_.end()) return d;
+	const alx::StowedBody &b = it->second;
+	const alx::VesselShape &s = b.shape;
+	PackedInt32Array px;
+	px.resize(int64_t(s.w) * s.h);
+	for (int i = 0; i < s.w * s.h; i++) px.set(i, s.px[size_t(i)] == alx::kVesselWall ? int(s.mat.empty() ? b.wall_mat : s.mat[size_t(i)]) : 0);
+	for (const alx::StowedCell &c : b.contents) {
+		const int x = int(c.lx), y = int(c.ly);
+		if (x >= 0 && y >= 0 && x < s.w && y < s.h && px[int64_t(y) * s.w + x] == 0) px.set(int64_t(y) * s.w + x, c.mat);
+	}
+	d["w"] = s.w;
+	d["h"] = s.h;
+	d["pixels"] = px;
+	d["mass"] = b.mass;
+	d["contents"] = int(b.contents.size());
+	d["material"] = int(b.wall_mat);
+	d["damage"] = b.wall_pixels > 0 ? float(b.wall_lost) / float(b.wall_pixels) : 0.0f;
+	return d;
+}
+
+void SimWorld::forget_stowed(int token) {
+	stowed_.erase(token);
 }
 
 int SimWorld::stopper_vessel(int id, int material, int thickness) {
@@ -504,6 +553,10 @@ void SimWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_vessel_target", "id", "x", "y", "angle"), &SimWorld::set_vessel_target);
 	ClassDB::bind_method(D_METHOD("release_vessel", "id"), &SimWorld::release_vessel);
 	ClassDB::bind_method(D_METHOD("get_vessel_info", "id"), &SimWorld::get_vessel_info);
+	ClassDB::bind_method(D_METHOD("stow_vessel", "id"), &SimWorld::stow_vessel);
+	ClassDB::bind_method(D_METHOD("unstow_vessel", "token", "x", "y"), &SimWorld::unstow_vessel);
+	ClassDB::bind_method(D_METHOD("get_stowed_info", "token"), &SimWorld::get_stowed_info);
+	ClassDB::bind_method(D_METHOD("forget_stowed", "token"), &SimWorld::forget_stowed);
 	ClassDB::bind_method(D_METHOD("stopper_vessel", "id", "material", "thickness"), &SimWorld::stopper_vessel, DEFVAL(3));
 	ClassDB::bind_method(D_METHOD("blast", "x", "y", "strength", "radius"), &SimWorld::blast);
 	ClassDB::bind_method(D_METHOD("add_chunk", "cells", "vx", "vy"), &SimWorld::add_chunk, DEFVAL(0.0f), DEFVAL(0.0f));

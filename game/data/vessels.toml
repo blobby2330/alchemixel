@@ -24,6 +24,20 @@ slosh_gain = 1.0       # how much the vessel's acceleration tips its contents
 slosh_freq = 1.0       # multiplies the slosh frequency (natural one from width)
 slosh_damping = 0.2    # 0..1. Lower = contents keep sloshing longer
 throw_scale = 1.0      # how much of the hand's velocity a released vessel keeps
+# The hand. Up to hand_mass (in cells of water; glass weighs 2.5 a pixel, so an
+# empty 16 x 22 beaker is ~280) a body follows at full max_speed / max_accel;
+# heavier ones are slower to start, stop and turn (square root of the ratio).
+hand_mass = 300.0
+swing = 0.2            # how far jerking the hand swings a body held off-centre (0 = rigid wrist)
+swing_spring = 0.03    # how quickly the wrist straightens it again
+swing_damping = 0.35   # 0..1, lower = it keeps swinging longer
+max_swing = 25.0       # degrees either way
+# Shaking (jiggle the mouse while holding): a brisk shake is ~1 agitation.
+# Above shake_threshold it loosens clumped powders and sticky liquids inside,
+# and in a sealed vessel shakes gas out of liquids with `fizz` (a substance
+# field, Pressure card), fizz_rate fast.
+shake_threshold = 0.4
+fizz_rate = 0.02
 # Rigid bodies (Box2D). Mass comes from the wall material and whatever is
 # inside, so a full beaker is heavier and tips by where its contents sit.
 friction = 0.6            # against the bench and each other
@@ -32,6 +46,17 @@ rolling_resistance = 0.02 # how quickly round flasks stop rolling, 0..1
 angular_damping = 0.05    # per second
 buoyancy = 1.0            # lift from liquids (0 = everything sinks)
 fluid_drag = 8.0          # per second, when fully under a thin liquid (thicker ones drag more)
+
+# Tools: anything held works what it rubs and presses against, if it is at
+# least as hard (substance fields on the Tools card: hardness, grinds into,
+# squeezes into, leaves behind). A stone pestle grinds rock to grit, crumbles
+# salt lumps and grinds glass shards to dust; a press block squeezes herbs.
+# The push is how far the hand is ahead of the grab point (0..1.5).
+[tools]
+grind_rate = 0.1       # how fast rubbing and pressing wear things down
+squeeze_rate = 0.06    # how fast pressing squeezes juice out
+crush_press = 1.2      # push at which a tool at least as hard cracks glass under it
+push_reach = 8.0       # cells the hand must be ahead of the grab point for a push of 1
 
 # Pressure in sealed vessels (a stopper in the neck, or a closed shape). How
 # much a gas presses is its gas_expansion and how much a stopper or wall holds

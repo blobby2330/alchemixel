@@ -139,6 +139,14 @@ public:
 	// Where the held vessel's grab point should go, and its target angle (radians).
 	void set_vessel_target(int id, float wx, float wy, float angle);
 	void release_vessel(int id);
+	// Takes the body out of the world whole, contents and all (into the
+	// player's hotbar). Contents that are not inside it (spilt) stay behind.
+	// False (and nothing changes) if there is no such body.
+	bool stow_vessel(int id, StowedBody &out);
+	// Puts a stowed body back upright with its wall centroid at (x, y) (moved
+	// up until it fits, as add_vessel), its contents inside it. Returns the id
+	// or -1.
+	int unstow_vessel(const StowedBody &b, float x, float y);
 	bool vessel_info(int id, VesselInfo &out) const;
 	std::vector<int> vessel_ids() const;
 	// Cells of material m inside the vessel right now (kNoMat = any non-empty).
@@ -216,6 +224,19 @@ public:
 	// per tick), and 255 where air can flow (0 where it cannot).
 	void write_air_data(int x0, int y0, int w, int h, uint8_t *out) const;
 
+	// ---------------------------------------------------------- tools
+	// Anything held is a tool. Each tick a held body works the cells next to
+	// its walls: pixels of other bodies, and loose powders. How hard it works
+	// them is how fast it rubs past them (relative speed) plus how hard the
+	// hand pushes it on (VesselInfo::push: how far the hand is ahead of the
+	// grab point, because something is in the way). Only what is no harder
+	// than the tool's own surface gives: a stone pestle grinds rock to grit
+	// (the substance's grind_into), crumbles salt lumps, grinds glass shards
+	// to dust and squeezes juice out of herbs (squeeze_into, squeeze_left);
+	// pressed hard on glass (crush_press), it cracks it. A wooden spoon only
+	// crumbles softer things, and a brush (bristles of hardness ~1) just
+	// sweeps. Grind and Squeeze events report the work for sound.
+
 	// ---------------------------------------------------------- events
 	// Things that happened, for sound and cosmetic effects. See events.h.
 	const EventRing &events() const { return events_; }
@@ -260,6 +281,10 @@ private:
 		double hist_x[2] = { 0, 0 }, hist_y[2] = { 0, 0 };
 		int hist_n = 0;
 		float qx = 0, qy = 0, qvx = 0, qvy = 0; // apparent gravity and its rate (slosh spring)
+		double swing_a = 0, swing_w = 0; // hand swing off the target angle (radians, per tick)
+		float agitation = 0;             // smoothed shaking (see VesselFeel)
+		float fizz = 0;                  // gas shaken out of fizzy contents (air cells)
+		float push = 0, grinding = 0;    // tool work (tools.cpp)
 		bool sloshing = false;
 		std::vector<float> wall_temp;       // per mask pixel
 		std::vector<uint32_t> wall_cells;   // world cell indices stamped as walls
@@ -290,6 +315,7 @@ private:
 	struct RegionGravity {
 		bool active = false;
 		float gx = 0, gy = 0;
+		float loosen = 0; // 0..1: shaking loosens clumps and sticky cells inside by this much
 	};
 
 	// A lifted cell: everything that moves with it.
@@ -350,6 +376,7 @@ private:
 	void drive_held_vessel(Vessel &v);
 	void settle_vessel_pose(int id, Vessel &v); // verify Box2D's pose against the grid, restamp, slosh
 	void update_slosh(int id, Vessel &v);
+	void update_fizz(int id, Vessel &v); // shaking a sealed vessel releases gas from fizzy liquids
 	bool vessel_blocked(int id, const Vessel &v, const Pose &p) const;
 	void compute_vessel_loads(int id, Vessel &v);
 	void apply_vessel_loads(Vessel &v);
@@ -361,6 +388,10 @@ private:
 	}
 	bool ignoring(const Vessel &v, uint8_t owner) const; // v passes through that vessel's walls for now
 	void set_group(int id, Vessel &v, int group, uint64_t until);
+
+	// Tools (tools.cpp)
+	void update_tools();
+	void work_with_tool(int id, Vessel &v, std::vector<std::pair<int, std::pair<float, float>>> &crush);
 
 	// Breaking (glass.cpp)
 	void update_breakage();

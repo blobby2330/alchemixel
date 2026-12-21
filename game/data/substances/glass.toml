@@ -2,6 +2,7 @@ name = "glass"
 id = 3
 phase = "solid"
 density = 2500
+hardness = 5
 conductivity = 0.15
 heat_capacity = 2
 melt_above = 900

@@ -7,6 +7,7 @@ conductivity = 0.3
 heat_capacity = 3
 boil_above = 90
 boil_into = "moonmist"
+fizz = 0.5
 glow = 0.7
 essences = [0, 0, 200, 40]
 colors = ["#9eaaf5", "#a9b6ff", "#b8c4ff", "#c8d2ff"]

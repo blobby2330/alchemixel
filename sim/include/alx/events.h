@@ -27,6 +27,8 @@ enum class SimEventType : uint16_t {
 	VesselShatter = 8,   // broke into shards; cause = WallLossCause (burst or impact), value = impact speed or overpressure, data = shard bodies made
 	AirPuff = 9,         // gas let out into the open air (a pop, a burst, a bang); value = atm x air cells, data = cause (AirPuffCause)
 	VesselImplode = 10,  // the air outside crushed a sealed vessel; value = how much stronger outside was (atm), data = wall material id
+	Grind = 11,          // a held tool wore pixels down this tick; vessel = the tool, value = pixels, data = material ground (the last one)
+	Squeeze = 12,        // a held tool squeezed liquid out this tick; vessel = the tool, value = cells, data = liquid material id
 };
 enum class AirPuffCause : uint32_t {
 	Pop = 1,       // a stopper popped

@@ -166,12 +166,18 @@ bool parse_material(const toml::table &t, Material &m, std::string &error) {
 	m.gas_expansion = std::clamp(m.gas_expansion, 0.0f, 100.0f);
 	get_f(t, "burst_pressure", m.burst_pressure);
 	m.burst_pressure = std::clamp(m.burst_pressure, 0.0f, 1000.0f);
+	unit("fizz", m.fizz);
 	get_f(t, "explosive", m.explosive);
 	m.explosive = std::clamp(m.explosive, 0.0f, 100.0f);
 	get(t, "shatter_into", m.shatter_name);
 	get_f(t, "shatter_speed", m.shatter_speed);
 	m.shatter_speed = std::clamp(m.shatter_speed, 0.0f, 100.0f);
 	unit("sag", m.sag);
+	get_f(t, "hardness", m.hardness);
+	m.hardness = std::clamp(m.hardness, 0.0f, 10.0f);
+	get(t, "grind_into", m.grind_name);
+	get(t, "squeeze_into", m.squeeze_name);
+	get(t, "squeeze_left", m.squeeze_left_name);
 
 	int64_t life = 0; get(t, "lifetime", life); m.lifetime = int(std::clamp<int64_t>(life, 0, 255));
 	get(t, "decay_into", m.decay_name);
@@ -223,7 +229,8 @@ bool MaterialTable::finish(const void *reactions_arr, std::string &error) {
 				!resolve(m, m.freeze_name, m.freeze_into) || !resolve(m, m.condense_name, m.condense_into) ||
 				!resolve(m, m.burn_name, m.burn_into) || !resolve(m, m.decay_name, m.decay_into) ||
 				!resolve(m, m.spent_name, m.spent_into) || !resolve(m, m.corroded_name, m.corroded_into) ||
-				!resolve(m, m.shatter_name, m.shatter_into)) {
+				!resolve(m, m.shatter_name, m.shatter_into) || !resolve(m, m.grind_name, m.grind_into) ||
+				!resolve(m, m.squeeze_name, m.squeeze_into) || !resolve(m, m.squeeze_left_name, m.squeeze_left)) {
 			return false;
 		}
 		if (m.flammable() && m.burn_into == kNoMat) m.burn_into = kEmpty;
