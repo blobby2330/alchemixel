@@ -11,13 +11,14 @@ extends Control
 signal slot_clicked(slot: int)
 
 const SLOTS := 8
-const MAX_SIZE := 48 ## cells: bodies longer than this on either side do not fit in a slot
+const MAX_SIZE := 128 ## cells: bodies longer than this on either side do not fit in a slot (a ladle is 65)
 const SLOT_CELLS := 20 ## a slot's size in world cells, so icons show at the world's scale or smaller
 
 var sim: SimWorld
 var color_of: Callable ## material id -> Color, for icons
 var cell_px := 3 ## screen pixels per cell (follows the view)
 var selected := -1 ## the slot last used (highlighted)
+var _refused := {} ## slot -> seconds left of a red flash (a body that would not go in)
 var _slots: Array = [] ## per slot: {} or {token, name, icon (ImageTexture), info}
 
 
@@ -152,6 +153,8 @@ func _draw() -> void:
 	for i in SLOTS:
 		var r := Rect2(Vector2(4 + i * (s + 4), 4), Vector2(s, s))
 		draw_rect(r, Color(0.12, 0.1, 0.09, 0.8), true)
+		if _refused.has(i):
+			draw_rect(r, Color(1, 0.2, 0.15, 0.5 * _refused[i] / 0.6), true)
 		var edge := Color(1, 0.85, 0.45, 0.9) if i == selected else (Color(1, 1, 1, 0.6) if i == hover else Color(1, 1, 1, 0.25))
 		draw_rect(r, edge, false, 1.0)
 		if not _slots[i].is_empty():
@@ -167,8 +170,18 @@ func _draw() -> void:
 	if hover >= 0 and not _slots[hover].is_empty():
 		var info: Dictionary = _slots[hover].info
 		var tip := "%s  (%d cells inside)" % [_slots[hover].name, info.contents]
-		draw_string(font, Vector2(4, -6), tip, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(1, 1, 1, 0.85))
+		draw_string(font, Vector2(4, s + 22), tip, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(1, 1, 1, 0.85))
 
 
-func _process(_delta: float) -> void:
+## A short red flash on a slot (something could not go in or come out).
+func flash_refused(slot: int) -> void:
+	if slot >= 0 and slot < SLOTS:
+		_refused[slot] = 0.6
+
+
+func _process(delta: float) -> void:
+	for k in _refused.keys():
+		_refused[k] -= delta
+		if _refused[k] <= 0.0:
+			_refused.erase(k)
 	queue_redraw() # hover highlight
