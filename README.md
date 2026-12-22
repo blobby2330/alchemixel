@@ -70,7 +70,7 @@ game (not the editor) and build again.
 | Mouse wheel / Q, E / right drag while holding | Tilt the held body (pour) |
 | Jiggle the mouse while holding | Shake it: loosens clumped powders and sticky liquids inside, and fizzy liquids (`fizz`) build pressure in a corked vessel |
 | Work something with a held tool | Anything held grinds, squeezes or cracks what it rubs and presses against, if it is at least as hard (Tools card in the designer). Tools palette: mortar and pestle (rock to grit, salt lumps to salt, glass shards to dust), press block and tub (herbs to juice and pulp), brush (sweeps powder) |
-| 1 to 8 while holding, or let go over a slot | Put the held body in that hotbar slot, contents and all (if the slot is taken, the two swap) |
+| 1 to 8 (number row or keypad) while holding or pointing at a body, or let go over a slot | Put that body in the hotbar slot (the row at the top of the view), contents and all. If the slot is taken, the two swap. A slot flashes red when something can't go in or come out (the reason shows in the status line) |
 | 1 to 8, or click a slot, with an empty hand | Take that slot's body out into the hand; it stays held until the next click (click to set it down, or press and drag to carry on) |
 | Palette (right) | Click an object, then click in the world to place it; Q / E turn it, the wheel or G / Shift+G picks the next, Esc stops. Double-click (or Edit) opens it in the object editor. A red badge means a substance it uses was deleted (it cannot be placed until replaced), amber that one was renamed or changed phase |
 | Shift+1 to 9 | Place one of the first nine objects in the palette's category at the mouse |

@@ -244,7 +244,7 @@ func _build_ui() -> void:
 	help_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.75))
 	help_label.add_theme_font_size_override("font_size", 12)
 	help_label.text = "LMB paint or grab a body (wheel, Q/E or RMB drag tilts it; jiggle to shake; let go mid-swing to throw)   RMB erase   MMB pick   wheel brush size   Shift+drag straight   T round/square   N only empty   M magnifier (Ctrl+wheel)\n" \
-		+ "Hotbar: 1-8 stow the held body (or drop it on a slot); 1-8 or a click on a slot takes it out into the hand, click to set it down\n" \
+		+ "Hotbar (top): 1-8 stow the held body or the one under the mouse (or drop it on a slot); 1-8 or a click on a slot takes it out into the hand, click to set it down\n" \
 		+ "Palette: click an object, click to place (Q/E turn, wheel next, Esc stop)   Shift+1-9 place at mouse   P fold palette   Ctrl+E open the body under the mouse in the editor\n" \
 		+ "B draw a chunk (release LMB drops it; Ctrl keeps adding)   L loosen a solid   C cork (Shift+C stone stopper)   Del remove body\n" \
 		+ "[bellows] tool: press LMB at the nozzle and drag to aim and blow, RMB a puff of pressure   O cycles overlays (temperature, chunks, air)\n" \
@@ -306,12 +306,14 @@ func _layout() -> void:
 	help_label.reset_size()
 	help_label.position = Vector2(196, win.y - help_label.get_combined_minimum_size().y - 4)
 	status_label.position = Vector2(196, help_label.position.y - 24)
-	# The hotbar: centred over the view, just above the status line.
+	# The hotbar: centred at the top of the view, under the Devkit's
+	# workspace tabs (things on the floor stay in sight).
 	hotbar.cell_px = pixel_scale
 	hotbar.update_minimum_size()
 	hotbar.reset_size()
 	var hb := hotbar.get_combined_minimum_size()
-	hotbar.position = Vector2(view_origin.x + (size_px.x - hb.x) * 0.5, status_label.position.y - hb.y - 22).floor()
+	hotbar.position = Vector2(view_origin.x + (size_px.x - hb.x) * 0.5, maxf(view_origin.y, 0.0) + 44.0).floor()
+	info_label.position = Vector2(196, hotbar.position.y + hb.y + 24) # under the hotbar and its hover label
 
 
 ## The library has already pushed itself into the world: refresh the look
@@ -614,6 +616,34 @@ func _handle_vessel(delta: float) -> void:
 		hover_vessel = sim.vessel_at(c.x, c.y)
 
 
+## The hotbar slot for a key (1 to 8 on the number row or the keypad), or -1.
+func _hotbar_key(k: int) -> int:
+	if k >= KEY_1 and k < KEY_1 + HotbarScript.SLOTS:
+		return k - KEY_1
+	if k >= KEY_KP_1 and k < KEY_KP_1 + HotbarScript.SLOTS:
+		return k - KEY_KP_1
+	return -1
+
+
+## A hotbar key: stows what the hand holds, or else the body under the mouse;
+## with nothing to stow, takes the slot's body out into the hand.
+func _on_hotbar_key(slot: int) -> void:
+	if held_vessel < 0 and hover_vessel >= 0:
+		var v := sim.get_vessel_info(hover_vessel)
+		if not v.is_empty():
+			var m := _mouse_world()
+			sim.grab_vessel(hover_vessel, m.x, m.y)
+			held_vessel = hover_vessel
+			held_angle = float(v.angle)
+	if held_vessel >= 0:
+		_stow_held(slot)
+	elif hotbar.is_empty(slot):
+		chunk_note = "slot %d is empty: hold or point at a body and press %d to put it there" % [slot + 1, slot + 1]
+		hotbar.flash_refused(slot)
+	else:
+		_take_from_slot(slot)
+
+
 ## Puts the held body into a hotbar slot. If the slot is taken, the two
 ## swap: what was in it comes out into the hand.
 func _stow_held(slot: int) -> void:
@@ -621,6 +651,7 @@ func _stow_held(slot: int) -> void:
 	var why := hotbar.refuse_reason(id)
 	if why != "":
 		chunk_note = why
+		hotbar.flash_refused(slot)
 		sim.release_vessel(id)
 		held_vessel = -1
 		held_sticky = false
@@ -635,12 +666,14 @@ func _stow_held(slot: int) -> void:
 			body_names.erase(id)
 		else:
 			chunk_note = "could not stow %s" % name
+			hotbar.flash_refused(slot)
 		return
 	# Taken: the two swap, and what was in the slot comes out into the hand.
 	var other_name := hotbar.slot_name(slot)
 	var out := hotbar.swap(slot, id, name, float(g.x), float(g.y))
 	if out < 0:
 		chunk_note = "no room to take %s out here" % other_name
+		hotbar.flash_refused(slot)
 		return
 	body_names.erase(id)
 	body_names[out] = other_name
@@ -662,6 +695,7 @@ func _take_from_slot(slot: int) -> void:
 	var id := hotbar.take(slot, m.x, m.y)
 	if id < 0:
 		chunk_note = "no room to take %s out here" % name
+		hotbar.flash_refused(slot)
 		return
 	body_names[id] = name
 	_hold_sticky(id)
@@ -868,11 +902,10 @@ func _unhandled_input(event: InputEvent) -> void:
 					if k >= KEY_1 and k <= KEY_9 and _mouse_in_view() and k - KEY_1 < palette_objects.size():
 						var m := _mouse_world()
 						spawn_object(palette_objects[k - KEY_1], m.x, m.y)
-				elif k >= KEY_1 and k < KEY_1 + HotbarScript.SLOTS:
-					if held_vessel >= 0:
-						_stow_held(k - KEY_1)
-					else:
-						_take_from_slot(k - KEY_1)
+				else:
+					var slot := _hotbar_key(k)
+					if slot >= 0:
+						_on_hotbar_key(slot)
 
 
 ## Middle click: take the substance under the mouse into the brush and open
