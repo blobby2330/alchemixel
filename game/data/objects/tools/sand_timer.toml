@@ -1,0 +1,69 @@
+# An object for the sandbox's palette, made in the object editor (Devkit F3).
+# Each character of rows is one cell: "." is nothing, "~" is inside (vessels
+# only: leave it out and the inside is found automatically), anything else
+# is a substance from [legend]. The id finds a renamed substance again.
+name = "Sand Timer"
+kind = "vessel"
+rows = [
+	"wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
+	".wwwwwwwwwwwwwwwwwwwwwwwwwwwwww.",
+	"..www.gggggggggggggggggggg.www..",
+	"..www.gggggggggggggggggggg.www..",
+	"..www.gg................gg.www..",
+	"...w..gg.ssssssssssssss.gg..w...",
+	"...w..gg.ssssssssssssss.gg..w...",
+	"...w..gg.ssssssssssssss.gg..w...",
+	"...w..gg.ssssssssssssss.gg..w...",
+	"...w..gg.ssssssssssssss.gg..w...",
+	"...w..gg.ssssssssssssss.gg..w...",
+	"...w..gg.ssssssssssssss.gg..w...",
+	"...w..gg.ssssssssssssss.gg..w...",
+	"...w..gg.ssssssssssssss.gg..w...",
+	"...w..gg...ssssssssss...gg..w...",
+	"...w..ggg....ssssss....ggg..w...",
+	"...w...gg......ss......gg...w...",
+	"...w....gg............gg....w...",
+	"...w....gg............gg....w...",
+	"...w.....gg..........gg.....w...",
+	"...w.....gg..........gg.....w...",
+	"...w......gg........gg......w...",
+	"...w......gg........gg......w...",
+	"...w.......gg......gg.......w...",
+	"...w.......gg......gg.......w...",
+	"...w........gg....gg........w...",
+	"...w........gg....gg........w...",
+	"...w.........gg..gg.........w...",
+	"...w.........gg..gg.........w...",
+	"...w.........gg..gg.........w...",
+	"...w........gg....gg........w...",
+	"...w........gg....gg........w...",
+	"...w.......gg......gg.......w...",
+	"...w.......gg......gg.......w...",
+	"...w......gg........gg......w...",
+	"...w......gg........gg......w...",
+	"...w.....gg..........gg.....w...",
+	"...w.....gg..........gg.....w...",
+	"...w....gg............gg....w...",
+	"...w....gg............gg....w...",
+	"...w...gg..............gg...w...",
+	"...w..ggg..............ggg..w...",
+	"...w..gg................gg..w...",
+	"...w..gg................gg..w...",
+	"...w..gg................gg..w...",
+	"...w..gg................gg..w...",
+	"...w..gg................gg..w...",
+	"...w..gg................gg..w...",
+	"...w..gg................gg..w...",
+	"...w..gg................gg..w...",
+	"...w..gg................gg..w...",
+	"..www.gg................gg.www..",
+	"..www.gggggggggggggggggggg.www..",
+	"..www.gggggggggggggggggggg.www..",
+	".wwwwwwwwwwwwwwwwwwwwwwwwwwwwww.",
+	"wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
+]
+
+[legend]
+g = { substance = "glass", id = 3 }
+s = { substance = "sand", id = 5 }
+w = { substance = "wood", id = 2 }
