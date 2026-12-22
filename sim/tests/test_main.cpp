@@ -172,12 +172,27 @@ static std::vector<int> census(const World &w, MatId wall) {
 	return n;
 }
 
+// A w x h block of material m with its top-left cell at (x, y), for add_chunk.
+static std::vector<World::ChunkCell> rect_cells(int x, int y, int w, int h, MatId m) {
+	std::vector<World::ChunkCell> out;
+	for (int j = 0; j < h; j++)
+		for (int i = 0; i < w; i++) out.push_back({ x + i, y + j, m });
+	return out;
+}
+
+// Wall pixels a body still has.
+static int rock_pixels(const World &w, int id) {
+	VesselInfo info;
+	if (!w.vessel_info(id, info)) return 0;
+	return info.wall_pixels - info.wall_lost;
+}
+
 struct Test {
 	const char *name;
 	std::function<void()> fn;
 };
 
-int main() {
+int main(int argc, char **argv) {
 	std::vector<Test> tests = {
 		{ "materials load and resolve", [] {
 			 auto w = make_world();
@@ -1385,16 +1400,475 @@ int main() {
 			 CHECK(vms / 300.0 < 0.05); // about 0.01 ms on a desktop; generous for slow CI machines
 #endif
 		 } },
+
+		{ "the air sleeps when still and a puff spreads, fades and sleeps again", [] {
+			 auto w = make_world(512, 128);
+			 run(*w, 10);
+			 CHECK(w->last_stats().air_cells == 0);
+			 w->add_air_pressure(256.0f, 64.0f, 8.0f, 4.0f);
+			 CHECK(w->air_at(256.0f, 64.0f).pressure > 4.5f);
+			 run(*w, 20);
+			 const AirSample mid = w->air_at(256.0f, 64.0f), side = w->air_at(290.0f, 64.0f);
+			 std::printf("    after 20 ticks: %.2f atm at the middle, %.2f atm and wind %.2f 34 cells away\n", mid.pressure,
+					 side.pressure, side.vx);
+			 CHECK(mid.pressure < 2.0f);   // spread out
+			 CHECK(side.vx > 0.05f);       // blowing outwards
+			 CHECK(w->last_stats().air_cells > 0);
+			 int t = 0;
+			 for (; t < 1500 && w->last_stats().air_cells > 0; t++) w->step();
+			 std::printf("    still again after %d more ticks\n", t);
+			 CHECK(w->last_stats().air_cells == 0);
+			 CHECK(std::fabs(w->air_at(256.0f, 64.0f).pressure - 1.0f) < 1e-6f);
+		 } },
+		{ "wind carries smoke, and only a strong wind moves sand", [] {
+			 auto w = make_world(512, 128);
+			 MatId stone = id(*w, "stone"), smoke = id(*w, "smoke"), sand = id(*w, "sand");
+			 for (int x = 0; x < 512; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 for (int y = 100; y < 120; y++) for (int x = 100; x < 110; x++) w->set_cell(x, y, sand);
+			 for (int y = 40; y < 50; y++) for (int x = 100; x < 110; x++) w->set_cell(x, y, smoke);
+			 auto mean_x = [&](MatId m) {
+				 double sx = 0;
+				 int n = 0;
+				 for (int y = 0; y < 128; y++) for (int x = 0; x < 512; x++) if (w->material_at(x, y) == m) { sx += x; n++; }
+				 return n ? sx / n : 0.0;
+			 };
+			 run(*w, 30);
+			 const double s0 = mean_x(smoke), sand0 = mean_x(sand);
+			 // A steady breeze of 1 cell per tick to the right over the whole left side.
+			 for (int t = 0; t < 60; t++) {
+				 for (int x = 40; x < 240; x += 16) w->push_air(float(x), 60.0f, 60.0f, 1.0f, 0.0f, 0.5f);
+				 w->step();
+			 }
+			 const double s1 = mean_x(smoke), sand1 = mean_x(sand);
+			 std::printf("    breeze: smoke moved %.1f cells, sand %.1f\n", s1 - s0, sand1 - sand0);
+			 CHECK(s1 - s0 > 15.0);
+			 CHECK(std::fabs(sand1 - sand0) < 1.0);
+			 // A gale.
+			 for (int t = 0; t < 40; t++) {
+				 for (int x = 40; x < 240; x += 16) w->push_air(float(x), 100.0f, 40.0f, 3.0f, 0.0f, 0.8f);
+				 w->step();
+			 }
+			 const double sand2 = mean_x(sand);
+			 std::printf("    gale: sand moved %.1f cells\n", sand2 - sand1);
+			 CHECK(sand2 - sand1 > 3.0);
+		 } },
+		{ "hot air rises above a fire and carries its heat up", [] {
+			 auto w = make_world(256, 128);
+			 MatId stone = id(*w, "stone"), plate = id(*w, "hotplate");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 // A strip of hot plate, kept hot.
+			 int t = 0;
+			 for (; t < 600; t++) {
+				 for (int x = 120; x < 136; x++) w->set_cell(x, 119, plate, 600.0f);
+				 w->step();
+			 }
+			 const AirSample above = w->air_at(128.0f, 90.0f), beside = w->air_at(60.0f, 110.0f);
+			 const float t_above = w->temperature_at(128, 80), t_side = w->temperature_at(88, 116);
+			 std::printf("    wind above the plate %.2f up; 40 cells up %.0f C, 40 cells to the side %.0f C\n", -above.vy,
+					 t_above, t_side);
+			 CHECK(above.vy < -0.1f);       // rising
+			 CHECK(t_above > t_side + 5.0f); // the heat went up, not sideways
+		 } },
+		{ "blastpowder bangs: sand flies and a beaker is knocked aside", [] {
+			 auto w = make_world(256, 128);
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), bp = id(*w, "blastpowder"), sand = id(*w, "sand");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 int v = w->add_vessel(beaker_shape(16, 20), glass, 150.0f, 109.0f);
+			 for (int y = 112; y < 120; y++) for (int x = 112; x < 128; x++) w->set_cell(x, y, bp);
+			 for (int y = 116; y < 120; y++) for (int x = 90; x < 106; x++) w->set_cell(x, y, sand);
+			 run(*w, 60);
+			 VesselInfo before;
+			 w->vessel_info(v, before);
+			 uint64_t cursor = w->events().head();
+			 w->heat_circle(120, 111, 3, 400.0f);
+			 float bang = 0, max_vx = 0;
+			 int sand_high = 0;
+			 for (int t = 0; t < 120; t++) {
+				 w->step();
+				 std::vector<SimEvent> ev;
+				 w->events().read(cursor, ev);
+				 for (auto &e : ev)
+					 if (e.type == SimEventType::AirPuff && e.data == uint32_t(AirPuffCause::Explosion)) bang += e.value;
+				 int n = 0; // sand blown out of where it lay
+				 for (int y = 0; y < 128; y++)
+					 for (int x = 0; x < 256; x++)
+						 n += w->material_at(x, y) == sand && !(x >= 90 && x < 106 && y >= 112);
+				 sand_high = std::max(sand_high, n);
+				 VesselInfo vi;
+				 w->vessel_info(v, vi);
+				 max_vx = std::max(max_vx, vi.vx);
+				 if (std::getenv("ALX_DEBUG")) std::printf("      t%d beaker v=(%.2f,%.2f) air at beaker %.2f atm wind %.2f sand up %d\n", t, vi.vx, vi.vy,
+						 w->air_at(140.0f, 110.0f).pressure, w->air_at(140.0f, 110.0f).vx, n);
+			 }
+			 VesselInfo after;
+			 w->vessel_info(v, after);
+			 std::printf("    bang %.1f atm x air cells; sand blown away %d cells; beaker thrown away at up to %.2f cells/tick\n",
+					 bang, sand_high, max_vx);
+			 CHECK(bang > 10.0f);
+			 CHECK(sand_high > 10);
+			 CHECK(max_vx > 0.3f); // away from the bang (it may fly far enough to wrap around this small ring)
+			 CHECK(w->count(bp) < 8); // all but a few blown clear went off
+		 } },
+		{ "a sealed vial holds against the air outside: a blast crushes it", [] {
+			 auto w = make_world(256, 128);
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 int v = w->add_vessel(ring_shape(10, 2), glass, 100.0f, 109.0f);
+			 run(*w, 30);
+			 VesselInfo info;
+			 w->vessel_info(v, info);
+			 CHECK(info.sealed && std::fabs(info.outside_pressure - 1.0f) < 1e-3f);
+			 // A little pressure outside is told apart, and held.
+			 w->add_air_pressure(100.0f, 109.0f, 24.0f, 1.0f);
+			 w->step();
+			 w->vessel_info(v, info);
+			 std::printf("    outside %.2f atm, inside %.2f atm\n", info.outside_pressure, info.pressure);
+			 CHECK(info.outside_pressure > 1.5f);
+			 run(*w, 60);
+			 CHECK(w->vessel_info(v, info));
+			 // A lot is not: the glass caves in. (The first push may have rolled it.)
+			 uint64_t cursor = w->events().head();
+			 w->add_air_pressure(info.x, info.y, 24.0f, 8.0f);
+			 bool implode = false;
+			 for (int t = 0; t < 10 && !implode; t++) {
+				 w->step();
+				 std::vector<SimEvent> ev;
+				 w->events().read(cursor, ev);
+				 for (auto &e : ev) implode |= e.type == SimEventType::VesselImplode;
+			 }
+			 CHECK(implode);
+			 CHECK(w->vessel_lost_cells() == 0);
+		 } },
+		{ "a popped cork puffs into the room", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), cork = id(*w, "cork"), water = id(*w, "water");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 int v = w->add_vessel(box_shape(10, 40, 2, 2), glass, 100.0f, 99.0f);
+			 run(*w, 60);
+			 fill_inside(*w, v, water, 104);
+			 w->stopper_vessel(v, cork, 3);
+			 run(*w, 30);
+			 uint64_t cursor = w->events().head();
+			 float puff = 0, max_air = 1.0f;
+			 bool popped = false;
+			 for (int t = 0; t < 1500 && !popped; t++) {
+				 w->heat_circle(100, 112, 4, 3.0f);
+				 w->step();
+				 std::vector<SimEvent> ev;
+				 w->events().read(cursor, ev);
+				 for (auto &e : ev) {
+					 popped |= e.type == SimEventType::VesselPop;
+					 if (e.type == SimEventType::AirPuff && e.data == uint32_t(AirPuffCause::Pop)) puff = e.value;
+				 }
+			 }
+			 for (int t = 0; t < 6; t++) {
+				 max_air = std::max(max_air, w->air_at(100.0f, 70.0f).pressure);
+				 w->step();
+			 }
+			 std::printf("    puff of %.1f atm x air cells; up to %.2f atm above the neck\n", puff, max_air);
+			 CHECK(popped);
+			 CHECK(puff > 1.0f);
+			 CHECK(max_air > 1.05f);
+		 } },
+		{ "the air costs little when a whole ring is windy", [] {
+			 auto w = make_world(3840, 320);
+			 for (int x = 0; x < 3840; x += 64) w->add_air_pressure(float(x), 160.0f, 30.0f, 3.0f);
+			 double ams = 0;
+			 for (int t = 0; t < 60; t++) {
+				 w->step();
+				 ams += w->last_stats().air_ms;
+			 }
+			 std::printf("    whole 3840x320 ring stirred: air %.3f ms/tick, %d air cells\n", ams / 60.0, w->last_stats().air_cells);
+			 CHECK(w->last_stats().air_cells == 3840 * 320 / (kAirCell * kAirCell));
+#ifdef NDEBUG
+			 CHECK(ams / 60.0 < 6.0);
+#endif
+		 } },
+		// ------------------------------------------------------------ the hand
+		{ "a heavy body lags the hand more than a light one", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), water = id(*w, "water");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 int light = w->add_vessel(box_shape(16, 22, 2, 2), glass, 60.0f, 100.0f);
+			 int heavy = w->add_vessel(box_shape(16, 22, 2, 2), glass, 160.0f, 100.0f);
+			 run(*w, 30);
+			 fill_inside(*w, heavy, water);
+			 run(*w, 30);
+			 float lag[2] = { 0, 0 }, mass[2] = { 0, 0 };
+			 int ids[2] = { light, heavy };
+			 for (int k = 0; k < 2; k++) {
+				 VesselInfo a;
+				 w->vessel_info(ids[k], a);
+				 mass[k] = a.mass;
+				 w->grab_vessel(ids[k], a.x, a.y - 8);
+				 // The hand jumps 30 cells up; after 8 ticks, how far behind is the grab point?
+				 hold_move(*w, ids[k], a.x, a.y - 38, a.angle, 8);
+				 VesselInfo b;
+				 w->vessel_info(ids[k], b);
+				 lag[k] = std::fabs(b.grab_y - (a.y - 38));
+				 hold_move(*w, ids[k], a.x, a.y - 38, a.angle, 90);
+				 w->vessel_info(ids[k], b);
+				 CHECK(std::fabs(b.grab_y - (a.y - 38)) < 1.5f); // both get there
+				 w->release_vessel(ids[k]);
+			 }
+			 std::printf("    after 8 ticks: empty (%.0f) %.1f cells behind, full (%.0f) %.1f\n", mass[0], lag[0], mass[1], lag[1]);
+			 CHECK(mass[1] > 1.6f * mass[0]);
+			 CHECK(lag[1] > lag[0] + 3.0f);
+		 } },
+		{ "jerking the hand swings a body about the grab point, and it settles back", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 int v = w->add_vessel(box_shape(10, 30, 2, 2), glass, 100.0f, 100.0f);
+			 run(*w, 30);
+			 VesselInfo a;
+			 w->vessel_info(v, a);
+			 w->grab_vessel(v, a.x, a.y - 13); // by the rim: it hangs below the hand
+			 hold_move(*w, v, a.x, a.y - 50, 0.0f, 60);
+			 float max_swing = 0;
+			 for (int t = 0; t < 20; t++) {
+				 hold_move(*w, v, a.x + 40, a.y - 50, 0.0f, 1);
+				 VesselInfo b;
+				 w->vessel_info(v, b);
+				 max_swing = std::max(max_swing, std::fabs(b.angle));
+			 }
+			 hold_move(*w, v, a.x + 40, a.y - 50, 0.0f, 240);
+			 VesselInfo b;
+			 w->vessel_info(v, b);
+			 std::printf("    swung up to %.0f deg; %.1f deg after settling\n", max_swing * 57.3f, b.angle * 57.3f);
+			 CHECK(max_swing > 0.1f); // about 6 degrees
+			 CHECK(std::fabs(b.angle) < 0.03f);
+		 } },
+		{ "shaking shakes sticky honey out of an upturned beaker", [] {
+			 int left[2] = { 0, 0 };
+			 for (int shake = 0; shake < 2; shake++) {
+				 auto w = make_world();
+				 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), honey = id(*w, "honey");
+				 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+				 int v = w->add_vessel(box_shape(16, 22, 2, 2), glass, 100.0f, 100.0f);
+				 run(*w, 30);
+				 fill_inside(*w, v, honey, 104);
+				 run(*w, 30);
+				 VesselInfo a;
+				 w->vessel_info(v, a);
+				 w->grab_vessel(v, a.x, a.y);
+				 hold_move(*w, v, a.x, a.y - 50, 3.14159f, 60); // upside down, quickly
+				 float max_ag = 0;
+				 for (int t = 0; t < 300; t++) {
+					 const float dx = shake ? ((t / 4) % 2 ? 6.0f : -6.0f) : 0.0f;
+					 hold_move(*w, v, a.x + dx, a.y - 50, 3.14159f, 1);
+					 VesselInfo b;
+					 w->vessel_info(v, b);
+					 max_ag = std::max(max_ag, b.agitation);
+				 }
+				 left[shake] = w->vessel_contents(v, honey);
+				 if (shake) {
+					 std::printf("    agitation up to %.1f\n", max_ag);
+					 CHECK(max_ag > 1.0f);
+				 }
+			 }
+			 std::printf("    honey left inside: held still %d, shaken %d\n", left[0], left[1]);
+			 CHECK(left[1] < left[0] / 2);
+		 } },
+		{ "shaking a corked vial of fizzy moonwater builds pressure; water does not", [] {
+			 float peak[2] = { 0, 0 };
+			 const char *liquids[2] = { "water", "moonwater" };
+			 for (int k = 0; k < 2; k++) {
+				 auto w = make_world();
+				 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), cork = id(*w, "cork"), liq = id(*w, liquids[k]);
+				 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+				 int v = w->add_vessel(box_shape(10, 40, 2, 2), glass, 100.0f, 99.0f);
+				 run(*w, 60);
+				 fill_inside(*w, v, liq, 104);
+				 w->stopper_vessel(v, cork, 3);
+				 run(*w, 10);
+				 VesselInfo a;
+				 w->vessel_info(v, a);
+				 w->grab_vessel(v, a.x, a.y);
+				 for (int t = 0; t < 240; t++) {
+					 hold_move(*w, v, a.x + ((t / 4) % 2 ? 5.0f : -5.0f), a.y - 30, 0.0f, 1);
+					 VesselInfo b;
+					 if (w->vessel_info(v, b) && b.sealed) peak[k] = std::max(peak[k], b.pressure);
+				 }
+			 }
+			 std::printf("    peak while shaking: water %.2f atm, moonwater %.2f atm\n", peak[0], peak[1]);
+			 CHECK(peak[0] < 1.1f);
+			 CHECK(peak[1] > 1.3f);
+		 } },
+		{ "a stowed body comes back with its contents, their heat and its damage", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), water = id(*w, "water"), sand = id(*w, "sand");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 int v = w->add_vessel(box_shape(16, 22, 2, 2), glass, 100.0f, 100.0f);
+			 run(*w, 30);
+			 const int ns = fill_inside(*w, v, sand, 112);
+			 const int nw = fill_inside(*w, v, water, 104);
+			 std::vector<VesselRasterCell> cells;
+			 w->vessel_raster(v, cells);
+			 for (auto &c : cells)
+				 if (c.cls == kVesselInside && w->material_at(c.x, c.y) == water) w->set_cell(c.x, c.y, water, 70.0f);
+			 run(*w, 20);
+			 const int glass_before = w->count(glass);
+			 StowedBody b;
+			 CHECK(w->stow_vessel(v, b));
+			 CHECK(w->vessel_ids().empty());
+			 CHECK(w->count(water) == 0 && w->count(sand) == 0 && w->count(glass) == 0);
+			 CHECK(int(b.contents.size()) >= ns + nw - 2);
+			 int u = w->unstow_vessel(b, 200.0f, 100.0f);
+			 CHECK(u >= 0);
+			 run(*w, 2);
+			 CHECK(w->count(glass) == glass_before);
+			 CHECK(w->vessel_contents(u, water) == w->count(water));
+			 CHECK(w->vessel_contents(u, sand) == w->count(sand));
+			 CHECK(w->count(water) + w->count(sand) == int(b.contents.size()));
+			 // Still warm: the water kept its heat.
+			 float hot = 0;
+			 w->vessel_raster(u, cells);
+			 for (auto &c : cells)
+				 if (w->material_at(c.x, c.y) == water) hot = std::max(hot, w->temperature_at(c.x, c.y));
+			 std::printf("    %zu cells came back; water at %.0f C\n", b.contents.size(), hot);
+			 CHECK(hot > 50.0f);
+			 run(*w, 120);
+			 CHECK(w->vessel_contents(u) == int(b.contents.size())); // nothing spilt as it landed
+		 } },
+		// ------------------------------------------------------------ tools
+		{ "a stone pestle grinds a rock to grit; a wooden one leaves it whole", [] {
+			 int grit_made[2] = { 0, 0 }, rock_left[2] = { 0, 0 };
+			 for (int wooden = 0; wooden < 2; wooden++) {
+				 auto w = make_world();
+				 MatId stone = id(*w, "stone"), wood = id(*w, "wood"), grit = id(*w, "grit");
+				 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+				 // A stone mortar to keep the rock from sliding away.
+				 w->add_vessel(box_shape(26, 18, 3, 3), stone, 102.0f, 110.0f);
+				 run(*w, 20);
+				 const int rock = w->add_chunk(rect_cells(96, 100, 12, 12, stone));
+				 const int pestle = w->add_chunk(rect_cells(99, 60, 6, 24, wooden ? wood : stone));
+				 run(*w, 40);
+				 const int rock_px = rock_pixels(*w, rock);
+				 VesselInfo p;
+				 w->vessel_info(pestle, p);
+				 w->grab_vessel(pestle, p.x, p.y - 8);
+				 // Press down onto the rock and work it back and forth.
+				 for (int t = 0; t < 600; t++) {
+					 const float dx = 5.0f * std::sin(t * 0.15f);
+					 w->set_vessel_target(pestle, 102.0f + dx, 90.0f, 0.0f);
+					 w->step();
+				 }
+				 grit_made[wooden] = w->count(grit);
+				 rock_left[wooden] = rock_pixels(*w, rock);
+				 std::printf("    %s pestle: rock %d -> %d pixels, %d grit\n", wooden ? "wooden" : "stone", rock_px,
+						 rock_left[wooden], grit_made[wooden]);
+			 }
+			 CHECK(grit_made[0] > 30);
+			 CHECK(grit_made[1] == 0);
+		 } },
+		{ "pressing herbs squeezes out juice and leaves pulp", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), herb = id(*w, "herb"), juice = id(*w, "herb_juice"), pulp = id(*w, "pulp");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 w->add_chunk(rect_cells(92, 114, 16, 6, herb));
+			 const int block = w->add_chunk(rect_cells(88, 90, 24, 6, stone));
+			 run(*w, 40);
+			 VesselInfo b;
+			 w->vessel_info(block, b);
+			 w->grab_vessel(block, b.x, b.y);
+			 uint64_t cursor = w->events().head();
+			 int squeezes = 0;
+			 float max_push = 0;
+			 for (int t = 0; t < 400; t++) {
+				 w->set_vessel_target(block, b.x, 125.0f, 0.0f); // well below: the herbs hold it up
+				 w->step();
+				 VesselInfo i;
+				 w->vessel_info(block, i);
+				 max_push = std::max(max_push, i.push);
+				 std::vector<SimEvent> ev;
+				 w->events().read(cursor, ev);
+				 for (auto &e : ev) squeezes += e.type == SimEventType::Squeeze;
+			 }
+			 std::printf("    push up to %.2f: %d juice, %d pulp, %d herb left (%d squeeze events)\n", max_push,
+					 w->count(juice), w->count(pulp), w->count(herb), squeezes);
+			 CHECK(w->count(juice) > 15);
+			 CHECK(w->count(pulp) > 15);
+			 CHECK(squeezes > 0);
+		 } },
+		{ "a pestle grinds loose glass shards to dust", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), shards = id(*w, "glass_shards"), dust = id(*w, "glass_dust");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 for (int x = 90; x < 115; x++) for (int y = 116; y < 120; y++) w->set_cell(x, y, shards);
+			 const int pestle = w->add_chunk(rect_cells(98, 80, 6, 24, stone));
+			 run(*w, 40);
+			 VesselInfo p;
+			 w->vessel_info(pestle, p);
+			 w->grab_vessel(pestle, p.x, p.y - 8);
+			 for (int t = 0; t < 400; t++) {
+				 w->set_vessel_target(pestle, 102.0f + 8.0f * std::sin(t * 0.1f), 96.0f, 0.0f);
+				 w->step();
+			 }
+			 std::printf("    %d glass dust, %d shards left\n", w->count(dust), w->count(shards));
+			 CHECK(w->count(dust) > 10);
+		 } },
+		{ "a stone block pressed hard on a glass beaker cracks it", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 const int beaker = w->add_vessel(box_shape(16, 22, 2, 2), glass, 100.0f, 108.0f);
+			 const int block = w->add_chunk(rect_cells(88, 70, 24, 6, stone));
+			 run(*w, 60);
+			 VesselInfo b;
+			 w->vessel_info(block, b);
+			 w->grab_vessel(block, b.x, b.y);
+			 uint64_t cursor = w->events().head();
+			 bool shattered = false;
+			 for (int t = 0; t < 300 && !shattered; t++) {
+				 w->set_vessel_target(block, b.x, 130.0f, 0.0f);
+				 w->step();
+				 std::vector<SimEvent> ev;
+				 w->events().read(cursor, ev);
+				 for (auto &e : ev) shattered |= e.type == SimEventType::VesselShatter && e.vessel == beaker;
+			 }
+			 CHECK(shattered);
+		 } },
+		{ "a brush sweeps sand along without grinding it", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), sand = id(*w, "sand"), wood = id(*w, "wood"), bristle = id(*w, "bristle");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 for (int x = 100; x < 120; x++) for (int y = 116; y < 120; y++) w->set_cell(x, y, sand);
+			 std::vector<World::ChunkCell> cells = rect_cells(84, 96, 3, 12, wood);
+			 for (auto &c : rect_cells(80, 108, 12, 6, bristle)) cells.push_back(c);
+			 const int brush = w->add_chunk(cells);
+			 run(*w, 40);
+			 const int sand_before = w->count(sand);
+			 auto mean_x = [&] {
+				 double s = 0;
+				 int n = 0;
+				 for (int y = 100; y < 120; y++)
+					 for (int x = 60; x < 220; x++)
+						 if (w->material_at(x, y) == sand) { s += x; n++; }
+				 return n ? s / n : 0.0;
+			 };
+			 const double x0 = mean_x();
+			 VesselInfo b;
+			 w->vessel_info(brush, b);
+			 w->grab_vessel(brush, b.x, b.y - 8);
+			 hold_move(*w, brush, b.x, b.y - 4, 0.0f, 30);
+			 hold_glide(*w, brush, b.x + 60, b.y - 4, 120, 30);
+			 const double x1 = mean_x();
+			 std::printf("    sand moved %.1f cells along (%d -> %d cells)\n", x1 - x0, sand_before, w->count(sand));
+			 CHECK(w->count(sand) == sand_before);
+			 CHECK(x1 - x0 > 5.0);
+		 } },
 	};
 
 	for (auto &t : tests) {
+		if (argc > 1 && std::string(t.name).find(argv[1]) == std::string::npos) continue;
 		int before = g_failed;
 		t.fn();
 		std::printf("%s %s\n", g_failed == before ? "ok  " : "FAIL", t.name);
 	}
 
 	// Rough benchmark: a busy workbench-sized region.
-	{
+	if (argc <= 1) {
 		auto w = make_world(512, 320);
 		MatId sand = id(*w, "sand"), water = id(*w, "water");
 		auto t0 = std::chrono::steady_clock::now();

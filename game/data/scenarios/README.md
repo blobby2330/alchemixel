@@ -31,6 +31,29 @@ y = 76
 fill = "slot_a"          # optional contents
 level = 0.55             # how full, 0..1
 stopper = "cork"         # optional: plug its mouth with this (after filling)
+
+[[object]]               # an object from the object library (data/objects), by name
+name = "mortar"
+x = 128
+y = 110
+
+[[lump]]                 # a rigid oval lump of a substance, for tools to work on
+substance = "slot_a"
+x = 128
+y = 100
+w = 12
+h = 10
+
+[[hand]]                 # an object held and moved by a scripted hand
+name = "pestle"
+x = 128
+y = 50
+motion = "grind"         # grind: pressed down onto the work, swept back and forth;
+                         # press: screwed down onto the work over `period` ticks
+depth = 8                # how far past the work the hand pushes (harder press)
+sweep = 6                # grind: cells either side
+period = 40              # grind: ticks per sweep; press: ticks to screw down
+start = 60               # tick the hand takes hold
 ```
 
 "Save as scenario" in the designer writes a new pair of files from whatever

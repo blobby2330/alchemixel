@@ -21,14 +21,21 @@ const PAN_SPEED := 240.0 ## cells per second
 const VESSELS_PATH := "res://data/vessels.toml"
 const TILT_KEY_SPEED := 150.0 ## degrees per second with Q / E
 const TILT_WHEEL_STEP := 12.0 ## degrees per wheel notch while holding
+const TILT_DRAG_SPEED := 3.0 ## degrees per cell of sideways mouse motion with RMB held, while holding
 const TOOL_HEAT := -2
 const TOOL_COOL := -3
+const TOOL_BELLOWS := -4 ## LMB: press at the nozzle, drag to aim and blow; RMB: a puff of pressure
+const BELLOWS_MAX := 3.5 ## cells per tick of wind at full drag
 const CHUNK_OFF := 0
 const CHUNK_DRAW := 1 ## B: the brush paints a ghost; releasing LMB makes it one rigid body
 const CHUNK_STAMP := 2 ## G or a click in the palette: click in the world to place the object
 const LOUPE_PX := 216 ## the magnifier's size on screen
 const LOUPE_ZOOMS := [2, 3, 4, 6, 8, 12] ## magnification over the view's own scale
 const PALETTE_W := 196
+## Preloaded rather than found by class_name: a script new to the project is
+## missing from Godot's class cache until the editor has rescanned, and the
+## sandbox would fail to load until then.
+const HotbarScript := preload("res://scripts/hotbar.gd")
 
 var sim: SimWorld
 var view_tex: ImageTexture
@@ -55,7 +62,7 @@ var loupe_on := false ## M: a magnifier by the mouse
 var loupe_zoom := 2 ## index into LOUPE_ZOOMS (Ctrl+wheel)
 var paused := false
 var step_once := false
-var overlay_mode := 0 ## 0 none, 1 temperature, 2 chunk activity
+var overlay_mode := 0 ## 0 none, 1 temperature, 2 chunk activity, 3 air (pressure and wind)
 var accum := 0.0
 var reload_check := 0.0
 var materials_error := ""
@@ -67,9 +74,20 @@ var held_vessel := -1
 var held_angle := 0.0
 var hover_vessel := -1
 var grab_stroke := false ## the current left press started on a vessel: do not paint
+var held_sticky := false ## taken out of the hotbar: held without a button until the next click
+var tilt_drag_x := NAN ## RMB drag while holding tilts: the mouse x where the drag was last seen
+var body_names := {} ## body id -> object name (for hotbar slots)
+var hotbar: HotbarScript
 var event_cursor := 0 ## sim event reader (pops, bursts, blasts)
 var flashes: Array = [] ## [{pos: Vector2, age: float, size: float, color: Color}] for pops and bursts
 var _ui_panel: Control
+var _air_clip: Control ## clips the air overlay to the view
+var _air_rect: TextureRect
+var _air_tex: ImageTexture
+var _air_img: Image ## the window of the air grid last shown
+var _air_origin := Vector2i.ZERO ## air cell at the overlay's top-left
+var bellows_on := false
+var bellows_nozzle := Vector2.ZERO ## world cell where the press began
 
 var chunk_mode := CHUNK_OFF
 var ghost := {} ## Vector2i world cell (x not wrapped) -> material id: the chunk being drawn
@@ -129,6 +147,21 @@ func _build_ui() -> void:
 	view_rect.material = shader_mat
 	add_child(view_rect)
 
+	_air_clip = Control.new()
+	_air_clip.clip_contents = true
+	_air_clip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_air_clip.visible = false
+	add_child(_air_clip)
+	_air_rect = TextureRect.new()
+	_air_rect.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	_air_rect.stretch_mode = TextureRect.STRETCH_SCALE
+	_air_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_air_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var air_mat := ShaderMaterial.new()
+	air_mat.shader = load("res://shaders/air_overlay.gdshader")
+	_air_rect.material = air_mat
+	_air_clip.add_child(_air_rect)
+
 	overlay_layer = Control.new()
 	overlay_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	overlay_layer.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -177,6 +210,12 @@ func _build_ui() -> void:
 
 	_build_palette()
 
+	hotbar = HotbarScript.new()
+	hotbar.sim = sim
+	hotbar.color_of = _mat_color
+	hotbar.slot_clicked.connect(_on_slot_clicked)
+	add_child(hotbar)
+
 	_loupe = TextureRect.new()
 	_loupe.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	_loupe.stretch_mode = TextureRect.STRETCH_SCALE
@@ -204,9 +243,11 @@ func _build_ui() -> void:
 	help_label.add_theme_color_override("font_shadow_color", Color.BLACK)
 	help_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.75))
 	help_label.add_theme_font_size_override("font_size", 12)
-	help_label.text = "LMB paint or grab a vessel (wheel or Q/E tilts it)   RMB erase   MMB pick   wheel brush size   Shift+drag straight   T round/square   N only empty   M magnifier (Ctrl+wheel)\n" \
-		+ "Palette: click an object, click to place (Q/E turn, wheel next, Esc stop)   1-9 place at mouse   P fold palette   Ctrl+E open the body under the mouse in the editor\n" \
+	help_label.text = "LMB paint or grab a body (wheel, Q/E or RMB drag tilts it; jiggle to shake; let go mid-swing to throw)   RMB erase   MMB pick   wheel brush size   Shift+drag straight   T round/square   N only empty   M magnifier (Ctrl+wheel)\n" \
+		+ "Hotbar: 1-8 stow the held body (or drop it on a slot); 1-8 or a click on a slot takes it out into the hand, click to set it down\n" \
+		+ "Palette: click an object, click to place (Q/E turn, wheel next, Esc stop)   Shift+1-9 place at mouse   P fold palette   Ctrl+E open the body under the mouse in the editor\n" \
 		+ "B draw a chunk (release LMB drops it; Ctrl keeps adding)   L loosen a solid   C cork (Shift+C stone stopper)   Del remove body\n" \
+		+ "[bellows] tool: press LMB at the nozzle and drag to aim and blow, RMB a puff of pressure   O cycles overlays (temperature, chunks, air)\n" \
 		+ "A/D/W/S pan   Space pause   . step   O overlay   R reload vessels.toml   X reset   F2 substances   F3 objects   F9 record GIF"
 	add_child(help_label)
 
@@ -249,7 +290,7 @@ func capture_layers() -> Array:
 ## While recording, the panel and text lines step aside so the GIF shows the
 ## world only (middle-click still picks a substance from the world).
 func set_recording(on: bool) -> void:
-	for c in [_ui_panel, _palette_panel, info_label, status_label, help_label]:
+	for c in [_ui_panel, _palette_panel, info_label, status_label, help_label, hotbar]:
 		if c:
 			c.visible = not on
 
@@ -261,6 +302,8 @@ func _layout() -> void:
 	view_origin = ((win - size_px) * 0.5).floor()
 	view_rect.position = view_origin
 	view_rect.size = size_px
+	_air_clip.position = view_origin
+	_air_clip.size = size_px
 	if _palette_panel:
 		_palette_list.custom_minimum_size.y = clampf(win.y - 330, 120, 480)
 		_palette_panel.reset_size()
@@ -268,6 +311,12 @@ func _layout() -> void:
 	help_label.reset_size()
 	help_label.position = Vector2(196, win.y - help_label.get_combined_minimum_size().y - 4)
 	status_label.position = Vector2(196, help_label.position.y - 24)
+	# The hotbar: centred over the view, just above the status line.
+	hotbar.cell_px = pixel_scale
+	hotbar.update_minimum_size()
+	hotbar.reset_size()
+	var hb := hotbar.get_combined_minimum_size()
+	hotbar.position = Vector2(view_origin.x + (size_px.x - hb.x) * 0.5, status_label.position.y - hb.y - 22).floor()
 
 
 ## The library has already pushed itself into the world: refresh the look
@@ -310,6 +359,8 @@ func spawn_object(o: Dictionary, x: float, y: float, turns: int = 0) -> int:
 	var why := []
 	var id := Objects.spawn(sim, o, x, y, turns, why)
 	chunk_note = "" if why.is_empty() else str(why[0])
+	if id >= 0:
+		body_names[id] = str(o.name)
 	return id
 
 
@@ -321,6 +372,8 @@ func _fill_material_list() -> void:
 	tool_ids.append(TOOL_HEAT)
 	mat_list.add_item("[cool]")
 	tool_ids.append(TOOL_COOL)
+	mat_list.add_item("[bellows]")
+	tool_ids.append(TOOL_BELLOWS)
 	var names := sim.get_material_names()
 	var order: Array = []
 	for i in range(1, names.size()):
@@ -396,6 +449,7 @@ func _build_workbench() -> void:
 func _process(delta: float) -> void:
 	_handle_pan(delta)
 	_handle_vessel(delta)
+	_handle_bellows()
 	_handle_painting()
 
 	if not paused:
@@ -419,6 +473,7 @@ func _process(delta: float) -> void:
 
 	_poll_events(delta)
 	_upload_view()
+	_upload_air()
 	_update_loupe()
 	shader_time += delta
 	shader_mat.set_shader_parameter("time", shader_time)
@@ -439,6 +494,70 @@ func _upload_view() -> void:
 		view_tex.update(img)
 		essence_tex.update(ess)
 	shader_mat.set_shader_parameter("world_offset", Vector2i(int(cam_x), int(cam_y)))
+
+
+## The air overlay: pressure as a red (over) / blue (under) tint, hatched
+## where air cannot flow. Arrows for the wind are drawn in _draw_overlay.
+func _upload_air() -> void:
+	_air_clip.visible = overlay_mode == 3
+	if overlay_mode != 3:
+		return
+	var ac := sim.get_air_cell()
+	_air_origin = Vector2i(floori(cam_x / ac), floori(cam_y / ac))
+	var aw := VIEW_W / ac + 2
+	var ah := VIEW_H / ac + 2
+	_air_img = sim.get_air_image(_air_origin.x, _air_origin.y, aw, ah)
+	if _air_tex == null or _air_tex.get_size() != Vector2(aw, ah):
+		_air_tex = ImageTexture.create_from_image(_air_img)
+		_air_rect.texture = _air_tex
+	else:
+		_air_tex.update(_air_img)
+	_air_rect.position = (Vector2(_air_origin * ac) - Vector2(cam_x, cam_y)) * pixel_scale
+	_air_rect.size = Vector2(aw, ah) * ac * pixel_scale
+
+
+## Wind arrows over the air overlay, one per 2 x 2 air cells.
+func _draw_air_arrows() -> void:
+	if _air_img == null:
+		return
+	var ac := sim.get_air_cell()
+	var view := view_rect.get_rect()
+	for y in range(0, _air_img.get_height(), 2):
+		for x in range(0, _air_img.get_width(), 2):
+			var c := _air_img.get_pixel(x, y)
+			if c.a < 0.5:
+				continue
+			var wind := Vector2(c.g * 255.0 - 128.0, c.b * 255.0 - 128.0) / 40.0
+			var speed := wind.length()
+			if speed < 0.15:
+				continue
+			var p := view_origin + (Vector2(_air_origin + Vector2i(x, y)) * ac + Vector2(ac, ac) * 0.5 - Vector2(cam_x, cam_y)) * pixel_scale
+			if not view.has_point(p):
+				continue
+			var tip := p + wind / speed * minf(speed * 4.0, 7.0) * pixel_scale
+			var col := Color(1, 1, 1, clampf(0.25 + speed * 0.4, 0.25, 0.9))
+			overlay_layer.draw_line(p, tip, col, 1.0)
+			overlay_layer.draw_circle(tip, 1.5, col)
+
+
+## The bellows: the nozzle sits where LMB went down; dragging aims it and
+## sets how hard it blows.
+func _handle_bellows() -> void:
+	var lmb := Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and not grab_stroke and held_vessel < 0
+	if current_tool != TOOL_BELLOWS or not lmb:
+		bellows_on = false
+		return
+	var m := _mouse_world()
+	if not bellows_on:
+		if not _mouse_in_view() or _mouse_over_ui():
+			return
+		bellows_on = true
+		bellows_nozzle = m
+	var aim := m - bellows_nozzle
+	if aim.length() < 1.0:
+		return
+	var v := aim.normalized() * clampf(aim.length() / 24.0, 0.0, 1.0) * BELLOWS_MAX
+	sim.push_air(bellows_nozzle.x, bellows_nozzle.y, brush.radius + 3.0, v.x, v.y, 0.35)
 
 
 func _handle_pan(delta: float) -> void:
@@ -465,14 +584,32 @@ func _mouse_world() -> Vector2:
 func _handle_vessel(delta: float) -> void:
 	hover_vessel = -1
 	if held_vessel >= 0:
-		if not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or sim.get_vessel_info(held_vessel).is_empty():
-			sim.release_vessel(held_vessel)
+		var lmb := Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
+		if sim.get_vessel_info(held_vessel).is_empty():
 			held_vessel = -1
+			held_sticky = false
+		elif not lmb and not held_sticky:
+			# Let go over a hotbar slot: into the slot. Anywhere else: dropped
+			# (or thrown, with the hand's speed).
+			var slot := hotbar.slot_at(get_viewport().get_mouse_position()) if hotbar.visible else -1
+			if slot >= 0:
+				_stow_held(slot)
+			else:
+				sim.release_vessel(held_vessel)
+				held_vessel = -1
 		else:
 			if Input.is_physical_key_pressed(KEY_Q):
 				held_angle -= deg_to_rad(TILT_KEY_SPEED) * delta
 			if Input.is_physical_key_pressed(KEY_E):
 				held_angle += deg_to_rad(TILT_KEY_SPEED) * delta
+			# Right drag tilts: sideways mouse motion turns it.
+			var mx := get_viewport().get_mouse_position().x
+			if Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT):
+				if not is_nan(tilt_drag_x):
+					held_angle += deg_to_rad(TILT_DRAG_SPEED) * (mx - tilt_drag_x) / float(pixel_scale)
+				tilt_drag_x = mx
+			else:
+				tilt_drag_x = NAN
 			var m := _mouse_world()
 			sim.set_vessel_target(held_vessel, m.x, m.y, held_angle)
 			hover_vessel = held_vessel
@@ -480,6 +617,78 @@ func _handle_vessel(delta: float) -> void:
 	if _mouse_in_view() and not _mouse_over_ui():
 		var c := _mouse_cell()
 		hover_vessel = sim.vessel_at(c.x, c.y)
+
+
+## Puts the held body into a hotbar slot. If the slot is taken, the two
+## swap: what was in it comes out into the hand.
+func _stow_held(slot: int) -> void:
+	var id := held_vessel
+	var why := hotbar.refuse_reason(id)
+	if why != "":
+		chunk_note = why
+		sim.release_vessel(id)
+		held_vessel = -1
+		held_sticky = false
+		return
+	var g := sim.get_vessel_info(id)
+	var name := str(body_names.get(id, "body"))
+	sim.release_vessel(id)
+	held_vessel = -1
+	held_sticky = false
+	if hotbar.is_empty(slot):
+		if hotbar.stow(slot, id, name):
+			body_names.erase(id)
+		else:
+			chunk_note = "could not stow %s" % name
+		return
+	# Taken: the two swap, and what was in the slot comes out into the hand.
+	var other_name := hotbar.slot_name(slot)
+	var out := hotbar.swap(slot, id, name, float(g.x), float(g.y))
+	if out < 0:
+		chunk_note = "no room to take %s out here" % other_name
+		return
+	body_names.erase(id)
+	body_names[out] = other_name
+	_hold_sticky(out)
+
+
+## Takes the slot's body out at the mouse and puts it in the hand (held
+## until the next click, so it can be carried without holding the button).
+func _take_from_slot(slot: int) -> void:
+	if hotbar.is_empty(slot):
+		return
+	var m := _mouse_world()
+	if not _mouse_in_view() or hotbar.slot_at(get_viewport().get_mouse_position()) >= 0:
+		# From a click on the slot: come out just under the hotbar.
+		m = Vector2(cam_x + VIEW_W * 0.5, cam_y + 40.0)
+		if hotbar.slot_at(get_viewport().get_mouse_position()) >= 0:
+			m.x = cam_x + (get_viewport().get_mouse_position().x - view_origin.x) / float(pixel_scale)
+	var name := hotbar.slot_name(slot)
+	var id := hotbar.take(slot, m.x, m.y)
+	if id < 0:
+		chunk_note = "no room to take %s out here" % name
+		return
+	body_names[id] = name
+	_hold_sticky(id)
+
+
+func _hold_sticky(id: int) -> void:
+	var v := sim.get_vessel_info(id)
+	if v.is_empty():
+		return
+	sim.grab_vessel(id, float(v.x), float(v.y))
+	held_vessel = id
+	held_angle = float(v.angle)
+	held_sticky = true
+	brush.end()
+
+
+func _on_slot_clicked(slot: int) -> void:
+	if held_vessel >= 0:
+		_stow_held(slot)
+	else:
+		_take_from_slot(slot)
+	grab_stroke = true # the click is spent: do not paint until the button is up
 
 
 func _try_grab() -> bool:
@@ -512,6 +721,11 @@ func _handle_painting() -> void:
 	var rmb := Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
 	if held_vessel >= 0 or grab_stroke or chunk_mode == CHUNK_STAMP:
 		lmb = false
+	if held_vessel >= 0:
+		rmb = false # RMB drag tilts what the hand holds
+	if current_tool == TOOL_BELLOWS and chunk_mode == CHUNK_OFF:
+		brush.end()
+		return
 	if chunk_mode == CHUNK_STAMP:
 		rmb = false
 	if (not lmb and not rmb) or not _mouse_in_view() or (_mouse_over_ui() and not brush.is_stroking()):
@@ -520,7 +734,13 @@ func _handle_painting() -> void:
 	var cell := _mouse_cell()
 	# Dabs along the way from the last position, so fast strokes have no gaps;
 	# Shift keeps the stroke on one row or column.
-	var centers := brush.drag(cell, Input.is_key_pressed(KEY_SHIFT)) if brush.is_stroking() else brush.begin(cell)
+	var lock := Input.is_key_pressed(KEY_SHIFT)
+	var centers := brush.drag(cell, lock) if brush.is_stroking() else brush.begin(cell)
+	# Holding the mouse still keeps pouring (and heating) where it is, every
+	# frame, as before the stroke tracking. Chunk ghosts need only one dab.
+	if centers.is_empty() and chunk_mode != CHUNK_DRAW:
+		var here: Array[Vector2i] = [brush.constrain(cell, lock)]
+		centers = here
 	if centers.is_empty():
 		return
 	_apply_tool(brush.footprint(centers), rmb)
@@ -549,7 +769,12 @@ func _mouse_over_ui() -> bool:
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		if event.pressed:
-			if chunk_mode == CHUNK_STAMP:
+			if held_sticky:
+				# A body carried from the hotbar: this press takes it in the
+				# hand properly, so letting go sets it down (or throws it).
+				held_sticky = false
+				grab_stroke = true
+			elif chunk_mode == CHUNK_STAMP:
 				_place_stamp()
 			elif chunk_mode == CHUNK_OFF:
 				grab_stroke = _try_grab()
@@ -557,6 +782,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			grab_stroke = false
 			if chunk_mode == CHUNK_DRAW and not event.ctrl_pressed:
 				_commit_ghost()
+	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT \
+			and current_tool == TOOL_BELLOWS and chunk_mode == CHUNK_OFF and _mouse_in_view():
+		var m := _mouse_world()
+		sim.add_air_pressure(m.x, m.y, brush.radius + 4.0, 3.0)
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_MIDDLE:
 		_pick_substance()
 	if event is InputEventMouseButton and event.pressed and event.ctrl_pressed and loupe_on \
@@ -585,7 +814,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				step_once = true
 				paused = true
 			KEY_O:
-				overlay_mode = (overlay_mode + 1) % 3
+				overlay_mode = (overlay_mode + 1) % 4
 			KEY_R:
 				_load_vessels() # substances and objects reload by themselves
 			KEY_T:
@@ -621,6 +850,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				_set_chunk_mode(CHUNK_OFF)
 			KEY_X:
 				held_vessel = -1
+				held_sticky = false
+				body_names.clear()
 				ghost.clear()
 				sim.clear()
 				_build_workbench()
@@ -633,13 +864,20 @@ func _unhandled_input(event: InputEvent) -> void:
 				if hover_vessel >= 0:
 					if hover_vessel == held_vessel:
 						held_vessel = -1
+						held_sticky = false
 					sim.remove_vessel(hover_vessel)
 					hover_vessel = -1
 			_:
 				var k: int = event.physical_keycode
-				if k >= KEY_1 and k <= KEY_9 and _mouse_in_view() and k - KEY_1 < palette_objects.size():
-					var m := _mouse_world()
-					spawn_object(palette_objects[k - KEY_1], m.x, m.y)
+				if event.shift_pressed:
+					if k >= KEY_1 and k <= KEY_9 and _mouse_in_view() and k - KEY_1 < palette_objects.size():
+						var m := _mouse_world()
+						spawn_object(palette_objects[k - KEY_1], m.x, m.y)
+				elif k >= KEY_1 and k < KEY_1 + HotbarScript.SLOTS:
+					if held_vessel >= 0:
+						_stow_held(k - KEY_1)
+					else:
+						_take_from_slot(k - KEY_1)
 
 
 ## Middle click: take the substance under the mouse into the brush and open
@@ -666,6 +904,9 @@ func _update_labels() -> void:
 			lines.append("cell (%d, %d)  %s  [%s]" % [sim.wrap_x(c.x), c.y, info.material, info.phase])
 			lines.append("temp %.1f C   life %d   essences %s" % [info.temperature, info.life, str(info.essences)])
 			lines.append("chunk %s" % ("awake" if info.chunk_awake else "asleep"))
+			var air := sim.get_air_at(c.x, c.y)
+			var wind: Vector2 = air.wind
+			lines.append("air %.2f atm   wind %.2f cells/tick%s" % [air.pressure, wind.length(), "" if air.open else "   (closed)"])
 	if hover_vessel >= 0:
 		var v := sim.get_vessel_info(hover_vessel)
 		if not v.is_empty():
@@ -673,8 +914,11 @@ func _update_labels() -> void:
 			lines.append("vessel %d  angle %.0f deg  contents %d cells  %s%s" % [hover_vessel, rad_to_deg(v.angle), v.contents,
 				"held" if v.held else ("resting" if v.resting else "moving"),
 				("  sloshing (gravity tipped %.0f deg)" % rad_to_deg(atan2(g.x, g.y))) if v.sloshing else ""])
+			lines.append("mass %.0f   %s" % [v.mass, ("shaking %.1f   swing %.0f deg   push %.1f%s%s" % [v.agitation, rad_to_deg(v.swing),
+				v.push, ("   grinding %d" % int(v.grinding)) if float(v.grinding) > 0.0 else "",
+				("   fizz %.0f" % v.fizz) if float(v.fizz) > 0.5 else ""]) if v.held else ""])
 			if v.sealed:
-				lines.append("sealed: %.2f atm   %s" % [v.pressure, _limits_text(v)])
+				lines.append("sealed: %.2f atm inside, %.2f outside   %s" % [v.pressure, v.outside_pressure, _limits_text(v)])
 	if not materials_error.is_empty():
 		lines.append("substances error: " + materials_error)
 	if not vessels_error.is_empty():
@@ -694,12 +938,12 @@ func _update_labels() -> void:
 	info_label.add_theme_color_override("font_color", Color(1, 0.5, 0.5) if has_error else Color.WHITE)
 
 	var s := sim.get_stats()
-	var overlay_names := ["none", "temperature", "chunks"]
+	var overlay_names := ["none", "temperature", "chunks", "air"]
 	var lost := sim.get_vessel_lost_cells()
-	status_label.text = "tick %d   %s   sim %.2f ms (move %.2f, heat %.2f, vessels %.2f)   awake %d / hot %d of %d chunks   bodies %d%s   brush %s %d%s   overlay %s   %d fps" % [
+	status_label.text = "tick %d   %s   sim %.2f ms (move %.2f, heat %.2f, vessels %.2f, air %.2f)   awake %d / hot %d of %d chunks   air %d cells   bodies %d%s   brush %s %d%s   overlay %s   %d fps" % [
 		sim.get_tick(), "PAUSED" if paused else "running",
-		s.move_ms + s.heat_ms + s.vessel_ms, s.move_ms, s.heat_ms, s.vessel_ms,
-		s.awake_chunks, s.hot_chunks, s.total_chunks,
+		s.move_ms + s.heat_ms + s.vessel_ms + s.air_ms, s.move_ms, s.heat_ms, s.vessel_ms, s.air_ms,
+		s.awake_chunks, s.hot_chunks, s.total_chunks, s.air_cells,
 		sim.get_vessel_ids().size(), ("  (%d cells lost!)" % lost) if lost > 0 else "",
 		brush.shape_name(), brush.radius, "  only empty" if only_empty else "", overlay_names[overlay_mode], Engine.get_frames_per_second()]
 
@@ -710,9 +954,9 @@ func _limits_text(v: Dictionary) -> String:
 	var parts: PackedStringArray = []
 	if float(v.stopper_rating) > 0.0:
 		var m := int(v.stopper_material)
-		parts.append("%s pops at %.1f atm" % [names[m] if m < names.size() else "stopper", 1.0 + float(v.stopper_rating)])
+		parts.append("%s pops at %.1f atm" % [names[m] if m < names.size() else "stopper", float(v.outside_pressure) + float(v.stopper_rating)])
 	if float(v.wall_rating) > 0.0:
-		parts.append("walls burst at %.1f atm" % (1.0 + float(v.wall_rating)))
+		parts.append("walls burst at %.1f atm" % (float(v.outside_pressure) + float(v.wall_rating)))
 	if parts.is_empty():
 		return "nothing gives"
 	return ", ".join(parts)
@@ -730,6 +974,11 @@ func _poll_events(delta: float) -> void:
 				flashes.append({pos = Vector2(e.x, e.y), age = 0.0, size = 14.0, color = Color(1, 0.75, 0.4)})
 			"vessel_shatter":
 				flashes.append({pos = Vector2(e.x, e.y), age = 0.0, size = 10.0, color = Color(0.8, 0.95, 1.0)})
+			"vessel_implode":
+				flashes.append({pos = Vector2(e.x, e.y), age = 0.0, size = -10.0, color = Color(0.6, 0.8, 1.0)})
+			"air_puff":
+				flashes.append({pos = Vector2(e.x, e.y), age = 0.0, size = clampf(4.0 + sqrt(float(e.value)) * 2.0, 4.0, 30.0),
+					color = Color(1, 1, 1, 0.6)})
 	for f in flashes:
 		f.age += delta
 	flashes = flashes.filter(func(f: Dictionary) -> bool: return f.age < 0.35)
@@ -746,7 +995,7 @@ func _draw_pressure_gauges() -> void:
 			limit = minf(limit, float(v.stopper_rating))
 		if float(v.wall_rating) > 0.0:
 			limit = minf(limit, float(v.wall_rating))
-		var frac := 0.0 if limit == INF else clampf((float(v.pressure) - 1.0) / limit, 0.0, 1.0)
+		var frac := 0.0 if limit == INF else clampf((float(v.pressure) - float(v.outside_pressure)) / limit, 0.0, 1.0)
 		var top := Vector2(_near_view(float(v.x)), float(v.y) - maxf(float(v.w), float(v.h)) * 0.5 - 4.0)
 		var p := view_origin + (top - Vector2(cam_x, cam_y)) * pixel_scale
 		var size := Vector2(12, 2) * pixel_scale
@@ -774,7 +1023,9 @@ func _draw_overlay() -> void:
 		fp.x = _near_view(fp.x)
 		var c: Color = f.color
 		c.a = 1.0 - k
-		overlay_layer.draw_arc(view_origin + (fp - Vector2(cam_x, cam_y)) * pixel_scale, (2.0 + f.size * k) * pixel_scale, 0, TAU, 24, c, 2.0)
+		# Negative sizes shrink inwards (an implosion).
+		var r: float = (2.0 + f.size * k) if f.size >= 0.0 else (2.0 - f.size * (1.0 - k))
+		overlay_layer.draw_arc(view_origin + (fp - Vector2(cam_x, cam_y)) * pixel_scale, r * pixel_scale, 0, TAU, 24, c, 2.0)
 	# Hovered or held vessel: a faint outline of its mask bounds, and the hand.
 	if hover_vessel >= 0:
 		var v := sim.get_vessel_info(hover_vessel)
@@ -814,6 +1065,16 @@ func _draw_overlay() -> void:
 			else:
 				var x := view_origin.x + (_near_view(a.x + 0.5) - cam_x) * pixel_scale
 				overlay_layer.draw_line(Vector2(x, view.position.y), Vector2(x, view.end.y), col, 1.0)
+	if overlay_mode == 3:
+		_draw_air_arrows()
+	# The bellows' nozzle and where it blows.
+	if bellows_on:
+		var n := Vector2(_near_view(bellows_nozzle.x), bellows_nozzle.y)
+		var a := view_origin + (n - Vector2(cam_x, cam_y)) * pixel_scale
+		var m := _mouse_world()
+		var b := view_origin + (Vector2(_near_view(m.x), m.y) - Vector2(cam_x, cam_y)) * pixel_scale
+		overlay_layer.draw_circle(a, 3.0, Color(0.8, 0.95, 1.0, 0.8))
+		overlay_layer.draw_line(a, b, Color(0.8, 0.95, 1.0, 0.6), 2.0)
 	_draw_loupe_frame()
 	if overlay_mode != 2:
 		return
@@ -1011,7 +1272,7 @@ func _build_palette() -> void:
 	col.add_child(_palette_box)
 	_palette_cat = OptionButton.new()
 	_palette_cat.focus_mode = Control.FOCUS_NONE
-	_palette_cat.tooltip_text = "Category (a folder in data/objects). 1-9 place the first nine shown here at the mouse."
+	_palette_cat.tooltip_text = "Category (a folder in data/objects). Shift+1-9 place the first nine shown here at the mouse."
 	_palette_cat.item_selected.connect(func(i: int) -> void:
 		palette_category = "" if i == 0 else _palette_cat.get_item_text(i)
 		_fill_palette())

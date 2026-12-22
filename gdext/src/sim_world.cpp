@@ -19,6 +19,7 @@ bool SimWorld::create(int width, int height, int threads) {
 	height = std::max(chh, (height + chh - 1) / chh * chh);
 	world_ = std::make_unique<alx::World>(width, height, unsigned(std::max(0, threads)));
 	world_->vessel_feel = feel_;
+	world_->air_feel = air_feel_;
 	world_->on_wall_loss = [this](const alx::WallLoss &l) {
 		emit_signal("vessel_wall_lost", l.vessel, l.x, l.y, l.mask_x, l.mask_y,
 				String(alx::wall_loss_cause_name(l.cause)), l.destroyed);
@@ -129,13 +130,18 @@ String SimWorld::load_vessel_config(const String &toml_text) {
 	CharString utf8 = toml_text.utf8();
 	std::string err;
 	alx::VesselFeel feel;
+	alx::AirFeel air;
 	std::vector<alx::VesselTypeDef> types;
-	if (!alx::parse_vessel_config(std::string_view(utf8.get_data(), size_t(utf8.length())), feel, types, err)) {
+	if (!alx::parse_vessel_config(std::string_view(utf8.get_data(), size_t(utf8.length())), feel, types, err, &air)) {
 		return String::utf8(err.c_str());
 	}
 	feel_ = feel;
+	air_feel_ = air;
 	vessel_types_ = std::move(types);
-	if (world_) world_->vessel_feel = feel_;
+	if (world_) {
+		world_->vessel_feel = feel_;
+		world_->air_feel = air_feel_;
+	}
 	return "";
 }
 
@@ -251,12 +257,62 @@ Dictionary SimWorld::get_vessel_info(int id) const {
 	d["max_impact"] = v.max_impact;
 	d["sealed"] = v.sealed;
 	d["pressure"] = v.pressure;
+	d["outside_pressure"] = v.outside_pressure;
 	d["pocket"] = v.pocket;
 	d["stopper_rating"] = v.stopper_rating;
 	d["wall_rating"] = v.wall_rating;
 	d["stopper_material"] = v.stopper_material;
 	d["parent"] = v.parent;
+	d["agitation"] = v.agitation;
+	d["swing"] = v.swing;
+	d["fizz"] = v.fizz;
+	d["push"] = v.push;
+	d["grinding"] = v.grinding;
 	return d;
+}
+
+int SimWorld::stow_vessel(int id) {
+	if (!world_) return 0;
+	alx::StowedBody b;
+	if (!world_->stow_vessel(id, b)) return 0;
+	const int token = next_stow_++;
+	stowed_[token] = std::move(b);
+	return token;
+}
+
+int SimWorld::unstow_vessel(int token, float x, float y) {
+	auto it = stowed_.find(token);
+	if (!world_ || it == stowed_.end()) return -1;
+	const int id = world_->unstow_vessel(it->second, x, y);
+	if (id >= 0) stowed_.erase(it);
+	return id;
+}
+
+Dictionary SimWorld::get_stowed_info(int token) const {
+	Dictionary d;
+	auto it = stowed_.find(token);
+	if (it == stowed_.end()) return d;
+	const alx::StowedBody &b = it->second;
+	const alx::VesselShape &s = b.shape;
+	PackedInt32Array px;
+	px.resize(int64_t(s.w) * s.h);
+	for (int i = 0; i < s.w * s.h; i++) px.set(i, s.px[size_t(i)] == alx::kVesselWall ? int(s.mat.empty() ? b.wall_mat : s.mat[size_t(i)]) : 0);
+	for (const alx::StowedCell &c : b.contents) {
+		const int x = int(c.lx), y = int(c.ly);
+		if (x >= 0 && y >= 0 && x < s.w && y < s.h && px[int64_t(y) * s.w + x] == 0) px.set(int64_t(y) * s.w + x, c.mat);
+	}
+	d["w"] = s.w;
+	d["h"] = s.h;
+	d["pixels"] = px;
+	d["mass"] = b.mass;
+	d["contents"] = int(b.contents.size());
+	d["material"] = int(b.wall_mat);
+	d["damage"] = b.wall_pixels > 0 ? float(b.wall_lost) / float(b.wall_pixels) : 0.0f;
+	return d;
+}
+
+void SimWorld::forget_stowed(int token) {
+	stowed_.erase(token);
 }
 
 int SimWorld::stopper_vessel(int id, int material, int thickness) {
@@ -384,8 +440,43 @@ Dictionary SimWorld::get_stats() const {
 	d["physics_ms"] = s.physics_ms;
 	d["awake_bodies"] = s.awake_bodies;
 	d["terrain_shapes"] = s.terrain_shapes;
+	d["air_ms"] = s.air_ms;
+	d["air_cells"] = s.air_cells;
+	d["air_max_wind"] = s.air_max_wind;
+	d["air_wind_energy"] = s.air_wind_energy;
 	d["total_chunks"] = world_->chunks_x() * world_->chunks_y();
 	return d;
+}
+
+int SimWorld::get_air_width() const { return world_ ? world_->air_width() : 0; }
+int SimWorld::get_air_height() const { return world_ ? world_->air_height() : 0; }
+int SimWorld::get_air_cell() const { return alx::kAirCell; }
+
+Dictionary SimWorld::get_air_at(float x, float y) const {
+	Dictionary d;
+	if (!world_) return d;
+	const alx::AirSample a = world_->air_at(x, y);
+	d["pressure"] = a.pressure;
+	d["wind"] = Vector2(a.vx, a.vy);
+	d["temperature"] = a.temperature;
+	d["open"] = a.open;
+	return d;
+}
+
+void SimWorld::push_air(float x, float y, float radius, float vx, float vy, float amount) {
+	if (world_) world_->push_air(x, y, radius, vx, vy, amount);
+}
+
+void SimWorld::add_air_pressure(float x, float y, float radius, float atm) {
+	if (world_) world_->add_air_pressure(x, y, radius, atm);
+}
+
+Ref<Image> SimWorld::get_air_image(int x0, int y0, int w, int h) const {
+	if (!world_ || w <= 0 || h <= 0) return Ref<Image>();
+	PackedByteArray data;
+	data.resize(int64_t(w) * h * 4);
+	world_->write_air_data(x0, y0, w, h, data.ptrw());
+	return Image::create_from_data(w, h, false, Image::FORMAT_RGBA8, data);
 }
 
 Ref<Image> SimWorld::get_view_image(int x0, int y0, int w, int h) const {
@@ -462,6 +553,10 @@ void SimWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_vessel_target", "id", "x", "y", "angle"), &SimWorld::set_vessel_target);
 	ClassDB::bind_method(D_METHOD("release_vessel", "id"), &SimWorld::release_vessel);
 	ClassDB::bind_method(D_METHOD("get_vessel_info", "id"), &SimWorld::get_vessel_info);
+	ClassDB::bind_method(D_METHOD("stow_vessel", "id"), &SimWorld::stow_vessel);
+	ClassDB::bind_method(D_METHOD("unstow_vessel", "token", "x", "y"), &SimWorld::unstow_vessel);
+	ClassDB::bind_method(D_METHOD("get_stowed_info", "token"), &SimWorld::get_stowed_info);
+	ClassDB::bind_method(D_METHOD("forget_stowed", "token"), &SimWorld::forget_stowed);
 	ClassDB::bind_method(D_METHOD("stopper_vessel", "id", "material", "thickness"), &SimWorld::stopper_vessel, DEFVAL(3));
 	ClassDB::bind_method(D_METHOD("blast", "x", "y", "strength", "radius"), &SimWorld::blast);
 	ClassDB::bind_method(D_METHOD("add_chunk", "cells", "vx", "vy"), &SimWorld::add_chunk, DEFVAL(0.0f), DEFVAL(0.0f));
@@ -479,6 +574,13 @@ void SimWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("find_material", "name"), &SimWorld::find_material);
 	ClassDB::bind_method(D_METHOD("get_cell_info", "x", "y"), &SimWorld::get_cell_info);
 	ClassDB::bind_method(D_METHOD("get_stats"), &SimWorld::get_stats);
+	ClassDB::bind_method(D_METHOD("get_air_width"), &SimWorld::get_air_width);
+	ClassDB::bind_method(D_METHOD("get_air_height"), &SimWorld::get_air_height);
+	ClassDB::bind_method(D_METHOD("get_air_cell"), &SimWorld::get_air_cell);
+	ClassDB::bind_method(D_METHOD("get_air_at", "x", "y"), &SimWorld::get_air_at);
+	ClassDB::bind_method(D_METHOD("push_air", "x", "y", "radius", "vx", "vy", "amount"), &SimWorld::push_air, DEFVAL(0.5f));
+	ClassDB::bind_method(D_METHOD("add_air_pressure", "x", "y", "radius", "atm"), &SimWorld::add_air_pressure);
+	ClassDB::bind_method(D_METHOD("get_air_image", "x0", "y0", "w", "h"), &SimWorld::get_air_image);
 	ClassDB::bind_method(D_METHOD("get_view_image", "x0", "y0", "w", "h"), &SimWorld::get_view_image);
 	ClassDB::bind_method(D_METHOD("get_palette_image"), &SimWorld::get_palette_image);
 	ClassDB::bind_method(D_METHOD("get_view_essence_image", "x0", "y0", "w", "h"), &SimWorld::get_view_essence_image);

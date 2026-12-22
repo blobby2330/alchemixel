@@ -1,0 +1,27 @@
+# An object for the sandbox's palette, made in the object editor (Devkit F3).
+# Each character of rows is one cell: "." is nothing, "~" is inside (vessels
+# only: leave it out and the inside is found automatically), anything else
+# is a substance from [legend]. The id finds a renamed substance again.
+name = "press tub"
+kind = "vessel"
+rows = [
+	"www................................www",
+	"www................................www",
+	"www................................www",
+	"www................................www",
+	"www................................www",
+	"www................................www",
+	"www................................www",
+	"www................................www",
+	"www................................www",
+	"www................................www",
+	"www................................www",
+	"www................................www",
+	"www................................www",
+	"wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
+	"wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
+	"wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
+]
+
+[legend]
+w = { substance = "wood", id = 2 }

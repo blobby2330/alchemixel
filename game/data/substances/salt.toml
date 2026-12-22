@@ -2,6 +2,7 @@ name = "salt"
 id = 6
 phase = "powder"
 density = 2100
+hardness = 2.5
 conductivity = 0.2
 wet_clumping = 0.5
 colors = ["#dcd6ce", "#e4dfd8", "#eeeae4", "#f6f3ee"]

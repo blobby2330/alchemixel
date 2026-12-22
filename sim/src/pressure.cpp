@@ -15,6 +15,7 @@ namespace {
 
 constexpr double kKelvin = 273.15;
 constexpr float kNever = std::numeric_limits<float>::infinity();
+constexpr float kImplodeMargin = 1.5f; // walls hold this much more pressing in than out
 const int D8x[8] = { 1, 1, 0, -1, -1, -1, 0, 1 };
 const int D8y[8] = { 0, 1, 1, 1, 0, -1, -1, -1 };
 
@@ -74,13 +75,27 @@ void World::update_pressures() {
 	}
 	// Then let what is over its limit give. Popping makes new bodies (and may
 	// grow vessels_), so go by index and look each one up again.
+	// What the walls hold against is the open air around them, not a fixed
+	// one atmosphere: a blast outside can crush a sealed vial, and thin air
+	// outside lets a stopper go sooner.
 	const size_t n = vessels_.size();
+	for (size_t k = 0; k < n; k++) {
+		Vessel &v = vessels_[k];
+		if (!v.alive) continue;
+		v.outside = v.sealed ? 1.0f + air_over_near(v.pose.x, v.pose.y, int(v.shape.radius) / kAirCell + 2) : 1.0f;
+	}
 	for (size_t k = 0; k < n; k++) {
 		if (!vessels_[k].alive || !vessels_[k].sealed) continue;
 		const Vessel &v = vessels_[k];
-		const float over = v.pressure - 1.0f;
+		const float over = v.pressure - v.outside;
 		const float stop = v.stopper_rating > 0.0f ? v.stopper_rating : kNever;
 		const float wall = v.wall_rating > 0.0f ? v.wall_rating : kNever;
+		if (over < 0.0f) {
+			// Crushed from outside. Only the walls give (a stopper is pushed in
+			// tighter); they hold a little more this way round.
+			if (-over > kImplodeMargin * wall) implode_vessel(int(k), vessels_[k], -over);
+			continue;
+		}
 		if (over <= std::min(stop, wall)) continue;
 		if (stop <= wall) pop_stopper(int(k), vessels_[k]);
 		else burst_vessel(int(k), vessels_[k]);
@@ -159,6 +174,7 @@ void World::update_pressure(int id, Vessel &v) {
 			room++;
 		}
 	}
+	gas += double(v.fizz); // shaken out of fizzy liquids (update_fizz)
 	v.sealed = true;
 	v.pressure = room > 0 ? float(std::min(gas / room, 100.0)) : 1.0f;
 	region_pressure_[me] = v.pressure;
@@ -213,7 +229,7 @@ void World::update_pressure(int id, Vessel &v) {
 void World::pop_stopper(int id, Vessel &vref) {
 	const uint8_t me = uint8_t(id + 1);
 	const MatId sm = vref.stopper_mat;
-	const float over = vref.pressure - 1.0f;
+	const float over = vref.pressure - vref.outside;
 	Rng rng(uint32_t(tick_) * 0x9E3779B9u ^ uint32_t(id) * 0x85EBCA6Bu);
 
 	// The plug: the stopper material connected to the weakest cell.
@@ -306,6 +322,9 @@ void World::pop_stopper(int id, Vessel &vref) {
 	const double kick = (plug_mass * speed + 0.05 * pocket_cells * over) * vessel_feel.blast * kTicksPerSecond;
 	b2Body_ApplyLinearImpulseToCenter(vb, b2Vec2{ float(-dx * kick), float(-dy * kick) }, true);
 	blast_impl(qx, qy, 0.5 * over * vessel_feel.blast, 3.0 + 2.0 * std::sqrt(over));
+	// The rest of the gas rushes out into the room: a puff, and a jet out of the neck.
+	air_puff(qx, qy, double(over) * pocket_cells / (kAirCell * kAirCell) * air_feel.vent, dx, dy,
+			std::min(1.5 * std::sqrt(double(over)), 3.0) * air_feel.vent, AirPuffCause::Pop);
 
 	v.sealed = false;
 	v.pressure = 1.0f;
@@ -315,7 +334,7 @@ void World::pop_stopper(int id, Vessel &vref) {
 }
 
 void World::burst_vessel(int id, Vessel &v) {
-	const float over = v.pressure - 1.0f;
+	const float over = v.pressure - v.outside;
 	const uint32_t c = v.weak_wall;
 	const double cx = double(c % uint32_t(w_)) + 0.5, cy = double(c / uint32_t(w_)) + 0.5;
 
@@ -347,8 +366,41 @@ void World::burst_vessel(int id, Vessel &v) {
 	const int count = int(double(pocket_cells) * std::clamp(0.2 * over * vessel_feel.blast, 0.0, 0.8));
 	const double reach = 8.0 + 6.0 * std::sqrt(over) * vessel_feel.blast;
 	eject_pocket(id, cx, cy, dx, dy, 1.1, count, reach);
+	air_puff(cx, cy, double(over) * pocket_cells / (kAirCell * kAirCell) * air_feel.vent, dx, dy,
+			std::min(1.0 * std::sqrt(double(over)), 3.0) * air_feel.vent, AirPuffCause::Burst);
 	shatter_vessel(id, cx, cy, 0.9 * std::sqrt(std::max(0.0f, over)) * vessel_feel.blast, WallLossCause::Burst, over);
 	blast_impl(cx, cy, over * vessel_feel.blast, 5.0 + 3.0 * std::sqrt(over));
+}
+
+// The air outside is stronger than what is inside by `under` atm: the walls
+// cave in. The shards are not thrown; the air rushing into the hole sucks
+// them (and anything loose nearby) in, then lets go.
+void World::implode_vessel(int id, Vessel &v, float under) {
+	const uint32_t c = v.weak_wall;
+	const double cx = double(c % uint32_t(w_)) + 0.5, cy = double(c / uint32_t(w_)) + 0.5;
+	SimEvent e;
+	e.tick = tick_;
+	e.type = SimEventType::VesselImplode;
+	e.vessel = id;
+	e.x = float(cx);
+	e.y = float(cy);
+	e.value = under;
+	e.data = v.wall_mat;
+	events_.push(e);
+	// The pocket's middle, where the air rushes to.
+	double pcx = 0, pcy = 0;
+	for (uint32_t i : v.pocket) {
+		pcx += wrap_dx(double(i % uint32_t(w_)) + 0.5 - cx);
+		pcy += double(i / uint32_t(w_)) + 0.5;
+	}
+	const double n = double(std::max<size_t>(1, v.pocket.size()));
+	pcx = cx + pcx / n;
+	pcy /= n;
+	const int pocket_cells = int(v.pocket.size());
+	shatter_vessel(id, cx, cy, 0.05, WallLossCause::Burst, -under);
+	// Whatever was in the pocket is open air now, at the pocket's pressure.
+	add_air_pressure(float(pcx), float(pcy), float(std::sqrt(double(pocket_cells)) * 0.6),
+			-std::min(under, 0.9f) * air_feel.vent);
 }
 
 // Throws up to `count` of the pocket's loose cells (nearest the opening first)
@@ -407,7 +459,12 @@ bool World::throw_cell(CellData d, double ox, double oy, double ang, double far,
 	return true;
 }
 
-void World::blast(float x, float y, float strength, float radius) { blast_impl(x, y, strength, radius); }
+void World::blast(float x, float y, float strength, float radius) {
+	blast_impl(x, y, strength, radius);
+	// And the bang's pressure in the room, which goes on to push things.
+	air_puff(x, y, double(strength) * 3.14159 * double(radius) * double(radius) / (kAirCell * kAirCell) * 0.25, 0.0,
+			0.0, 0.0, AirPuffCause::Blast);
+}
 
 // Loose cells in the radius are thrown outwards (furthest first, so the ones
 // behind have room to follow); rigid bodies get a kick away from the centre.

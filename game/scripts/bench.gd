@@ -51,6 +51,7 @@ var _ess_b: ImageTexture
 var _shader_b: ShaderMaterial
 var _last_wall_mat := -1
 var _mouse_lane := -1 ## which view the mouse is over: 0 = A, 1 = B, -1 = neither
+var _hands: Dictionary = {} ## world instance id -> [{id, x, y, motion, ...}] (scripted tool hands)
 var _vessel_kind: Dictionary = {} ## vessel id -> [type name, wall material id], for save_as_scenario
 var show_loupe := true
 var recording := false ## hides the loupe while the Devkit records a GIF
@@ -170,6 +171,7 @@ func restart() -> void:
 	for p in probes:
 		p.temp_a = PackedFloat32Array()
 		p.temp_b = PackedFloat32Array()
+	_hands.clear()
 	sim = _build_world(slot_a, "")
 	sim_b = null
 	if not split.is_empty():
@@ -222,6 +224,7 @@ func _build_world(a: String, swap: String) -> SimWorld:
 	if swap.is_empty() and a == slot_a:
 		_vessel_kind = kinds
 	_paint_image(w, sc, a)
+	_spawn_tools(w, sc, a)
 	if not filled.is_empty() or not stoppered.is_empty():
 		# Let the vessels land before filling them, so what goes in is
 		# carried from the start.
@@ -240,6 +243,78 @@ func _build_world(a: String, swap: String) -> SimWorld:
 			if m > 0:
 				w.stopper_vessel(s[0], m, 3)
 	return w
+
+
+## Objects from the library ([[object]]), lumps of a substance ([[lump]],
+## for tools to work on) and objects held by a scripted hand ([[hand]]): the
+## Grind and Squeeze scenarios.
+func _spawn_tools(w: SimWorld, sc: Dictionary, a: String) -> void:
+	var hands: Array = []
+	for o in sc.get("object", []):
+		_spawn_named(w, str(o.get("name", "")), float(o.get("x", W / 2)), float(o.get("y", H / 2)))
+	for l in sc.get("lump", []):
+		var m := _slot(w, str(l.get("substance", "slot_a")), a)
+		if m <= 0:
+			continue
+		var cx := float(l.get("x", W / 2))
+		var cy := float(l.get("y", H / 2))
+		var rx := float(l.get("w", 10)) * 0.5
+		var ry := float(l.get("h", 10)) * 0.5
+		var cells := PackedInt32Array()
+		for y in range(int(cy - ry), int(cy + ry) + 1):
+			for x in range(int(cx - rx), int(cx + rx) + 1):
+				var dx := (x + 0.5 - cx) / rx
+				var dy := (y + 0.5 - cy) / ry
+				if dx * dx + dy * dy <= 1.0:
+					cells.append_array([x, y, m])
+		w.add_chunk(cells)
+	for h in sc.get("hand", []):
+		var id := _spawn_named(w, str(h.get("name", "")), float(h.get("x", W / 2)), float(h.get("y", 20)))
+		if id >= 0:
+			hands.append({id = id, x = float(h.get("x", W / 2)), y = float(h.get("y", 20)),
+				motion = str(h.get("motion", "grind")), depth = float(h.get("depth", 8)),
+				sweep = float(h.get("sweep", 6)), rest_y = 0.0, start = int(h.get("start", 60)), period = float(h.get("period", 50))})
+	_hands[w.get_instance_id()] = hands
+
+
+func _spawn_named(w: SimWorld, name: String, x: float, y: float) -> int:
+	for o in Objects.objects:
+		if str(o.name) == name:
+			var why := []
+			var id := Objects.spawn(w, o, x, y, 0, why)
+			if id < 0:
+				error = str(why[0]) if not why.is_empty() else "could not place " + name
+			return id
+	error = "scenario wants unknown object " + name
+	return -1
+
+
+## The scripted hands: each holds its object from `start` on and moves it.
+## grind: down onto the work, pressing `depth` cells past where it stops, and
+## back and forth by `sweep`. press: screws down `depth` cells past the work
+## over `period` ticks, and holds there.
+func _run_hands(w: SimWorld) -> void:
+	for h in _hands.get(w.get_instance_id(), []):
+		var info := w.get_vessel_info(h.id)
+		if info.is_empty():
+			continue
+		var t: int = _scenario_ticks - int(h.start)
+		if t < 0:
+			continue
+		if t == 0 or not info.held:
+			w.grab_vessel(h.id, info.x, info.y)
+			h.rest_y = float(info.y)
+		var ty: float
+		var tx: float = h.x
+		if h.motion == "press":
+			ty = lerpf(h.rest_y, H + h.depth, clampf(t / maxf(1.0, h.period), 0.0, 1.0))
+		else:
+			# Round and round: pressed down onto the work (which holds it up),
+			# easing off as it swings to the sides so it can ride over.
+			var a: float = t * TAU / maxf(1.0, h.period)
+			tx += h.sweep * sin(a)
+			ty = H + h.depth * (0.55 + 0.45 * cos(2.0 * a)) - 12.0 * (1.0 - cos(2.0 * a)) * 0.5
+		w.set_vessel_target(h.id, tx, minf(ty, H + h.depth), 0.0)
 
 
 func _slot(w: SimWorld, s: String, a: String) -> int:
@@ -348,9 +423,11 @@ func step_once() -> void:
 
 func _tick() -> void:
 	_run_spouts(sim, slot_a)
+	_run_hands(sim)
 	sim.step()
 	if sim_b != null:
 		_run_spouts(sim_b, b_substance())
+		_run_hands(sim_b)
 		sim_b.step()
 	_scenario_ticks += 1
 	_sample_probes()

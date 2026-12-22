@@ -17,6 +17,7 @@
 
 #include "alx/material.h"
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <string>
@@ -80,6 +81,33 @@ struct VesselFeel {
 	float slosh_freq = 1.0f;     // multiplies the natural slosh frequency (from vessel width)
 	float slosh_damping = 0.2f;  // 0..1 damping ratio of the slosh spring
 	float throw_scale = 1.0f;    // velocity kept when let go
+	// The hand. A held body's grab point follows the mouse at max_speed and
+	// max_accel only while it weighs no more than hand_mass; heavier ones get
+	// slower to start, stop and turn (by the square root of the ratio, down
+	// to a quarter). Jerking the hand swings a body held off its centre of
+	// mass about the grab point (swing), and the wrist pulls it back
+	// (swing_spring, swing_damping).
+	float hand_mass = 300.0f;    // in water cells (an empty 16 x 22 glass beaker weighs ~280, full of water ~520)
+	float swing = 0.2f;          // 0 = rigid wrist
+	float swing_spring = 0.03f;  // per tick^2: how quickly the wrist straightens it
+	float swing_damping = 0.35f; // 0..1 damping ratio of the swing
+	float max_swing = 25.0f;     // degrees either way
+	// Shaking: a held body jiggled back and forth builds up agitation (about
+	// 1 for a brisk shake, up to 4). Agitation above shake_threshold loosens
+	// clumped powders and sticky liquids inside, and liquids with `fizz`
+	// release gas into a sealed vessel (fizz_rate scales how fast).
+	float shake_threshold = 0.4f;
+	float fizz_rate = 0.02f;
+	// Tools ([tools] in vessels.toml): how fast a held body wears down what it
+	// rubs and presses against (grind_rate), squeezes liquid out of it
+	// (squeeze_rate), and how hard a press cracks glass (crush_press: the
+	// push, 0..1.5, at which a body of something that shatters breaks under
+	// a tool at least as hard). The push is how far the hand is ahead of the
+	// grab point, over push_reach cells.
+	float grind_rate = 0.1f;
+	float squeeze_rate = 0.06f;
+	float crush_press = 1.2f;
+	float push_reach = 8.0f;
 	// Rigid body contact feel (Box2D).
 	float friction = 0.6f;            // against the bench and other vessels
 	float restitution = 0.05f;        // bounce, 0..1
@@ -93,6 +121,24 @@ struct VesselFeel {
 	float blast = 1.0f;         // scales how hard a pop or burst throws contents and nearby things
 };
 
+// Tuning of the open air (World's air grid, see world.h). [air] in vessels.toml.
+struct AirFeel {
+	bool enabled = true;
+	float wave_speed = 0.45f;     // how fast pressure spreads: air cells per tick (< 0.7)
+	float pressure_loss = 0.006f; // share of the over- or underpressure the room soaks up per tick
+	float wind_loss = 0.012f;     // share of the wind lost per tick
+	float advect = 0.4f;          // 0..1, how much the wind carries itself along (swirls, plumes); high values can ring
+	float buoyancy = 0.006f;      // how hard hot air rises (and cold air sinks)
+	float heat_carry = 1.0f;      // 0..1, how much the wind carries the air's heat
+	float gas_drift = 1.0f;       // how readily gases, smoke and fire go with the wind
+	float powder_drift = 1.0f;    // ... powders (above powder_wind)
+	float liquid_drift = 1.0f;    // ... liquids (above liquid_wind)
+	float powder_wind = 1.2f;     // cells per tick of wind before it moves powder of density 1000
+	float liquid_wind = 2.0f;     // ... liquid of density 1000
+	float body_push = 1.0f;       // scales how hard pressure and wind push rigid bodies
+	float vent = 1.0f;            // scales the puff a popped stopper or a burst vessel lets into the room
+};
+
 // A vessel type from vessels.toml: a name, a mask image and a wall material.
 struct VesselTypeDef {
 	std::string name;
@@ -102,8 +148,9 @@ struct VesselTypeDef {
 
 // Parses vessels.toml. On failure returns false and fills error; feel and types
 // are only written on success.
+// With air given, its [air] section is read too.
 bool parse_vessel_config(std::string_view toml_text, VesselFeel &feel, std::vector<VesselTypeDef> &types,
-		std::string &error);
+		std::string &error, AirFeel *air = nullptr);
 
 // Why a vessel lost a wall pixel.
 enum class WallLossCause : uint8_t {
@@ -115,6 +162,7 @@ enum class WallLossCause : uint8_t {
 	Other = 6,
 	Burst = 7,  // overpressure blew it out
 	Impact = 8, // it shattered when something hit it hard
+	Grind = 9,  // a tool wore it away, squeezed it or crushed it
 };
 const char *wall_loss_cause_name(WallLossCause c);
 
@@ -156,11 +204,38 @@ struct VesselInfo {
 	// Pressure.
 	bool sealed = false;    // part of the inside is closed off from the outside air
 	float pressure = 1.0f;  // atm in the sealed part (1 = ambient; 1 when not sealed)
+	float outside_pressure = 1.0f; // atm of the open air around it (what the walls hold against)
 	int pocket = 0;         // cells in the sealed part (gas, air, liquid and powder)
 	float stopper_rating = 0;  // overpressure the weakest stopper holds (0 = no stopper that can give)
 	float wall_rating = 0;     // overpressure the weakest wall around the pocket holds (0 = never bursts)
 	int stopper_material = 0;  // what the weakest stopper is made of (0 = none)
 	int parent = -1;        // a stopper that popped out of this vessel (or -1)
+	// Hand.
+	float agitation = 0;    // how hard it is being shaken (0 still, ~1 brisk, up to 4)
+	float swing = 0;        // radians the hand's jerks swing it off the target angle
+	float fizz = 0;         // gas shaken out of fizzy liquids, in cells of air (sealed only)
+	float push = 0;         // held: how hard the hand pushes it on (0..1.5): what tools press with
+	float grinding = 0;     // held: pixels it wore down or squeezed in the last tick
+};
+
+// A body taken out of the world whole (into the player's hotbar): its shape,
+// its walls' temperatures and its contents, cell by cell. World::stow_vessel
+// makes one and World::unstow_vessel puts it back, upright.
+struct StowedCell {
+	float lx = 0, ly = 0; // position in the upright mask, pixel units (centres at +0.5)
+	uint16_t mat = 0;
+	float temp = 20.0f;
+	uint8_t life = 0, seed = 0;
+	std::array<uint8_t, 4> ess{};
+};
+struct StowedBody {
+	VesselShape shape;
+	uint16_t wall_mat = 0;
+	std::vector<float> wall_temp; // per mask pixel
+	int wall_pixels = 0, wall_lost = 0;
+	float mass = 0;               // walls + contents when stowed, water cells
+	float max_impact = 0;
+	std::vector<StowedCell> contents;
 };
 
 // ------------------------------------------------------------- rasterizing

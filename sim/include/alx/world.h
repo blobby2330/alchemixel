@@ -30,6 +30,10 @@ constexpr int kFallLookahead = 16;
 // Cells never move further than this per tick, so chunks two apart in the
 // checkerboard never write to the same cells.
 constexpr int kMaxReach = kChunkSize / 2 - 1;
+// The open air is simulated on a coarse grid: one air cell is this many cells
+// on a side, so a sim chunk holds 16 x 16 air cells.
+constexpr int kAirCell = 4;
+constexpr int kAirPerChunk = kChunkSize / kAirCell;
 
 struct CellInfo {
 	MatId material = kEmpty;
@@ -49,6 +53,18 @@ struct StepStats {
 	double physics_ms = 0.0; // Box2D's share of vessel_ms
 	int awake_bodies = 0;
 	int terrain_shapes = 0;  // static colliders Box2D currently holds for the grid
+	double air_ms = 0.0;
+	int air_cells = 0;       // air cells stepped this tick (0 = the air is still everywhere)
+	float air_max_wind = 0;  // fastest wind anywhere, cells per tick (for a wind sound)
+	float air_wind_energy = 0; // sum of wind speed squared over the air cells (how windy the room is)
+};
+
+// The open air at a point (World::air_at).
+struct AirSample {
+	float pressure = 1.0f; // atm (1 = the room's normal pressure)
+	float vx = 0, vy = 0;  // wind, cells per tick
+	float temperature = 20.0f; // average over the air and gas in that air cell
+	bool open = true;      // air can flow there (not solid or liquid)
 };
 
 class World {
@@ -123,6 +139,14 @@ public:
 	// Where the held vessel's grab point should go, and its target angle (radians).
 	void set_vessel_target(int id, float wx, float wy, float angle);
 	void release_vessel(int id);
+	// Takes the body out of the world whole, contents and all (into the
+	// player's hotbar). Contents that are not inside it (spilt) stay behind.
+	// False (and nothing changes) if there is no such body.
+	bool stow_vessel(int id, StowedBody &out);
+	// Puts a stowed body back upright with its wall centroid at (x, y) (moved
+	// up until it fits, as add_vessel), its contents inside it. Returns the id
+	// or -1.
+	int unstow_vessel(const StowedBody &b, float x, float y);
 	bool vessel_info(int id, VesselInfo &out) const;
 	std::vector<int> vessel_ids() const;
 	// Cells of material m inside the vessel right now (kNoMat = any non-empty).
@@ -174,6 +198,45 @@ public:
 	// outwards and rigid bodies get a kick. strength ~ atm of overpressure.
 	void blast(float x, float y, float strength, float radius);
 
+	// ---------------------------------------------------------- air
+	// The open air: a coarse grid of pressure and wind (one air cell per
+	// kAirCell x kAirCell cells) over everything that is not solid, liquid,
+	// a rigid body or a sealed vessel's inside. Pressure spreads as a wave and
+	// pushes wind from high to low; hot air rises and draws cooler air in
+	// behind it; the wind carries itself, the air's heat, gases, smoke and
+	// fire, and when strong enough powders and liquids; pressure differences
+	// and wind push rigid bodies. A sealed vessel holds against the air
+	// around it, so it bursts on the difference (and a strong enough blast
+	// outside crushes it); whatever a popped stopper or a burst lets out puffs
+	// into the room. Explosive substances (their `explosive` field) add
+	// pressure where they burn. Air sleeps where it is still, so a calm room
+	// costs nothing.
+	AirFeel air_feel;
+	int air_width() const { return aw_; }
+	int air_height() const { return ah_; }
+	AirSample air_at(float x, float y) const;
+	// Adds `atm` of pressure spread over a disc (negative = suction).
+	void add_air_pressure(float x, float y, float radius, float atm);
+	// Blows: wind (vx, vy) cells per tick over a disc, mixed in by `amount` (0..1).
+	void push_air(float x, float y, float radius, float vx, float vy, float amount = 0.5f);
+	// 4 bytes per air cell of the window (in air cells, x0 wraps): pressure
+	// (128 + 40 x atm over the room, clamped), wind x and y (128 + 40 x cells
+	// per tick), and 255 where air can flow (0 where it cannot).
+	void write_air_data(int x0, int y0, int w, int h, uint8_t *out) const;
+
+	// ---------------------------------------------------------- tools
+	// Anything held is a tool. Each tick a held body works the cells next to
+	// its walls: pixels of other bodies, and loose powders. How hard it works
+	// them is how fast it rubs past them (relative speed) plus how hard the
+	// hand pushes it on (VesselInfo::push: how far the hand is ahead of the
+	// grab point, because something is in the way). Only what is no harder
+	// than the tool's own surface gives: a stone pestle grinds rock to grit
+	// (the substance's grind_into), crumbles salt lumps, grinds glass shards
+	// to dust and squeezes juice out of herbs (squeeze_into, squeeze_left);
+	// pressed hard on glass (crush_press), it cracks it. A wooden spoon only
+	// crumbles softer things, and a brush (bristles of hardness ~1) just
+	// sweeps. Grind and Squeeze events report the work for sound.
+
 	// ---------------------------------------------------------- events
 	// Things that happened, for sound and cosmetic effects. See events.h.
 	const EventRing &events() const { return events_; }
@@ -218,6 +281,10 @@ private:
 		double hist_x[2] = { 0, 0 }, hist_y[2] = { 0, 0 };
 		int hist_n = 0;
 		float qx = 0, qy = 0, qvx = 0, qvy = 0; // apparent gravity and its rate (slosh spring)
+		double swing_a = 0, swing_w = 0; // hand swing off the target angle (radians, per tick)
+		float agitation = 0;             // smoothed shaking (see VesselFeel)
+		float fizz = 0;                  // gas shaken out of fizzy contents (air cells)
+		float push = 0, grinding = 0;    // tool work (tools.cpp)
 		bool sloshing = false;
 		std::vector<float> wall_temp;       // per mask pixel
 		std::vector<uint32_t> wall_cells;   // world cell indices stamped as walls
@@ -228,6 +295,7 @@ private:
 		// Pressure (update_pressure).
 		bool sealed = false;
 		float pressure = 1.0f;
+		float outside = 1.0f; // the open air's pressure at the weakest point
 		float stopper_rating = 0.0f, wall_rating = 0.0f;
 		MatId stopper_mat = kEmpty;
 		uint32_t weak_wall = 0, weak_stopper = 0; // the cells that give first
@@ -247,6 +315,7 @@ private:
 	struct RegionGravity {
 		bool active = false;
 		float gx = 0, gy = 0;
+		float loosen = 0; // 0..1: shaking loosens clumps and sticky cells inside by this much
 	};
 
 	// A lifted cell: everything that moves with it.
@@ -307,6 +376,7 @@ private:
 	void drive_held_vessel(Vessel &v);
 	void settle_vessel_pose(int id, Vessel &v); // verify Box2D's pose against the grid, restamp, slosh
 	void update_slosh(int id, Vessel &v);
+	void update_fizz(int id, Vessel &v); // shaking a sealed vessel releases gas from fizzy liquids
 	bool vessel_blocked(int id, const Vessel &v, const Pose &p) const;
 	void compute_vessel_loads(int id, Vessel &v);
 	void apply_vessel_loads(Vessel &v);
@@ -319,6 +389,10 @@ private:
 	bool ignoring(const Vessel &v, uint8_t owner) const; // v passes through that vessel's walls for now
 	void set_group(int id, Vessel &v, int group, uint64_t until);
 
+	// Tools (tools.cpp)
+	void update_tools();
+	void work_with_tool(int id, Vessel &v, std::vector<std::pair<int, std::pair<float, float>>> &crush);
+
 	// Breaking (glass.cpp)
 	void update_breakage();
 	void sag_vessel(int id, Vessel &v);
@@ -329,11 +403,35 @@ private:
 	bool split_if_disconnected(int id);
 	int break_apart(int id, const std::vector<int> &piece_of, double x, double y, double kick, size_t min_size);
 
+	// Air (air.cpp)
+	void init_air();
+	void clear_air();
+	void update_air();
+	void sample_air_chunk(int cx, int cy);
+	void apply_air_to_bodies();
+	// Pressure of the open air near (x, y), atm over the room's (open air cells
+	// within `reach` air cells, averaged). 0 if there are none.
+	float air_over_near(double x, double y, int reach) const;
+	// Lets gas out into the room: `atm_cells` of overpressure (atm x air cells)
+	// spread around (x, y), and a jet of `speed` cells per tick along (dx, dy).
+	void air_puff(double x, double y, double atm_cells, double dx, double dy, double speed, AirPuffCause cause);
+	// Wind at a cell for moving it (cells per tick), or false if still.
+	bool air_wind(int x, int y, float &vx, float &vy) const {
+		if (air_calm_) return false;
+		const size_t c = size_t(y / kAirCell) * size_t(aw_) + size_t(x / kAirCell);
+		vx = awx_[c];
+		vy = awy_[c];
+		return vx != 0.0f || vy != 0.0f;
+	}
+	bool air_drift(int x, int y, const Material &M, uint32_t &rng);
+	void note_explosion(int x, int y, float atm); // any thread
+
 	// Pressure (pressure.cpp)
 	void update_pressures();
 	void update_pressure(int id, Vessel &v);
 	void pop_stopper(int id, Vessel &v);
 	void burst_vessel(int id, Vessel &v);
+	void implode_vessel(int id, Vessel &v, float under);
 	void eject_pocket(int id, double ox, double oy, double dx, double dy, double spread, int count, double reach);
 	void blast_impl(double x, double y, double strength, double radius);
 	bool throw_cell(CellData d, double ox, double oy, double ang, double far, uint8_t me);
@@ -417,6 +515,25 @@ private:
 	int vessel_lost_ = 0;
 	std::vector<int> bfs_seen_; // scratch, tick stamp per cell
 	int bfs_stamp_ = 0;
+
+	// Air grid (air.cpp). Pressure is atm over the room's; face velocities
+	// in air cells per tick: au_ on the face between an air cell and the one
+	// to its right, av_ between it and the one below. awx_/awy_: the wind at
+	// air cell centres in cells per tick, also filled in over closed air
+	// cells from their open neighbours (the surface of a pile, a body's skin).
+	int aw_ = 0, ah_ = 0;
+	std::vector<float> ap_, au_, av_, ap2_, au2_, av2_, awx_, awy_;
+	std::vector<uint8_t> aopen_;   // open cells in the air cell (0..kAirCell^2)
+	std::vector<uint8_t> aloose_;  // gas cells (low nibble) and powder/liquid cells (high nibble), saturating at 15
+	std::vector<float> atemp_;     // mean temperature of the open cells
+	std::vector<uint8_t> achunk_ttl_;  // per sim chunk: ticks the air there stays awake
+	std::vector<uint8_t> achunk_warm_; // per sim chunk: has air hot or cold enough to rise or sink
+	std::vector<int> achunk_list_;     // scratch: chunks stepped this tick
+	std::unique_ptr<std::atomic<int>[]> asrc_; // explosions this tick, per air cell (1/1000 atm)
+	std::atomic<bool> asrc_any_{ false };
+	bool air_calm_ = true;
+	bool air_resample_all_ = true;
+	float air_puff_explosion_ = 0.0f; // explosion pressure this tick, for one AirPuff event
 
 	StepStats stats_;
 };

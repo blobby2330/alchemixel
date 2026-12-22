@@ -1,0 +1,16 @@
+name = "herb_juice"
+id = 30
+phase = "liquid"
+density = 1030
+viscosity = 0.3
+dispersion = 4
+conductivity = 0.3
+heat_capacity = 3
+boil_above = 100
+boil_into = "steam"
+colors = ["#5f9e3a", "#6aab42", "#548f33", "#78b84d"]
+grain = "blotches"
+top_highlight = 1
+essences = [30, 0, 0, 0]
+sound = "splash"
+sound_pitch = 0.9

@@ -14,7 +14,7 @@ const PHASES := ["solid", "powder", "liquid", "gas"]
 
 ## The cards of the Behavior tab, in order. A field's "phases" limits where it
 ## is shown (and so where it matters).
-const BEHAVIOR_CARDS := ["Phase", "Flow", "Sticking", "Clumping", "Heat", "State changes", "Burning", "Corrosion", "Pressure", "Lifetime", "Essences"]
+const BEHAVIOR_CARDS := ["Phase", "Flow", "Sticking", "Clumping", "Heat", "State changes", "Burning", "Corrosion", "Pressure", "Tools", "Lifetime", "Essences"]
 const LOOK_CARDS := ["Palette", "Grain", "Surface", "Depth", "Glow", "Heat response", "Sparkle", "Mixture", "Relief", "Label"]
 const SOUND_CARDS := ["Voice"]
 const GRAINS := ["speckle", "blotches", "strata", "veins", "stripes"]
@@ -97,12 +97,25 @@ const FIELDS: Array[Dictionary] = [
 		phases = ["gas"], help = "How many cells of air one cell of it is worth in a sealed vessel. Steam is 6: boiling water in a stoppered flask builds pressure fast. Hotter gas presses harder."},
 	{key = "burst_pressure", label = "holds (atm)", card = "Pressure", type = "float", default = 0.0, min = 0.0, max = 50.0,
 		phases = ["solid"], help = "Overpressure (atm above the room) it holds back as a stopper or a vessel wall before it gives: a cork pops out, glass bursts. Weaker when hot. 0 = never gives."},
+	{key = "fizz", label = "fizz", card = "Pressure", type = "float", default = 0.0, min = 0.0, max = 1.0,
+		phases = ["liquid"], help = "0 to 1: how much gas shaking it lets loose in a sealed vessel. Shake a corked vial of it and the pressure builds until the cork pops. Moonwater is 0.5."},
+	{key = "explosive", label = "explosive (atm)", card = "Pressure", type = "float", default = 0.0, min = 0.0, max = 100.0,
+		help = "How hard it bangs when it burns away or reacts into something else: the overpressure a patch of it 4 cells across leaves in the open air. Blastpowder is 12. The bang throws powders and knocks vessels over. 0 = no bang."},
 	{key = "shatter_into", label = "shatters into", card = "Pressure", type = "material", default = "",
 		phases = ["solid"], help = "What the bits of it too small to be shards become when it shatters (glass shards). None = nothing."},
 	{key = "shatter_speed", label = "shatters at", card = "Pressure", type = "float", default = 0.0, min = 0.0, max = 30.0,
 		phases = ["solid"], help = "Cells per tick: a vessel (or chunk) of it breaks into rigid shards when it hits something this fast. A drop from a shelf is about 6. 0 = never shatters."},
 	{key = "sag", label = "sag when hot", card = "Pressure", type = "float", default = 0.0, min = 0.0, max = 1.0,
 		phases = ["solid"], help = "0 to 1: how fast vessel walls of it slump under their own weight once hotter than 70% of the melting point. Glass sags in a fire before it melts."},
+
+	{key = "hardness", label = "hardness", card = "Tools", type = "float", default = 3.0, min = 0.0, max = 10.0,
+		phases = ["solid", "powder"], help = "0 to 10: a held tool only grinds, squeezes or cracks what is no harder than itself. Stone 6, glass 5, wood 3, salt 2.5, wax 1. Harder things also take longer to grind."},
+	{key = "grind_into", label = "grinds into", card = "Tools", type = "material", default = "",
+		phases = ["solid", "powder"], help = "What a tool rubbing or pressing on it wears it into, a pixel at a time (stone into grit, wood into sawdust, glass shards into glass dust). Powder pixels of a lump come loose without it."},
+	{key = "squeeze_into", label = "squeezes into", card = "Tools", type = "material", default = "",
+		phases = ["solid", "powder"], help = "The liquid a tool pressing hard on it squeezes out (herbs give herb juice). Needs an empty cell next to it for the juice."},
+	{key = "squeeze_left", label = "leaves behind", card = "Tools", type = "material", default = "",
+		phases = ["solid", "powder"], help = "What a squeezed cell becomes (herbs leave pulp). None = the cell turns into the juice itself."},
 
 	{key = "lifetime", label = "lifetime (ticks)", card = "Lifetime", type = "int", default = 0, min = 0, max = 255,
 		help = "Ticks until it decays. 0 = lives forever. 60 ticks is one second."},

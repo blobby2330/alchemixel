@@ -2,6 +2,7 @@ name = "ice"
 id = 4
 phase = "solid"
 density = 917
+hardness = 1.5
 conductivity = 0.3
 heat_capacity = 2
 spawn_temp = -20
