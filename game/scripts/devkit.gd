@@ -22,7 +22,11 @@ var _rec_accum := 0.0
 var _rec_label: LinkButton
 var _rec_message_time := 0.0
 var _rec_view: SubViewport ## renders the recorded rect on its own, to read back
-var _rec_blank := 0 ## frames in a row that came out one flat color
+var _rec_blank := 0 ## frames that came out one flat color
+var _rec_cell_px := 1
+var _rec_layers: Array = [] ## the workspace's capture_layers(), each with its rect in cells
+var _rec_cpu := false ## color frames on the CPU (the GPU picture came back blank)
+var _rec_flat := 0 ## GPU frames in a row that were flat while the world was not
 var _bar: Control
 var _title := ""
 
@@ -123,6 +127,7 @@ static func _is_flat(img: Image) -> bool:
 			return false
 	return true
 
+
 func toggle_recording() -> void:
 	if _rec == null:
 		start_recording()
@@ -136,36 +141,73 @@ func _workspace() -> Control:
 
 func start_recording() -> void:
 	var ws := _workspace()
-	if not ws.has_method("capture_rect"):
+	if not ws.has_method("capture_layers"):
 		return
 	_rec_rect = ws.capture_rect()
-	var cell_px: int = maxi(1, ws.capture_cell_px())
-	var cells := Vector2i(_rec_rect.size / cell_px)
+	_rec_cell_px = maxi(1, ws.capture_cell_px())
+	var cells := Vector2i(_rec_rect.size / _rec_cell_px)
 	if cells.x <= 0 or cells.y <= 0:
 		return
 	_rec = GifRecorder.new()
 	# Small views (the bench) come out at 2 pixels per cell, big ones at 1.
 	_rec.start(cells.x, cells.y, REC_DELAY_CS, 2 if cells.x <= 320 else 1)
-	# The picture comes from a viewport of our own that draws the same canvas,
-	# moved so the recorded rect fills it. Reading back the window itself gave
-	# blank frames on Windows (Forward+), and its own render target is the
-	# path Godot supports everywhere.
+	# Frames are drawn at one pixel per cell in a viewport of our own: the
+	# workspace's views again, with the same textures and shader. Reading the
+	# window back gave blank frames on Windows. If this comes out flat too
+	# while the world is not, frames are colored on the CPU instead (the
+	# shader's still layers, see GifRecorder.colorize).
 	_rec_view = SubViewport.new()
-	_rec_view.world_2d = get_viewport().world_2d
-	_rec_view.size = Vector2i(_rec_rect.size)
-	_rec_view.canvas_transform = Transform2D(0.0, -_rec_rect.position)
+	_rec_view.size = cells
 	_rec_view.transparent_bg = false
 	_rec_view.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	_rec_layers = ws.capture_layers()
+	for l in _rec_layers:
+		var v: TextureRect = l.view
+		var r := TextureRect.new()
+		r.texture = v.texture
+		r.material = v.material
+		r.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		r.stretch_mode = TextureRect.STRETCH_SCALE
+		r.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		r.position = ((v.global_position - _rec_rect.position) / _rec_cell_px).round()
+		r.size = (v.size / _rec_cell_px).round()
+		l.rect = Rect2i(Vector2i(r.position), Vector2i(r.size))
+		_rec_view.add_child(r)
 	add_child(_rec_view)
+	_rec_cpu = false
+	_rec_flat = 0
 	_rec_blank = 0
 	_rec_time = 0.0
-	_rec_accum = 1.0 # take the first frame at once
+	_rec_accum = 0.0 # the first frame once our viewport has drawn
 	if ws.has_method("set_recording"):
 		ws.set_recording(true)
 	# Nothing of ours over the picture: the window title shows the recording.
 	_bar.visible = false
 	_rec_label.visible = false
 	_title = get_window().title
+
+
+## The frame colored on the CPU from the worlds' cells.
+func _cpu_frame() -> Image:
+	var size := _rec_view.size
+	var img := Image.create_empty(size.x, size.y, false, Image.FORMAT_RGB8)
+	img.fill(Color(0.02, 0.015, 0.015))
+	var look := Substances.look_image
+	for l in _rec_layers:
+		var r: Rect2i = l.rect
+		var sim: SimWorld = l.sim
+		if sim == null or look == null or r.size.x <= 0 or r.size.y <= 0:
+			continue
+		# The view's own origin may have moved since recording started (panning).
+		var o: Vector2i = l.origin
+		var ws := _workspace()
+		if ws == sandbox:
+			o = Vector2i(int(sandbox.cam_x), int(sandbox.cam_y))
+		var cells := sim.get_view_image(o.x, o.y, r.size.x, r.size.y)
+		var col := _rec.colorize(cells, look, o.x, o.y, int(l.wrap))
+		if col != null:
+			img.blit_rect(col, Rect2i(Vector2i.ZERO, r.size), r.position)
+	return img
 
 
 func stop_recording() -> void:
@@ -185,11 +227,11 @@ func stop_recording() -> void:
 	get_window().title = _title
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(REC_DIR))
 	var stamp := Time.get_datetime_string_from_system().replace(":", "").replace("-", "").replace("T", "-")
-	var name := "%s_%s.gif" % ["sandbox" if ws == sandbox else "bench", stamp]
+	var name := "%s_%s.gif" % [["sandbox", "bench", "object"][_current], stamp]
 	var path := ProjectSettings.globalize_path(REC_DIR + "/" + name)
 	var err := rec.save(path)
-	_rec_label.text = ("Saved game/recordings/%s (%d frames). Click to open the folder." % [name, rec.get_frame_count()]) \
-		if err.is_empty() else "Recording failed: " + err
+	_rec_label.text = ("Saved game/recordings/%s (%d frames%s). Click to open the folder." % [name, rec.get_frame_count(),
+		", colored on the CPU: no glow flicker or essence tints" if _rec_cpu else ""]) if err.is_empty() else "Recording failed: " + err
 	if err.is_empty() and blank:
 		_rec_label.text += " Every frame came out one flat color: please report this."
 		push_warning("GIF recording: every frame was one flat color")
@@ -208,7 +250,23 @@ func _process(delta: float) -> void:
 	get_window().title = "● REC %.1f s (F9 to stop) - %s" % [_rec_time, _title]
 	if _rec_accum >= REC_DELAY_CS / 100.0:
 		_rec_accum = fmod(_rec_accum, REC_DELAY_CS / 100.0)
-		var shot := _rec_view.get_texture().get_image() if _rec_view != null else null
+		var shot: Image = null
+		if not _rec_cpu:
+			shot = _rec_view.get_texture().get_image()
+			if shot == null or shot.is_empty() or _is_flat(shot):
+				# Twice in a row flat while the cells are not: the GPU picture
+				# does not come back on this machine. Color on the CPU from now on.
+				var cpu := _cpu_frame()
+				if not _is_flat(cpu):
+					_rec_flat += 1
+					shot = cpu
+					if _rec_flat >= 2:
+						_rec_cpu = true
+						push_warning("GIF recording: the GPU frames came back blank, so frames are colored on the CPU")
+			else:
+				_rec_flat = 0
+		else:
+			shot = _cpu_frame()
 		if shot != null and not shot.is_empty():
 			if _is_flat(shot):
 				_rec_blank += 1

@@ -8,6 +8,11 @@ extends Control
 ##
 ## The canvas is a small SimWorld that never steps, so every cell looks just
 ## as it will in the sandbox.
+##
+## References: other objects shown beside the one being edited, at the same
+## scale and standing on the same floor line, to judge proportions. Double-
+## click one to edit it (the current object takes its place among the
+## references), right-click one to put it away.
 
 signal try_in_sandbox(path: String)
 
@@ -17,6 +22,8 @@ const CW := 256 ## canvas size in cells (SimWorld sizes round to 128 x 64)
 const CH := 128
 const ZOOMS := [2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32]
 const UNDO_LIMIT := 100
+const REF_GAP := 6 ## cells between the object and its references, and between references
+const REF_MAX := 8
 
 enum Tool { BRUSH, LINE, RECT, FILL }
 const TOOL_INFO := [
@@ -78,6 +85,14 @@ var _message_time := 0.0
 var _save_btn: Button
 var _confirm: ConfirmationDialog
 var _confirm_action := Callable()
+var _refs: Array[String] = [] ## reference objects (file paths), left to right
+var _ref_sim: SimWorld
+var _ref_tex: ImageTexture
+var _ref_view: TextureRect
+var _ref_shader: ShaderMaterial
+var _ref_origin := Vector2.ZERO ## canvas cell of the reference strip's top-left
+var _ref_boxes: Array = [] ## [{path, name, rect: Rect2i in strip cells}]
+var _ref_menu: MenuButton
 
 
 func _ready() -> void:
@@ -88,10 +103,14 @@ func _ready() -> void:
 	_build()
 	Substances.changed.connect(func(_o: Object) -> void:
 		Substances.setup_shader(_shader)
+		Substances.setup_shader(_ref_shader)
 		_icons.clear()
 		_refresh_all())
-	Objects.changed.connect(_fill_tree)
+	Objects.changed.connect(func() -> void:
+		_fill_tree()
+		_refresh_refs())
 	Substances.setup_shader(_shader)
+	Substances.setup_shader(_ref_shader)
 	if Objects.objects.is_empty():
 		_new_object("vessel")
 	else:
@@ -177,7 +196,13 @@ func _build() -> void:
 		_sync_bar(), "Cell grid lines when zoomed in (G)")
 	_grid_btn.toggle_mode = true
 	bar.add_child(_grid_btn)
-	bar.add_child(_button("Fit", _fit_view, "Zoom to fit the object (Home)"))
+	bar.add_child(_button("Fit", _fit_view, "Zoom to fit the object and its references (Home)"))
+	_ref_menu = MenuButton.new()
+	_ref_menu.text = "Compare ▾"
+	_ref_menu.tooltip_text = "Show other objects beside this one, at the same scale and on the same floor line.\nDouble-click a reference to edit it; right-click one to put it away."
+	_ref_menu.about_to_popup.connect(_fill_ref_menu)
+	_ref_menu.get_popup().index_pressed.connect(_on_ref_menu)
+	bar.add_child(_ref_menu)
 	_zoom_label = Label.new()
 	bar.add_child(_zoom_label)
 
@@ -211,14 +236,28 @@ func _build() -> void:
 	_shader.set_shader_parameter("use_essences", false)
 	_view.material = _shader
 	_canvas.add_child(_view)
+	_ref_view = TextureRect.new()
+	_ref_view.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_ref_view.stretch_mode = TextureRect.STRETCH_SCALE
+	_ref_view.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_ref_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_ref_shader = ShaderMaterial.new()
+	_ref_shader.shader = _shader.shader
+	_ref_shader.set_shader_parameter("world_width", 0)
+	_ref_shader.set_shader_parameter("use_essences", false)
+	_ref_view.material = _ref_shader
+	_ref_view.visible = false
+	_canvas.add_child(_ref_view)
 	_overlay = Control.new()
 	_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_overlay.draw.connect(_draw_overlay)
 	_canvas.add_child(_overlay)
 	var help := Label.new()
-	help.text = "LMB paint   RMB erase   MMB drag pan, click pick   wheel brush size   Ctrl+wheel zoom   Shift straight   Ctrl+Z / Ctrl+Y undo   Ctrl+S save"
+	help.text = "LMB paint   RMB erase   MMB drag pan, click pick   wheel brush size   Ctrl+wheel zoom   Shift straight   Ctrl+Z / Ctrl+Y undo   Ctrl+S save   References: double-click edit, right-click remove"
 	help.add_theme_font_size_override("font_size", 12)
+	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	help.custom_minimum_size.x = 200
 	help.add_theme_color_override("font_color", Color(1, 1, 1, 0.6))
 	center.add_child(help)
 	_status = Label.new()
@@ -423,6 +462,7 @@ func _load(o: Dictionary) -> void:
 			break
 	_pick_paint(first if not first.is_empty() else ("glass" if obj.kind == "vessel" else "stone"))
 	_refresh_all()
+	_refresh_refs()
 	_fit_view()
 	_select_in_tree()
 
@@ -844,6 +884,14 @@ func _canvas_input(event: InputEvent) -> void:
 			return
 		if event.button_index != MOUSE_BUTTON_LEFT and event.button_index != MOUSE_BUTTON_RIGHT:
 			return
+		var ref := _ref_at(event.position)
+		if ref >= 0 and event.pressed and not brush.is_stroking() and _drag_from.x < 0:
+			if event.button_index == MOUSE_BUTTON_LEFT and event.double_click:
+				_open_ref(ref)
+			elif event.button_index == MOUSE_BUTTON_RIGHT:
+				_remove_ref(ref)
+			_canvas.accept_event()
+			return
 		var erase: bool = event.button_index == MOUSE_BUTTON_RIGHT
 		var v := 0 if erase else paint_value
 		if event.pressed:
@@ -917,18 +965,20 @@ func _fit_view() -> void:
 		_need_fit = true # when the canvas gets its size
 		return
 	_need_fit = false
-	var t := Objects.trimmed(obj)
-	var w := maxi(t.w, 24)
-	var h := maxi(t.h, 24)
+	# The drawn cells (or the canvas middle, when empty), and the references.
+	var bb := _bounds()
+	if bb.size.x <= 0:
+		bb = Rect2(Vector2(CW, CH) * 0.5 - Vector2(12, 12), Vector2(24, 24))
+	_place_refs()
+	if _ref_view.visible and _ref_tex != null:
+		bb = bb.merge(Rect2(_ref_origin, _ref_tex.get_size()))
+	var w := maxf(bb.size.x, 24.0)
+	var h := maxf(bb.size.y, 24.0) + 4.0 # room for the labels
 	zoom = 0
 	for i in ZOOMS.size():
-		if w * ZOOMS[i] <= _canvas.size.x * 0.8 and h * ZOOMS[i] <= _canvas.size.y * 0.8:
+		if w * ZOOMS[i] <= _canvas.size.x * 0.85 and h * ZOOMS[i] <= _canvas.size.y * 0.8:
 			zoom = i
-	# Center the drawn cells (or the canvas middle, when empty).
-	var mid := Vector2(CW, CH) * 0.5
-	var bb := _bounds()
-	if bb.size.x > 0:
-		mid = bb.get_center()
+	var mid := bb.get_center()
 	_pan = (_canvas.size * 0.5 - mid * ZOOMS[zoom]).round()
 	_place_view()
 	_sync_bar()
@@ -954,6 +1004,9 @@ func _place_view() -> void:
 		return
 	_view.position = _pan
 	_view.size = Vector2(CW, CH) * ZOOMS[zoom]
+	if _ref_view.visible and _ref_tex != null:
+		_ref_view.position = _pan + _ref_origin * ZOOMS[zoom]
+		_ref_view.size = _ref_tex.get_size() * ZOOMS[zoom]
 	_overlay.queue_redraw()
 
 
@@ -1013,6 +1066,7 @@ func _refresh_all() -> void:
 	for id in per:
 		_sim.paint_cells(per[id], id)
 	_upload()
+	_place_refs()
 	_fill_substances()
 	_fill_paint_list()
 	_update_status()
@@ -1083,6 +1137,7 @@ func _draw_overlay() -> void:
 	var bb := _bounds()
 	if bb.size.x > 0:
 		_overlay.draw_rect(Rect2(o + bb.position * z, bb.size * z).grow(2), Color(1, 0.9, 0.5, 0.35), false, 1.0)
+	_draw_refs()
 	if not _canvas.get_global_rect().has_point(get_viewport().get_mouse_position()):
 		return
 	var mouse := _cell_at(_canvas.get_local_mouse_position())
@@ -1157,3 +1212,164 @@ func capture_rect() -> Rect2:
 
 func capture_cell_px() -> int:
 	return ZOOMS[zoom]
+
+
+func capture_layers() -> Array:
+	return [{view = _view, sim = _sim, origin = Vector2i.ZERO, wrap = 0}]
+
+
+# ------------------------------------------------------------------ references
+
+var _ref_menu_paths: Array[String] = []
+
+
+func _fill_ref_menu() -> void:
+	var p := _ref_menu.get_popup()
+	p.clear()
+	_ref_menu_paths.clear()
+	var cat := ""
+	for o in Objects.objects:
+		if o.path == obj.path or _refs.has(o.path):
+			continue
+		if o.category != cat:
+			cat = o.category
+			p.add_separator(cat)
+		p.add_item("%s   %d x %d" % [o.name, o.w, o.h], _ref_menu_paths.size())
+		_ref_menu_paths.append(o.path)
+	if not _refs.is_empty():
+		p.add_separator()
+		p.add_item("Remove all references", 9999)
+	if _ref_menu_paths.is_empty() and _refs.is_empty():
+		p.add_item("(no other objects yet)", -1)
+		p.set_item_disabled(p.item_count - 1, true)
+
+
+func _on_ref_menu(index: int) -> void:
+	var id := _ref_menu.get_popup().get_item_id(index)
+	if id == 9999:
+		_refs.clear()
+	elif id >= 0 and id < _ref_menu_paths.size():
+		if _refs.size() >= REF_MAX:
+			_refs.pop_front()
+		_refs.append(_ref_menu_paths[id])
+	_refresh_refs()
+	_fit_view()
+
+
+## Paints the references, bottoms in line, into a strip world of their own.
+func _refresh_refs() -> void:
+	if _ref_view == null:
+		return
+	_refs = _refs.filter(func(path: String) -> bool: return path != obj.get("path", "") and not Objects.find(path).is_empty())
+	_ref_boxes.clear()
+	if _refs.is_empty():
+		_ref_view.visible = false
+		_overlay.queue_redraw()
+		return
+	var w := 0
+	var h := 1
+	for path in _refs:
+		var o := Objects.find(path)
+		w += o.w + (REF_GAP if w > 0 else 0)
+		h = maxi(h, o.h)
+	if _ref_sim == null or _ref_sim.get_width() < w or _ref_sim.get_height() < h:
+		_ref_sim = SimWorld.new()
+		_ref_sim.create(maxi(w, 128), maxi(h, 64), 1)
+		Substances.attach(_ref_sim)
+	else:
+		_ref_sim.clear()
+	var x := 0
+	for path in _refs:
+		var o := Objects.find(path)
+		var names: Array = Objects.check(o).names
+		var y0: int = h - o.h
+		var per := {}
+		for yy in o.h:
+			for xx in o.w:
+				var v: int = o.grid[yy * o.w + xx]
+				if v == 0 or v == Objects.INSIDE or names[v - 1] == "":
+					continue
+				var id := _ref_sim.find_material(names[v - 1])
+				if id <= 0:
+					continue
+				if not per.has(id):
+					per[id] = PackedInt32Array()
+				per[id].append(x + xx)
+				per[id].append(y0 + yy)
+		for id in per:
+			_ref_sim.paint_cells(per[id], id)
+		_ref_boxes.append({path = path, name = o.name, rect = Rect2i(x, y0, o.w, o.h)})
+		x += o.w + REF_GAP
+	var img := _ref_sim.get_view_image(0, 0, w, h)
+	if _ref_tex == null or _ref_tex.get_size() != Vector2(w, h):
+		_ref_tex = ImageTexture.create_from_image(img)
+		_ref_view.texture = _ref_tex
+	else:
+		_ref_tex.update(img)
+	_ref_view.visible = true
+	_place_refs()
+
+
+## The strip stands to the right of what is drawn, on its floor line.
+func _place_refs() -> void:
+	if _ref_tex == null or not _ref_view.visible:
+		return
+	var bb := _bounds()
+	if bb.size.x <= 0:
+		bb = Rect2(Vector2(CW, CH) * 0.5, Vector2.ZERO)
+	_ref_origin = Vector2(bb.end.x + REF_GAP, bb.end.y - _ref_tex.get_height())
+	_place_view()
+
+
+## The reference under a point on the canvas, or -1.
+func _ref_at(local: Vector2) -> int:
+	if not _ref_view.visible:
+		return -1
+	var c: Vector2 = (local - _pan) / ZOOMS[zoom] - _ref_origin
+	for i in _ref_boxes.size():
+		var r: Rect2i = _ref_boxes[i].rect
+		if Rect2(r).grow(1).has_point(c):
+			return i
+	return -1
+
+
+## Edits a reference; the object that was open joins the references in its place.
+func _open_ref(i: int) -> void:
+	var path: String = _ref_boxes[i].path
+	var was: String = obj.get("path", "")
+	_guard(func() -> void:
+		var k := _refs.find(path)
+		if k >= 0:
+			if was.is_empty():
+				_refs.remove_at(k)
+			else:
+				_refs[k] = was
+		_load(Objects.find(path)))
+
+
+func _remove_ref(i: int) -> void:
+	_refs.erase(_ref_boxes[i].path)
+	_refresh_refs()
+
+
+func _draw_refs() -> void:
+	if not _ref_view.visible:
+		return
+	var z: int = ZOOMS[zoom]
+	var font := get_theme_default_font()
+	var bb := _bounds()
+	var left := bb.position.x if bb.size.x > 0 else _ref_origin.x
+	var floor_y := _pan.y + (_ref_origin.y + _ref_tex.get_height()) * z
+	var right := _pan.x + (_ref_origin.x + _ref_tex.get_width()) * z
+	_overlay.draw_line(Vector2(_pan.x + left * z - 8, floor_y), Vector2(right + 8, floor_y), Color(1, 0.9, 0.5, 0.35), 1.0)
+	var hover := _ref_at(_canvas.get_local_mouse_position())
+	for i in _ref_boxes.size():
+		var r: Rect2i = _ref_boxes[i].rect
+		var rect := Rect2(_pan + (_ref_origin + Vector2(r.position)) * z, Vector2(r.size) * z)
+		_overlay.draw_rect(rect.grow(2), Color(0.6, 0.8, 1.0, 0.5 if i == hover else 0.18), false, 1.0)
+		_overlay.draw_string(font, rect.position + Vector2(0, -6), "%s  %d x %d" % [_ref_boxes[i].name, r.size.x, r.size.y],
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.75, 0.85, 1.0, 0.85))
+	if bb.size.x > 0:
+		var orect := Rect2(_pan + bb.position * z, bb.size * z)
+		_overlay.draw_string(font, orect.position + Vector2(0, -6), "%d x %d" % [int(bb.size.x), int(bb.size.y)],
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(1, 0.9, 0.5, 0.85))

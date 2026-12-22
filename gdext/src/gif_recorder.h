@@ -21,6 +21,13 @@ public:
 	void start(int width, int height, int delay_cs, int scale);
 	// Adds a frame. Images of another size are resized (nearest).
 	void add_frame(const Ref<Image> &image);
+	// Colors raw cell data (SimWorld.get_view_image) on the CPU with the look
+	// table (one row per substance, as cells.gdshader reads it): the shader's
+	// still layers (ramp, grain, edges, depth, glow tint, heat, relief,
+	// quantize), without its animated ones. For recording where reading the
+	// screen back from the GPU fails. origin = world cell of the top-left,
+	// world_width = ring width for wrapping world grain (0 = none).
+	Ref<Image> colorize(const Ref<Image> &cells, const Ref<Image> &look, int origin_x, int origin_y, int world_width) const;
 	int get_frame_count() const { return int(frames_.size()); }
 	int get_width() const { return w_; }
 	int get_height() const { return h_; }

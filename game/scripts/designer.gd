@@ -872,6 +872,10 @@ func capture_rect() -> Rect2:
 	return bench.capture_rect()
 
 
+func capture_layers() -> Array:
+	return bench.capture_layers()
+
+
 func capture_cell_px() -> int:
 	return bench.view_scale
 

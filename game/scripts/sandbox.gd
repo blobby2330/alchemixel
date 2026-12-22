@@ -282,6 +282,11 @@ func capture_cell_px() -> int:
 	return pixel_scale
 
 
+## The views to record, with the world each one shows (see devkit.gd).
+func capture_layers() -> Array:
+	return [{view = view_rect, sim = sim, origin = Vector2i(int(cam_x), int(cam_y)), wrap = WORLD_W}]
+
+
 ## While recording, the panel and text lines step aside so the GIF shows the
 ## world only (middle-click still picks a substance from the world).
 func set_recording(on: bool) -> void:

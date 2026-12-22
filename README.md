@@ -119,6 +119,7 @@ category, chooses its kind and lists what it is made of.
 | Mouse wheel / Ctrl+wheel | Brush size / zoom at the mouse |
 | Middle mouse | Drag to pan; click to pick the substance under it |
 | T, X, G, Home | Round or square brush, mirror left-right, grid, fit the view |
+| Compare ▾ | Show other objects beside this one at the same scale, standing on the same floor line, to judge proportions. Double-click a reference to edit it (the open object takes its place); right-click one to put it away |
 | Ctrl+Z, Ctrl+Y, Ctrl+S | Undo, redo, save |
 
 Saving writes `game/data/objects/<category>/<name>.toml`: rows of characters
