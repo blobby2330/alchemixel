@@ -608,11 +608,12 @@ void World::release_vessel(int id) {
 	b2Body_SetAngularVelocity(body, b2Body_GetAngularVelocity(body) * k);
 }
 
-bool World::stow_vessel(int id, StowedBody &out) {
+bool World::stow_one(int id, StowedBody &out) {
 	if (id < 0 || size_t(id) >= vessels_.size() || !vessels_[size_t(id)].alive) return false;
 	Vessel &v = vessels_[size_t(id)];
 	const uint8_t me = uint8_t(id + 1);
 	out = StowedBody{};
+	out.name = v.name;
 	// Contents, in upright mask coordinates.
 	if (v.stamped) {
 		const Pose &o = v.stamped_pose;
@@ -657,12 +658,13 @@ int World::unstow_vessel(const StowedBody &b, float x, float y) {
 	return unstow_at(b, Pose{ x, y, 0.0 }, false);
 }
 
-int World::unstow_at(const StowedBody &b, Pose p, bool exact) {
+int World::unstow_one(const StowedBody &b, Pose p, bool exact) {
 	if (b.wall_mat >= mats_.size()) return -1;
 	const int id = add_vessel_at(b.shape, b.wall_mat, p, exact);
 	if (id < 0) return -1;
 	Vessel &v = vessels_[size_t(id)];
 	const uint8_t me = uint8_t(id + 1);
+	v.name = b.name;
 	if (b.wall_temp.size() == v.wall_temp.size()) v.wall_temp = b.wall_temp;
 	v.wall_pixels = std::max(v.wall_pixels, b.wall_pixels);
 	v.wall_lost = b.wall_lost;
@@ -1404,6 +1406,8 @@ bool World::fuse_solids(int id, Vessel &v) {
 bool World::gap_freed(const Vessel &v) const {
 	for (uint32_t i : v.gap_cells)
 		if (owner_[i] == 0) return true;
+	for (uint32_t i : v.nested_cells)
+		if (region_[i] == 0 && owner_[i] == 0) return true;
 	return false;
 }
 
@@ -1525,6 +1529,22 @@ void World::restamp_vessel(int id, Vessel &v) {
 		for (uint32_t i : ni) {
 			const MatId m = mat_[i];
 			if (owner_[i] == 0 && m != kEmpty && mats_[m].phase == Phase::Solid) continue;
+			ni[keep++] = i;
+		}
+		ni.resize(keep);
+	}
+	// Where bodies sit in each other (tubes in a rack) the inside belongs to
+	// the smaller one, whoever was stamped last: what is in a tube goes with
+	// the tube. The outer one gets the cells back once they are free.
+	{
+		size_t keep = 0;
+		v.nested_cells.clear();
+		for (uint32_t i : ni) {
+			const uint8_t o = region_[i];
+			if (o != 0 && o != me && vessels_[size_t(o - 1)].shape.inside_count < v.shape.inside_count) {
+				v.nested_cells.push_back(i);
+				continue;
+			}
 			ni[keep++] = i;
 		}
 		ni.resize(keep);

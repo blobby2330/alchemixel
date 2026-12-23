@@ -2135,6 +2135,84 @@ int main(int argc, char **argv) {
 			 w->vessel_info(c, b);
 			 CHECK(b.y > 90.0f);
 		 } },
+		{ "lifting or stowing a rack takes its test tubes, their contents and names along", [] {
+			 auto w = make_world(384, 128);
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), wood = id(*w, "wood"), water = id(*w, "water"), sand = id(*w, "sand");
+			 for (int x = 0; x < 384; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 // A rack: a wooden base with three posts, 14 cells between them.
+			 VesselShape rack;
+			 rack.w = 34;
+			 rack.h = 20;
+			 rack.px.assign(size_t(rack.w * rack.h), kVesselNone);
+			 for (int y = 0; y < rack.h; y++)
+				 for (int x = 0; x < rack.w; x++)
+					 if (y >= 17 || x % 16 < 2) rack.px[size_t(y * rack.w + x)] = kVesselWall;
+			 CHECK(rack.finish(true));
+			 const int r = w->add_vessel(rack, wood, 100.0f, 108.0f);
+			 const int apart = w->add_vessel(box_shape(12, 24, 2, 2), glass, 140.0f, 100.0f);
+			 run(*w, 60);
+			 VesselInfo i;
+			 w->vessel_info(r, i);
+			 const float left = i.x - i.cx;
+			 const int a = w->add_vessel(box_shape(12, 24, 2, 2), glass, left + 9.0f, 90.0f);
+			 const int b = w->add_vessel(box_shape(12, 24, 2, 2), glass, left + 25.0f, 90.0f);
+			 run(*w, 80);
+			 w->set_vessel_name(a, "left tube");
+			 fill_inside(*w, a, water, 104);
+			 fill_inside(*w, b, sand, 104);
+			 run(*w, 30);
+			 const int water0 = w->count(water), sand0 = w->count(sand);
+			 CHECK(water0 > 20 && sand0 > 20);
+			 CHECK(w->vessel_riders(r).size() == 2 && w->vessel_riders(a).empty() && w->vessel_riders(apart).empty());
+			 auto check = [&](int rack_id) {
+				 run(*w, 30);
+				 const std::vector<int> in = w->vessel_riders(rack_id);
+				 CHECK(in.size() == 2 && w->vessel_ids().size() == 4);
+				 int wet = 0, sandy = 0, named = 0;
+				 for (int t : in) {
+					 wet += w->vessel_name(t) == "left tube" ? w->vessel_contents(t, water) : 0;
+					 sandy += w->vessel_contents(t, sand);
+					 named += w->vessel_name(t) == "left tube";
+					 VesselInfo k;
+					 w->vessel_info(t, k);
+					 CHECK(k.damage == 0.0f && std::fabs(k.angle) < 0.3f);
+				 }
+				 std::printf("    water %d of %d, sand %d of %d still in their tubes\n", wet, water0, sandy, sand0);
+				 CHECK(named == 1);
+				 CHECK(w->count(water) == water0 && w->count(sand) == sand0);
+				 CHECK(wet >= water0 - 2 && sandy >= sand0 - 2);
+			 };
+			 w->vessel_info(r, i);
+			 const int h = w->lift_vessel(r, i.x, i.y);
+			 LiftInfo l;
+			 w->lift_info(h, l);
+			 CHECK(l.riders == 2 && l.contents == water0 + sand0);
+			 CHECK(w->vessel_ids().size() == 1);
+			 for (int t = 0; t < 200; t++) { w->set_lift_target(h, 250.0f, i.y - 1, 0.0f); w->step(); }
+			 int u;
+			 CHECK(w->lower_lift(h, 3, u));
+			 check(u);
+			 StowedBody s;
+			 CHECK(w->stow_vessel(u, s) && s.riders.size() == 2);
+			 u = w->unstow_vessel(s, 60.0f, 112.0f); // starts in the floor: moved up as a whole
+			 check(u);
+			 // Pulled out of the rack, a tube takes its water with it.
+			 for (int t : w->vessel_riders(u)) {
+				 if (w->vessel_name(t) != "left tube") continue;
+				 w->vessel_info(t, i);
+				 w->grab_vessel(t, i.x, i.y - 8);
+				 hold_glide(*w, t, i.x, i.y - 45, 90, 60);
+				 std::printf("    pulled out with %d of %d\n", w->vessel_contents(t, water), water0);
+				 CHECK(w->vessel_contents(t, water) >= water0 - 4);
+			 }
+			 CHECK(w->vessel_riders(u).size() == 1);
+			 // What a clamp holds stays in its clamp.
+			 const int kept = w->vessel_riders(u)[0];
+			 auto extras = std::make_shared<BodyExtras>();
+			 extras->points.push_back({ 1.0f, 4.0f });
+			 w->set_body_extras(kept, extras);
+			 CHECK(w->clamp_vessel(kept, 0) && w->vessel_riders(u).empty());
+		 } },
 	};
 
 	for (auto &t : tests) {

@@ -424,6 +424,7 @@ func spawn_object(o: Dictionary, x: float, y: float, turns: int = 0) -> int:
 	chunk_note = "" if why.is_empty() else str(why[0])
 	if id >= 0:
 		body_names[id] = str(o.name)
+		sim.set_vessel_name(id, str(o.name))
 	return id
 
 
@@ -838,6 +839,7 @@ func _stow_held(slot: int) -> void:
 		return
 	body_names.erase(id)
 	body_names[out] = other_name
+	_name_riders()
 	_hold_sticky(out)
 
 
@@ -999,7 +1001,17 @@ func _put_down() -> int:
 	chunk_note = ""
 	if int(r.vessel) >= 0:
 		body_names[int(r.vessel)] = lifted_name
+		_name_riders()
 	return int(r.vessel)
+
+
+## Bodies that sat in something put back into the world have new ids: the sim
+## kept their names.
+func _name_riders() -> void:
+	for id in sim.get_vessel_ids():
+		var name := sim.get_vessel_name(id)
+		if name != "":
+			body_names[id] = name
 
 
 func _grab_diameter() -> float:
@@ -1051,6 +1063,7 @@ func _take_from_slot(slot: int) -> void:
 		held_sticky = true
 		return
 	body_names[id] = name
+	_name_riders()
 	_hold_sticky(id)
 
 
@@ -1317,7 +1330,7 @@ func _update_labels() -> void:
 	if lifted > 0:
 		var l := sim.get_lift_info(lifted)
 		if not l.is_empty():
-			lines.append("lifted: %s   %d cells%s   %s" % [lifted_name, int(l.contents), "" if lifted_powder else " inside, keeping still",
+			lines.append("lifted: %s%s   %d cells%s   %s" % [lifted_name, " and %d in it" % int(l.riders) if int(l.riders) > 0 else "", int(l.contents), "" if lifted_powder else " inside, keeping still",
 				"let go or click to put it down%s" % ("" if lifted_powder else ", F lowers it into the hand") if _lift_shown.get("fits", true) else "no room here"])
 	if hand.active:
 		lines.append("careful hand")

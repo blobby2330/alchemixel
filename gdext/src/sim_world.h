@@ -96,6 +96,9 @@ public:
 	// Takes the body out of the world with its contents and keeps it here.
 	// Returns a token for it (>= 1), or 0 if there is no such body.
 	int stow_vessel(int id);
+	// A name that stays with the body when it is stowed, lifted or rides in another.
+	void set_vessel_name(int id, const String &name);
+	String get_vessel_name(int id) const;
 	// Puts a stowed body back, upright, its wall centroid at (x, y) (moved up
 	// until it fits). The token is used up. Returns the new id, or -1.
 	int unstow_vessel(int token, float x, float y);
@@ -117,7 +120,7 @@ public:
 	PackedInt32Array get_powder_in_reach(float x, float y, float diameter) const;
 	void set_lift_target(int lift, float x, float y, float angle, float pace);
 	// {loose (a handful of powder), x, y, angle, grab_x, grab_y, w, h, radius,
-	//  contents (cells), mass}; empty for an unknown handle.
+	//  contents (cells), riders (bodies in it), mass}; empty for an unknown handle.
 	Dictionary get_lift_info(int lift) const;
 	// For drawing it where it is: {x, y (world cell of the images' top-left, x
 	// unwrapped), cells and essences (as get_view_image), mask (white where it

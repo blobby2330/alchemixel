@@ -143,7 +143,8 @@ public:
 	void set_vessel_target(int id, float wx, float wy, float angle, float pace = 1.0f);
 	void release_vessel(int id);
 	// Takes the body out of the world whole, contents and all (into the
-	// player's hotbar). Contents that are not inside it (spilt) stay behind.
+	// player's hotbar), with the bodies sitting in it (see vessel_riders).
+	// Contents that are not inside it (spilt) stay behind.
 	// False (and nothing changes) if there is no such body.
 	bool stow_vessel(int id, StowedBody &out);
 	// Puts a stowed body back upright with its wall centroid at (x, y) (moved
@@ -151,6 +152,19 @@ public:
 	// or -1.
 	int unstow_vessel(const StowedBody &b, float x, float y);
 	bool vessel_info(int id, VesselInfo &out) const;
+	// A name for the game's use; it stays with the body when it is stowed or lifted.
+	void set_vessel_name(int id, const std::string &name);
+	std::string vessel_name(int id) const;
+	// The bodies that sit in this one, and in those: any with its centroid, or
+	// a quarter of its pixels, where the outer one's inside is. Not those
+	// a clamp or the hand holds. Outer ones first.
+	std::vector<int> vessel_riders(int id) const;
+	// The cells a stowed body, riders and all, would cover upright at (x, y),
+	// for icons. Later cells are drawn over earlier ones.
+	void stowed_raster(const StowedBody &b, float x, float y, std::vector<LiftCell> &out) const {
+		out.clear();
+		raster_stowed(b, Pose{ x, y, 0.0 }, out);
+	}
 
 	// ---------------------------------------------------------- clamps
 	// A clamp holds a body still where it is, tilt and all, by one of its
@@ -323,6 +337,7 @@ private:
 
 	struct Vessel {
 		bool alive = false;
+		std::string name;
 		VesselShape shape;
 		MatId wall_mat = kEmpty;
 		Pose pose;
@@ -360,6 +375,7 @@ private:
 		std::vector<uint32_t> wall_local;   // matching mask pixel index
 		std::vector<uint32_t> inside_cells; // world cells marked inside
 		std::vector<uint32_t> gap_cells;    // wall cells another body held at the last stamp (claimed once free)
+		std::vector<uint32_t> nested_cells; // inside cells that belong to a smaller body in it (claimed once free)
 		int contents = 0;
 		// Pressure (update_pressure).
 		bool sealed = false;
@@ -474,6 +490,11 @@ private:
 	// add_vessel at a pose: moved up until it fits, or (exact) just there.
 	int add_vessel_at(const VesselShape &shape, MatId wall_material, Pose p, bool exact);
 	int unstow_at(const StowedBody &b, Pose p, bool exact);
+	bool stow_one(int id, StowedBody &out);      // without its riders
+	int unstow_one(const StowedBody &b, Pose p, bool exact);
+	static Pose rider_pose(const StowedBody &outer, const Pose &p, const StowedRider &r);
+	void raster_stowed(const StowedBody &b, const Pose &p, std::vector<LiftCell> &out) const;
+	void raster_one(const StowedBody &b, const Pose &p, std::vector<LiftCell> &out) const;
 	MatId wall_mat_at(const Vessel &v, size_t local) const {
 		return v.shape.mat.empty() ? v.wall_mat : v.shape.mat[local];
 	}

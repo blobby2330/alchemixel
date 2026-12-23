@@ -325,6 +325,14 @@ int SimWorld::stow_vessel(int id) {
 	return token;
 }
 
+void SimWorld::set_vessel_name(int id, const String &name) {
+	if (world_) world_->set_vessel_name(id, name.utf8().get_data());
+}
+
+String SimWorld::get_vessel_name(int id) const {
+	return world_ ? String::utf8(world_->vessel_name(id).c_str()) : String();
+}
+
 int SimWorld::unstow_vessel(int token, float x, float y) {
 	auto it = stowed_.find(token);
 	if (!world_ || it == stowed_.end()) return -1;
@@ -339,18 +347,38 @@ Dictionary SimWorld::get_stowed_info(int token) const {
 	if (it == stowed_.end()) return d;
 	const alx::StowedBody &b = it->second;
 	const alx::VesselShape &s = b.shape;
+	int w = s.w, h = s.h;
 	PackedInt32Array px;
-	px.resize(int64_t(s.w) * s.h);
-	for (int i = 0; i < s.w * s.h; i++) px.set(i, s.px[size_t(i)] == alx::kVesselWall ? int(s.mat.empty() ? b.wall_mat : s.mat[size_t(i)]) : 0);
-	for (const alx::StowedCell &c : b.contents) {
-		const int x = int(c.lx), y = int(c.ly);
-		if (x >= 0 && y >= 0 && x < s.w && y < s.h && px[int64_t(y) * s.w + x] == 0) px.set(int64_t(y) * s.w + x, c.mat);
+	if (b.riders.empty() || !world_) {
+		px.resize(int64_t(s.w) * s.h);
+		for (int i = 0; i < s.w * s.h; i++) px.set(i, s.px[size_t(i)] == alx::kVesselWall ? int(s.mat.empty() ? b.wall_mat : s.mat[size_t(i)]) : 0);
+		for (const alx::StowedCell &c : b.contents) {
+			const int x = int(c.lx), y = int(c.ly);
+			if (x >= 0 && y >= 0 && x < s.w && y < s.h && px[int64_t(y) * s.w + x] == 0) px.set(int64_t(y) * s.w + x, c.mat);
+		}
+	} else { // what sits in it may stick out of its mask
+		std::vector<alx::LiftCell> cells;
+		world_->stowed_raster(b, s.cx, s.cy, cells);
+		int x0 = 0, y0 = 0, x1 = w - 1, y1 = h - 1;
+		for (const auto &c : cells) {
+			if (c.mat == 0) continue;
+			x0 = std::min(x0, c.x);
+			x1 = std::max(x1, c.x);
+			y0 = std::min(y0, c.y);
+			y1 = std::max(y1, c.y);
+		}
+		w = x1 - x0 + 1;
+		h = y1 - y0 + 1;
+		px.resize(int64_t(w) * h);
+		px.fill(0);
+		for (const auto &c : cells)
+			if (c.mat != 0) px.set(int64_t(c.y - y0) * w + (c.x - x0), c.mat);
 	}
-	d["w"] = s.w;
-	d["h"] = s.h;
+	d["w"] = w;
+	d["h"] = h;
 	d["pixels"] = px;
-	d["mass"] = b.mass;
-	d["contents"] = int(b.contents.size());
+	d["mass"] = b.total_mass();
+	d["contents"] = b.total_contents();
 	d["material"] = int(b.wall_mat);
 	d["damage"] = b.wall_pixels > 0 ? float(b.wall_lost) / float(b.wall_pixels) : 0.0f;
 	return d;
@@ -400,6 +428,7 @@ Dictionary SimWorld::get_lift_info(int lift) const {
 	d["h"] = l.h;
 	d["radius"] = l.radius;
 	d["contents"] = l.contents;
+	d["riders"] = l.riders;
 	d["mass"] = l.mass;
 	return d;
 }
@@ -749,6 +778,8 @@ void SimWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_vessel_target", "id", "x", "y", "angle", "pace"), &SimWorld::set_vessel_target, DEFVAL(1.0f));
 	ClassDB::bind_method(D_METHOD("release_vessel", "id"), &SimWorld::release_vessel);
 	ClassDB::bind_method(D_METHOD("get_vessel_info", "id"), &SimWorld::get_vessel_info);
+	ClassDB::bind_method(D_METHOD("set_vessel_name", "id", "name"), &SimWorld::set_vessel_name);
+	ClassDB::bind_method(D_METHOD("get_vessel_name", "id"), &SimWorld::get_vessel_name);
 	ClassDB::bind_method(D_METHOD("stow_vessel", "id"), &SimWorld::stow_vessel);
 	ClassDB::bind_method(D_METHOD("unstow_vessel", "token", "x", "y"), &SimWorld::unstow_vessel);
 	ClassDB::bind_method(D_METHOD("get_stowed_info", "token"), &SimWorld::get_stowed_info);

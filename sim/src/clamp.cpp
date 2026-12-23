@@ -153,10 +153,8 @@ void World::draw_body_art(int x0, int y0, int w, int h, uint8_t *out) const {
 void World::lift_art(int lift, std::vector<LiftCell> &out) const {
 	out.clear();
 	const auto it = lifts_.find(lift);
-	if (it == lifts_.end() || !it->second.body.shape.extras || !it->second.body.corked) return;
-	const VesselShape &s = it->second.body.shape;
-	const Pose &p = it->second.pose;
-	scan_art(s.extras->corked, s, p.x, p.y, p.a, [&](int x, int y, MatId m, uint8_t seed) {
+	if (it == lifts_.end()) return;
+	auto put = [&](int x, int y, MatId m, uint8_t seed) {
 		if (m >= mats_.size() || !mats_[m].present) return;
 		LiftCell c;
 		c.x = x;
@@ -164,7 +162,13 @@ void World::lift_art(int lift, std::vector<LiftCell> &out) const {
 		c.mat = m;
 		c.seed = seed;
 		out.push_back(c);
-	});
+	};
+	auto draw = [&](const StowedBody &b, const Pose &p) {
+		if (b.shape.extras && b.corked) scan_art(b.shape.extras->corked, b.shape, p.x, p.y, p.a, put);
+	};
+	const StowedBody &b = it->second.body;
+	draw(b, it->second.pose);
+	for (const StowedRider &r : b.riders) draw(r.body, rider_pose(b, it->second.pose, r));
 }
 
 } // namespace alx
