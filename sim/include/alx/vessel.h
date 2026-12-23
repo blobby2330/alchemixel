@@ -108,6 +108,14 @@ struct VesselFeel {
 	float squeeze_rate = 0.06f;
 	float crush_press = 1.2f;
 	float push_reach = 8.0f;
+	// The careful key and grabbing powders ([hand] in vessels.toml). The game
+	// layer reads these: careful scales how far the hand moves and turns for
+	// the same mouse motion, and is passed on as the pace of
+	// set_vessel_target and set_lift_target.
+	float careful = 0.25f;
+	float handful = 8.0f;  // diameter in cells of the powder a hand takes
+	float pinch = 4.0f;    // ... with the careful key held
+	float lift_snap = 3.0f; // cells a lifted body may shift to fit where it is put down
 	// Rigid body contact feel (Box2D).
 	float friction = 0.6f;            // against the bench and other vessels
 	float restitution = 0.05f;        // bounce, 0..1
@@ -235,7 +243,38 @@ struct StowedBody {
 	int wall_pixels = 0, wall_lost = 0;
 	float mass = 0;               // walls + contents when stowed, water cells
 	float max_impact = 0;
+	float fizz = 0;               // gas shaken loose in it (sealed vessels)
 	std::vector<StowedCell> contents;
+};
+
+// Something lifted out of the grid, in front of the world (see World's
+// lifting notes in world.h).
+struct LiftInfo {
+	bool loose = false;  // a handful of powder rather than a body
+	float x = 0, y = 0;  // world position of the wall centroid (loose: of the hand)
+	float angle = 0;     // radians, clockwise on screen
+	float grab_x = 0, grab_y = 0; // world position of the grab point
+	int w = 0, h = 0;    // mask size
+	float radius = 0;    // furthest it reaches from (x, y), cells
+	int contents = 0;    // cells inside (loose: grains)
+	float mass = 0;
+};
+
+// One world cell a lifted thing would take up if put down where it is.
+struct LiftCell {
+	int x = 0, y = 0;    // x unwrapped
+	MatId mat = 0;       // 0: an empty cell of its inside
+	uint8_t seed = 0;
+	float temp = 20.0f;
+	Essences ess{};
+	bool wall = false;
+	bool blocked = false; // something here is in the way
+};
+
+// Whether and where a lifted thing can be put down.
+struct LiftFit {
+	bool fits = false;
+	int dx = 0, dy = 0; // the shift that makes it fit (0, 0: just where it is)
 };
 
 // ------------------------------------------------------------- rasterizing

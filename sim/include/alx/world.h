@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -136,8 +137,10 @@ public:
 	int vessel_at(int x, int y) const;
 	// Picks the vessel up by the world point (wx, wy).
 	void grab_vessel(int id, float wx, float wy);
-	// Where the held vessel's grab point should go, and its target angle (radians).
-	void set_vessel_target(int id, float wx, float wy, float angle);
+	// Where the held vessel's grab point should go, and its target angle
+	// (radians). pace (0..1] slows how fast the hand moves and turns (the
+	// careful key).
+	void set_vessel_target(int id, float wx, float wy, float angle, float pace = 1.0f);
 	void release_vessel(int id);
 	// Takes the body out of the world whole, contents and all (into the
 	// player's hotbar). Contents that are not inside it (spilt) stay behind.
@@ -148,6 +151,50 @@ public:
 	// or -1.
 	int unstow_vessel(const StowedBody &b, float x, float y);
 	bool vessel_info(int id, VesselInfo &out) const;
+
+	// ---------------------------------------------------------- lifting
+	// A held body can be lifted out of the grid, towards the player: it
+	// follows the hand like any held body but touches nothing, so it passes
+	// in front of everything, and is put down again where there is room. Its
+	// contents are frozen meanwhile (it is a StowedBody with a pose). A
+	// handful of powder is lifted the same way, as loose grains.
+	//
+	// Lifted things belong to the World and move in step() so that their
+	// contents can come alive later: update_lifts() is where a lifted
+	// vessel's own small simulation would be stepped, and lift_raster()
+	// already is the only way to see what is in one.
+	//
+	// Lifts are named by handles (>= 1; 0 = none).
+
+	// Lifts a body, held at the world point (wx, wy). 0 if there is no such body.
+	int lift_vessel(int id, float wx, float wy);
+	// Lifts a stowed body straight out of the hotbar, upright, centred there.
+	int lift_stowed(const StowedBody &b, float x, float y);
+	// Takes the loose powder within diameter / 2 of (x, y) into the hand. Only
+	// grains on the same side of a vessel's wall as (x, y), and none out of
+	// sealed vessels. 0 if there is none.
+	int lift_powder(float x, float y, float diameter);
+	// The grains lift_powder would take: world cells, x unwrapped.
+	std::vector<std::pair<int, int>> powder_in_reach(float x, float y, float diameter) const;
+	void set_lift_target(int lift, float wx, float wy, float angle, float pace = 1.0f);
+	bool lift_info(int lift, LiftInfo &out) const;
+	std::vector<int> lift_ids() const;
+	// The cells it would take up where it is now, for drawing.
+	bool lift_raster(int lift, std::vector<LiftCell> &out) const;
+	// Whether it can be put down here, or up to `reach` cells away (the
+	// nearest such place). A body needs its walls clear of solids and other
+	// bodies, and nothing solid where its inside goes; loose matter gets
+	// pushed aside. Nothing can be put into a sealed vessel. Powder fits
+	// wherever some of it is not inside something solid.
+	LiftFit lift_fit(int lift, float reach) const;
+	// Puts it down (at the place lift_fit finds). True if it went, and then
+	// the handle is gone and vessel is the new body's id (-1 for powder).
+	// False: no room, and it stays lifted.
+	bool lower_lift(int lift, float reach, int &vessel);
+	// From the hand into the hotbar. False for powder and unknown handles.
+	bool stow_lift(int lift, StowedBody &out);
+	// Throws it away.
+	void forget_lift(int lift) { lifts_.erase(lift); }
 	std::vector<int> vessel_ids() const;
 	// Cells of material m inside the vessel right now (kNoMat = any non-empty).
 	int vessel_contents(int id, MatId m = kNoMat) const;
@@ -265,6 +312,7 @@ private:
 		bool held = false;
 		float grab_lx = 0, grab_ly = 0; // grab point, local mask coords
 		double tx = 0, ty = 0, ta = 0;   // hand target
+		double pace = 1.0;               // of the hand (set_vessel_target)
 		bool resting = false;            // body asleep
 		int rest_check = 0;
 		// Loads from the last update: mass and centre of mass (body local,
@@ -309,6 +357,16 @@ private:
 		uint64_t ignore_until = 0;
 		uint64_t sag_tick = 0;     // last tick hot walls were let sag
 		float hit_x = 0, hit_y = 0; // where the hardest hit of the last tick landed
+	};
+
+	// Something lifted out of the grid (lift.cpp).
+	struct Lift {
+		StowedBody body;     // loose: no shape, contents relative to the hand
+		bool loose = false;
+		Pose pose;           // of the shape's centroid (loose: of the hand)
+		float grab_lx = 0, grab_ly = 0;
+		double tx = 0, ty = 0, ta = 0, pace = 1.0;
+		double vx = 0, vy = 0; // the grab point's, cells per tick
 	};
 
 	// Apparent gravity for cells inside each vessel (index = vessel id + 1).
@@ -374,6 +432,12 @@ private:
 	// Vessels (vessels.cpp)
 	void update_vessels();
 	void drive_held_vessel(Vessel &v);
+	// How a hand carrying `mass` moves: how strong it still is (0.25..1), and
+	// one tick of its velocity towards something (dx, dy) away. ax, ay: the
+	// change it made.
+	double hand_strength(double mass) const;
+	void steer_hand(double strength, double pace, double dx, double dy, double &vx, double &vy, double &ax,
+			double &ay) const;
 	void settle_vessel_pose(int id, Vessel &v); // verify Box2D's pose against the grid, restamp, slosh
 	void update_slosh(int id, Vessel &v);
 	void update_fizz(int id, Vessel &v); // shaking a sealed vessel releases gas from fizzy liquids
@@ -383,11 +447,20 @@ private:
 	void process_wall_losses();
 	void wall_shape_changed(int id, Vessel &v);
 	int alloc_vessel_id();
+	// add_vessel at a pose: moved up until it fits, or (exact) just there.
+	int add_vessel_at(const VesselShape &shape, MatId wall_material, Pose p, bool exact);
+	int unstow_at(const StowedBody &b, Pose p, bool exact);
 	MatId wall_mat_at(const Vessel &v, size_t local) const {
 		return v.shape.mat.empty() ? v.wall_mat : v.shape.mat[local];
 	}
 	bool ignoring(const Vessel &v, uint8_t owner) const; // v passes through that vessel's walls for now
 	void set_group(int id, Vessel &v, int group, uint64_t until);
+
+	// Lifting (lift.cpp)
+	void update_lifts();
+	bool lift_cell_blocked(int x, int y, bool wall) const;
+	bool powder_can_go(int x, int y) const;
+	bool drop_powder(const Lift &l);
 
 	// Tools (tools.cpp)
 	void update_tools();
@@ -504,6 +577,8 @@ private:
 	std::vector<uint8_t> region_;    // vessel id + 1 for cells inside a vessel (positional)
 
 	std::vector<Vessel> vessels_;
+	std::map<int, Lift> lifts_;
+	int next_lift_ = 1;
 	std::unique_ptr<Physics, PhysicsDeleter> phys_;
 	VesselFeel applied_feel_;          // feel the Box2D world was last set up with
 	std::vector<uint64_t> chunk_activity_tick_; // per chunk: last tick it was awake

@@ -71,6 +71,9 @@ game (not the editor) and build again.
 | Left mouse | Paint the selected material (or heat / cool) |
 | Left mouse on a body | Grab it where you clicked: drag to carry or swirl, release to drop. Heavy things lag behind the hand, things held off-centre swing, and letting go mid-swing throws |
 | Mouse wheel / Q, E / right drag while holding | Tilt the held body (pour) |
+| F while holding or pointing at a body | Lift it in front of the world: it touches nothing (so it passes over jars, walls and shelves) and its contents keep still. Red marks what is in its way; a green outline shows the gap it will snap into. Let go (or click) to put it down; with no room it stays in the hand. F again lowers it but keeps hold, to pour |
+| Shift while holding | Careful hand: moves and turns at a quarter of the speed (`careful` under `[hand]` in vessels.toml), for slow pours and tight spots |
+| H, or the [hand] tool | A hand that never paints: the left mouse takes a handful of loose powder (8 cells across; 4 with Shift, a pinch) and lets it fall where you let go. Over a jar of powder, click the powder for a handful or the glass for the jar |
 | Jiggle the mouse while holding | Shake it: loosens clumped powders and sticky liquids inside, and fizzy liquids (`fizz`) build pressure in a corked vessel |
 | Work something with a held tool | Anything held grinds, squeezes or cracks what it rubs and presses against, if it is at least as hard (Tools card in the designer). Tools palette: mortar and pestle (rock to grit, salt lumps to salt, glass shards to dust), press block and tub (herbs to juice and pulp), brush (sweeps powder) |
 | 1 to 8 (number row or keypad) while holding or pointing at a body, or let go over a slot | Put that body in the hotbar slot (the row at the top of the view), contents and all. If the slot is taken, the two swap. A slot flashes red when something can't go in or come out (the reason shows in the status line) |
