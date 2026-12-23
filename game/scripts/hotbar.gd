@@ -62,9 +62,32 @@ func refuse_reason(id: int) -> String:
 	var v := sim.get_vessel_info(id)
 	if v.is_empty():
 		return "nothing to stow"
-	if maxi(int(v.w), int(v.h)) > MAX_SIZE:
-		return "too big for the hotbar (%d x %d cells; up to %d)" % [v.w, v.h, MAX_SIZE]
+	return size_reason(int(v.w), int(v.h))
+
+
+func size_reason(w: int, h: int) -> String:
+	if maxi(w, h) > MAX_SIZE:
+		return "too big for the hotbar (%d x %d cells; up to %d)" % [w, h, MAX_SIZE]
 	return ""
+
+
+## Puts a body that is already out of the world (a stow token) in an empty slot.
+func put_token(slot: int, token: int, display_name: String) -> void:
+	var info := sim.get_stowed_info(token)
+	_slots[slot] = {token = token, name = display_name, icon = _icon(info), info = info}
+	selected = slot
+	queue_redraw()
+
+
+## Empties a slot and returns its token (0 if there was none).
+func pull_token(slot: int) -> int:
+	if is_empty(slot):
+		return 0
+	var token := int(_slots[slot].token)
+	_slots[slot] = {}
+	selected = slot
+	queue_redraw()
+	return token
 
 
 ## Takes the body out of the world into an empty slot. False if it could not.
@@ -74,10 +97,7 @@ func stow(slot: int, id: int, display_name: String) -> bool:
 	var token := sim.stow_vessel(id)
 	if token <= 0:
 		return false
-	var info := sim.get_stowed_info(token)
-	_slots[slot] = {token = token, name = display_name, icon = _icon(info), info = info}
-	selected = slot
-	queue_redraw()
+	put_token(slot, token, display_name)
 	return true
 
 
@@ -95,10 +115,7 @@ func swap(slot: int, id: int, display_name: String, x: float, y: float) -> int:
 		# No room for it here: put the stowed one back where it was.
 		sim.unstow_vessel(token, x, y)
 		return -1
-	var info := sim.get_stowed_info(token)
-	_slots[slot] = {token = token, name = display_name, icon = _icon(info), info = info}
-	selected = slot
-	queue_redraw()
+	put_token(slot, token, display_name)
 	return out
 
 

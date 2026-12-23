@@ -173,6 +173,8 @@ func start_recording() -> void:
 		r.size = (v.size / _rec_cell_px).round()
 		l.rect = Rect2i(Vector2i(r.position), Vector2i(r.size))
 		_rec_view.add_child(r)
+	if ws.has_method("capture_extra"):
+		ws.capture_extra(_rec_view)
 	add_child(_rec_view)
 	_rec_cpu = false
 	_rec_flat = 0
@@ -207,6 +209,8 @@ func _cpu_frame() -> Image:
 		var col := _rec.colorize(cells, look, o.x, o.y, int(l.wrap))
 		if col != null:
 			img.blit_rect(col, Rect2i(Vector2i.ZERO, r.size), r.position)
+	if _workspace().has_method("capture_extra_cpu"):
+		_workspace().capture_extra_cpu(img, _rec)
 	return img
 
 

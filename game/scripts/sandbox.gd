@@ -24,6 +24,7 @@ const TILT_WHEEL_STEP := 12.0 ## degrees per wheel notch while holding
 const TILT_DRAG_SPEED := 3.0 ## degrees per cell of sideways mouse motion with RMB held, while holding
 const TOOL_HEAT := -2
 const TOOL_COOL := -3
+const TOOL_HAND := -5 ## H: LMB picks up a handful of powder (Shift: a pinch); never paints
 const TOOL_BELLOWS := -4 ## LMB: press at the nozzle, drag to aim and blow; RMB: a puff of pressure
 const BELLOWS_MAX := 3.5 ## cells per tick of wind at full drag
 const CHUNK_OFF := 0
@@ -36,6 +37,8 @@ const PALETTE_W := 196
 ## missing from Godot's class cache until the editor has rescanned, and the
 ## sandbox would fail to load until then.
 const HotbarScript := preload("res://scripts/hotbar.gd")
+const LiftViewScript := preload("res://scripts/lift_view.gd")
+const CarefulHandScript := preload("res://scripts/careful_hand.gd")
 
 var sim: SimWorld
 var view_tex: ImageTexture
@@ -73,6 +76,14 @@ var vessels_error := ""
 var held_vessel := -1
 var held_angle := 0.0
 var hover_vessel := -1
+var lifted := 0 ## handle of what the hand carries in front of the world (0 = nothing)
+var lifted_name := ""
+var lifted_powder := false ## it is a handful of powder, not a body
+var lift_drop := Vector2.INF ## where the lifted thing was let go, while it gets there
+var lift_view: LiftViewScript
+var hand := CarefulHandScript.new()
+var _lift_shown := {} ## the lifted thing as last drawn (SimWorld.get_lift_view)
+var _rec_lift_view: LiftViewScript ## its copy in the GIF recorder's viewport
 var grab_stroke := false ## the current left press started on a vessel: do not paint
 var held_sticky := false ## taken out of the hotbar: held without a button until the next click
 var tilt_drag_x := NAN ## RMB drag while holding tilts: the mouse x where the drag was last seen
@@ -228,6 +239,9 @@ func _build_ui() -> void:
 	_loupe.material = _loupe_shader
 	_loupe.visible = false
 	add_child(_loupe)
+	lift_view = LiftViewScript.new()
+	add_child(lift_view)
+	move_child(lift_view, _ui_panel.get_index()) # over everything in the world, under the panels
 	move_child(overlay_layer, get_child_count() - 1) # outlines and the brush draw over the loupe
 
 	info_label = Label.new()
@@ -243,7 +257,8 @@ func _build_ui() -> void:
 	help_label.add_theme_color_override("font_shadow_color", Color.BLACK)
 	help_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.75))
 	help_label.add_theme_font_size_override("font_size", 12)
-	help_label.text = "LMB paint or grab a body (wheel, Q/E or RMB drag tilts it; jiggle to shake; let go mid-swing to throw)   RMB erase   MMB pick   wheel brush size   Shift+drag straight   T round/square   N only empty   M magnifier (Ctrl+wheel)\n" \
+	help_label.text = "LMB paint or grab a body (wheel, Q/E or RMB drag tilts it; jiggle to shake; let go mid-swing to throw)   F lift it in front of the world, F again to lower it   Shift careful hand\n" \
+		+ "H hand tool: LMB takes a handful of powder (Shift a pinch)   RMB erase   MMB pick   wheel brush size   Shift+drag straight   T round/square   N only empty   M magnifier (Ctrl+wheel)\n" \
 		+ "Hotbar (top): 1-8 stow the held body or the one under the mouse (or drop it on a slot); 1-8 or a click on a slot takes it out into the hand, click to set it down\n" \
 		+ "Palette: click an object, click to place (Q/E turn, wheel next, Esc stop)   Shift+1-9 place at mouse   P fold palette   Ctrl+E open the body under the mouse in the editor\n" \
 		+ "B draw a chunk (release LMB drops it; Ctrl keeps adding)   L loosen a solid   C cork (Shift+C stone stopper)   Del remove body\n" \
@@ -287,6 +302,23 @@ func capture_layers() -> Array:
 	return [{view = view_rect, sim = sim, origin = Vector2i(int(cam_x), int(cam_y)), wrap = WORLD_W}]
 
 
+## The lifted object in the recording: a second view of it at one pixel per cell.
+func capture_extra(viewport: SubViewport) -> void:
+	_rec_lift_view = LiftViewScript.new()
+	_rec_lift_view.size = viewport.size
+	_rec_lift_view.setup_look(WORLD_W)
+	viewport.add_child(_rec_lift_view)
+
+
+## ... and for frames colored on the CPU.
+func capture_extra_cpu(img: Image, rec: GifRecorder) -> void:
+	if _lift_shown.is_empty():
+		return
+	var col := rec.colorize(_lift_shown.cells, Substances.look_image, int(_lift_shown.x), int(_lift_shown.y), WORLD_W)
+	if col != null:
+		img.blit_rect_mask(col, _lift_shown.mask, Rect2i(Vector2i.ZERO, col.get_size()), Vector2i(_lift_corner()))
+
+
 ## While recording, the panel and text lines step aside so the GIF shows the
 ## world only (middle-click still picks a substance from the world).
 func set_recording(on: bool) -> void:
@@ -304,6 +336,8 @@ func _layout() -> void:
 	view_rect.size = size_px
 	_air_clip.position = view_origin
 	_air_clip.size = size_px
+	lift_view.position = view_origin
+	lift_view.size = size_px
 	if _palette_panel:
 		_palette_list.custom_minimum_size.y = clampf(win.y - 330, 120, 480)
 		_palette_panel.reset_size()
@@ -329,6 +363,10 @@ func _on_library_changed() -> void:
 	Substances.setup_shader(shader_mat)
 	if _loupe_shader:
 		Substances.setup_shader(_loupe_shader)
+	if lift_view:
+		lift_view.setup_look(WORLD_W)
+	if is_instance_valid(_rec_lift_view):
+		_rec_lift_view.setup_look(WORLD_W)
 	_fill_material_list()
 
 
@@ -370,6 +408,8 @@ func _fill_material_list() -> void:
 	var keep := current_tool
 	mat_list.clear()
 	tool_ids.clear()
+	mat_list.add_item("[hand]")
+	tool_ids.append(TOOL_HAND)
 	mat_list.add_item("[heat]")
 	tool_ids.append(TOOL_HEAT)
 	mat_list.add_item("[cool]")
@@ -450,6 +490,7 @@ func _build_workbench() -> void:
 
 func _process(delta: float) -> void:
 	_handle_pan(delta)
+	hand.update(get_viewport(), Input.is_key_pressed(KEY_SHIFT) and _hand_full(), _careful_scale())
 	_handle_vessel(delta)
 	_handle_bellows()
 	_handle_painting()
@@ -475,6 +516,7 @@ func _process(delta: float) -> void:
 
 	_poll_events(delta)
 	_upload_view()
+	_upload_lift()
 	_upload_air()
 	_update_loupe()
 	shader_time += delta
@@ -496,6 +538,20 @@ func _upload_view() -> void:
 		view_tex.update(img)
 		essence_tex.update(ess)
 	shader_mat.set_shader_parameter("world_offset", Vector2i(int(cam_x), int(cam_y)))
+
+
+func _upload_lift() -> void:
+	_lift_shown = sim.get_lift_view(lifted) if lifted > 0 else {}
+	var corner := Vector2.ZERO if _lift_shown.is_empty() else _lift_corner()
+	lift_view.show_view(_lift_shown, corner, pixel_scale, shader_time)
+	if is_instance_valid(_rec_lift_view):
+		_rec_lift_view.show_view(_lift_shown, corner, 1.0, shader_time)
+
+
+## Top-left of the lifted thing's picture, in cells from the view's corner.
+func _lift_corner() -> Vector2:
+	var half: float = _lift_shown.mask.get_width() * 0.5
+	return Vector2(roundf(_near_view(float(_lift_shown.x) + half) - half) - floorf(cam_x), float(_lift_shown.y) - floorf(cam_y))
 
 
 ## The air overlay: pressure as a red (over) / blue (under) tint, hatched
@@ -545,7 +601,7 @@ func _draw_air_arrows() -> void:
 ## The bellows: the nozzle sits where LMB went down; dragging aims it and
 ## sets how hard it blows.
 func _handle_bellows() -> void:
-	var lmb := Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and not grab_stroke and held_vessel < 0
+	var lmb := Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and not grab_stroke and not _hand_full()
 	if current_tool != TOOL_BELLOWS or not lmb:
 		bellows_on = false
 		return
@@ -583,8 +639,65 @@ func _mouse_world() -> Vector2:
 	return local + Vector2(cam_x, cam_y)
 
 
+## Something is in the hand: a body in the world, or something lifted.
+func _hand_full() -> bool:
+	return held_vessel >= 0 or lifted > 0
+
+
+## Where the hand is in the world: the mouse, or behind it with the careful key.
+func _hand_world() -> Vector2:
+	return (hand.pos - view_origin) / float(pixel_scale) + Vector2(cam_x, cam_y)
+
+
+func _careful_scale() -> float:
+	return float(sim.get_hand().careful)
+
+
+## How far the hand moves and turns for the same input (1, or less when careful).
+func _hand_pace() -> float:
+	return _careful_scale() if hand.active else 1.0
+
+
+## Q, E and right drag turn what the hand holds.
+func _turn_held(delta: float) -> void:
+	var pace := _hand_pace()
+	if Input.is_physical_key_pressed(KEY_Q):
+		held_angle -= deg_to_rad(TILT_KEY_SPEED) * delta * pace
+	if Input.is_physical_key_pressed(KEY_E):
+		held_angle += deg_to_rad(TILT_KEY_SPEED) * delta * pace
+	# Right drag tilts: sideways motion of the hand turns it (already slow
+	# with the careful key).
+	var mx := hand.pos.x
+	if Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT):
+		if not is_nan(tilt_drag_x):
+			held_angle += deg_to_rad(TILT_DRAG_SPEED) * (mx - tilt_drag_x) / float(pixel_scale)
+		tilt_drag_x = mx
+	else:
+		tilt_drag_x = NAN
+
+
 func _handle_vessel(delta: float) -> void:
 	hover_vessel = -1
+	if lifted > 0:
+		if not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and not held_sticky:
+			var slot := hotbar.slot_at(hand.pos) if hotbar.visible else -1
+			# It trails the mouse a little: let it arrive where it was let go.
+			if lift_drop == Vector2.INF:
+				lift_drop = _hand_world()
+			var l := sim.get_lift_info(lifted)
+			var gap := Vector2(_near_view(float(l.grab_x)) - _near_view(lift_drop.x), float(l.grab_y) - lift_drop.y)
+			if slot >= 0:
+				_stow_held(slot)
+			elif gap.length() > 0.75 and not paused:
+				sim.set_lift_target(lifted, lift_drop.x, lift_drop.y, held_angle)
+			else:
+				_put_down()
+		else:
+			lift_drop = Vector2.INF
+			_turn_held(delta)
+			var at := _hand_world()
+			sim.set_lift_target(lifted, at.x, at.y, held_angle, _hand_pace())
+		return
 	if held_vessel >= 0:
 		var lmb := Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
 		if sim.get_vessel_info(held_vessel).is_empty():
@@ -593,27 +706,16 @@ func _handle_vessel(delta: float) -> void:
 		elif not lmb and not held_sticky:
 			# Let go over a hotbar slot: into the slot. Anywhere else: dropped
 			# (or thrown, with the hand's speed).
-			var slot := hotbar.slot_at(get_viewport().get_mouse_position()) if hotbar.visible else -1
+			var slot := hotbar.slot_at(hand.pos) if hotbar.visible else -1
 			if slot >= 0:
 				_stow_held(slot)
 			else:
 				sim.release_vessel(held_vessel)
 				held_vessel = -1
 		else:
-			if Input.is_physical_key_pressed(KEY_Q):
-				held_angle -= deg_to_rad(TILT_KEY_SPEED) * delta
-			if Input.is_physical_key_pressed(KEY_E):
-				held_angle += deg_to_rad(TILT_KEY_SPEED) * delta
-			# Right drag tilts: sideways mouse motion turns it.
-			var mx := get_viewport().get_mouse_position().x
-			if Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT):
-				if not is_nan(tilt_drag_x):
-					held_angle += deg_to_rad(TILT_DRAG_SPEED) * (mx - tilt_drag_x) / float(pixel_scale)
-				tilt_drag_x = mx
-			else:
-				tilt_drag_x = NAN
-			var m := _mouse_world()
-			sim.set_vessel_target(held_vessel, m.x, m.y, held_angle)
+			_turn_held(delta)
+			var m := _hand_world()
+			sim.set_vessel_target(held_vessel, m.x, m.y, held_angle, _hand_pace())
 			hover_vessel = held_vessel
 			return
 	if _mouse_in_view() and not _mouse_over_ui():
@@ -633,14 +735,14 @@ func _hotbar_key(k: int) -> int:
 ## A hotbar key: stows what the hand holds, or else the body under the mouse;
 ## with nothing to stow, takes the slot's body out into the hand.
 func _on_hotbar_key(slot: int) -> void:
-	if held_vessel < 0 and hover_vessel >= 0:
+	if not _hand_full() and hover_vessel >= 0:
 		var v := sim.get_vessel_info(hover_vessel)
 		if not v.is_empty():
 			var m := _mouse_world()
 			sim.grab_vessel(hover_vessel, m.x, m.y)
 			held_vessel = hover_vessel
 			held_angle = float(v.angle)
-	if held_vessel >= 0:
+	if _hand_full():
 		_stow_held(slot)
 	elif hotbar.is_empty(slot):
 		chunk_note = "slot %d is empty: hold or point at a body and press %d to put it there" % [slot + 1, slot + 1]
@@ -652,6 +754,9 @@ func _on_hotbar_key(slot: int) -> void:
 ## Puts the held body into a hotbar slot. If the slot is taken, the two
 ## swap: what was in it comes out into the hand.
 func _stow_held(slot: int) -> void:
+	if lifted > 0:
+		_stow_lifted(slot)
+		return
 	var id := held_vessel
 	var why := hotbar.refuse_reason(id)
 	if why != "":
@@ -685,6 +790,121 @@ func _stow_held(slot: int) -> void:
 	_hold_sticky(out)
 
 
+## The same for something lifted: it never touches the world on the way.
+func _stow_lifted(slot: int) -> void:
+	held_sticky = true # whatever is in the hand afterwards stays there until a click
+	var info := sim.get_lift_info(lifted)
+	var why := "powder needs a jar: a loose handful does not go in the hotbar" if lifted_powder \
+		else hotbar.size_reason(int(info.w), int(info.h))
+	if why != "":
+		chunk_note = why
+		hotbar.flash_refused(slot)
+		return
+	var name := lifted_name
+	var token := sim.stow_lift(lifted)
+	var other_name := hotbar.slot_name(slot)
+	var other := hotbar.pull_token(slot)
+	hotbar.put_token(slot, token, name)
+	if other > 0:
+		var h := _hand_world()
+		_carry(sim.lift_stowed(other, h.x, h.y), other_name, 0.0)
+	else:
+		lifted = 0
+		held_sticky = false
+
+
+# ------------------------------------------------------------------ lifting
+# F brings a body in front of the world, where it touches nothing and its
+# contents keep still, and lowers it again. Letting go puts it down if there
+# is room; if not, it stays in the hand until a click where it fits.
+
+func _carry(lift: int, name: String, angle: float, powder: bool = false) -> void:
+	lifted = lift
+	lift_drop = Vector2.INF
+	lifted_name = name
+	lifted_powder = powder
+	held_angle = angle
+	brush.end()
+
+
+## F: lifts what the hand holds, or the body under the mouse; lowers what is lifted.
+func _toggle_lift() -> void:
+	if lifted > 0:
+		if lifted_powder:
+			_put_down()
+			return
+		var sticky := held_sticky
+		var info := sim.get_lift_info(lifted)
+		var id := _put_down()
+		held_sticky = sticky
+		if id >= 0: # still in the hand, now among the other things
+			sim.grab_vessel(id, float(info.grab_x), float(info.grab_y))
+			held_vessel = id
+		return
+	var id := held_vessel if held_vessel >= 0 else hover_vessel
+	var v := sim.get_vessel_info(id)
+	if v.is_empty():
+		chunk_note = "F: hold or point at a body to lift it"
+		return
+	var at := Vector2(v.grab_x, v.grab_y) if v.held else _mouse_world()
+	var name := str(body_names.get(id, "body"))
+	if held_vessel < 0:
+		held_angle = float(v.angle)
+		held_sticky = true # picked up without the button: held until the next click
+	held_vessel = -1
+	hover_vessel = -1
+	body_names.erase(id)
+	_carry(sim.lift_vessel(id, at.x, at.y), name, held_angle)
+	chunk_note = ""
+
+
+## Puts the lifted thing into the world. Returns the body's id, or -1 for
+## powder and when there is no room (then it stays in the hand).
+func _put_down() -> int:
+	var r := sim.lower_lift(lifted)
+	if not r.ok:
+		held_sticky = true
+		chunk_note = "no room for the %s there: click where it is not red" % lifted_name
+		return -1
+	lifted = 0
+	held_sticky = false
+	chunk_note = ""
+	if int(r.vessel) >= 0:
+		body_names[int(r.vessel)] = lifted_name
+	return int(r.vessel)
+
+
+func _grab_diameter() -> float:
+	var h := sim.get_hand()
+	return float(h.pinch) if Input.is_key_pressed(KEY_SHIFT) else float(h.handful)
+
+
+## Loose powder the hand tool would take here: the powder under the mouse, or
+## near it if no body is there. A jar of sand is taken by its glass.
+func _powder_at_mouse() -> PackedInt32Array:
+	var m := _mouse_world()
+	var cells := sim.get_powder_in_reach(m.x, m.y, _grab_diameter())
+	var c := _mouse_cell()
+	if sim.vessel_at(c.x, c.y) < 0:
+		return cells
+	for k in range(0, cells.size(), 2):
+		if cells[k] == c.x and cells[k + 1] == c.y:
+			return cells
+	return PackedInt32Array()
+
+
+func _try_grab_powder() -> bool:
+	if _powder_at_mouse().is_empty():
+		return false
+	var m := _mouse_world()
+	var h := sim.lift_powder(m.x, m.y, _grab_diameter())
+	if h <= 0:
+		return false
+	_carry(h, "pinch of powder" if Input.is_key_pressed(KEY_SHIFT) else "handful of powder", 0.0, true)
+	chunk_note = ""
+	return true
+
+
 ## Takes the slot's body out at the mouse and puts it in the hand (held
 ## until the next click, so it can be carried without holding the button).
 func _take_from_slot(slot: int) -> void:
@@ -698,9 +918,9 @@ func _take_from_slot(slot: int) -> void:
 			m.x = cam_x + (get_viewport().get_mouse_position().x - view_origin.x) / float(pixel_scale)
 	var name := hotbar.slot_name(slot)
 	var id := hotbar.take(slot, m.x, m.y)
-	if id < 0:
-		chunk_note = "no room to take %s out here" % name
-		hotbar.flash_refused(slot)
+	if id < 0: # no room among the things there: hold it in front of them
+		_carry(sim.lift_stowed(hotbar.pull_token(slot), m.x, m.y), name, 0.0)
+		held_sticky = true
 		return
 	body_names[id] = name
 	_hold_sticky(id)
@@ -718,7 +938,7 @@ func _hold_sticky(id: int) -> void:
 
 
 func _on_slot_clicked(slot: int) -> void:
-	if held_vessel >= 0:
+	if _hand_full():
 		_stow_held(slot)
 	else:
 		_take_from_slot(slot)
@@ -728,6 +948,8 @@ func _on_slot_clicked(slot: int) -> void:
 func _try_grab() -> bool:
 	if not _mouse_in_view() or _mouse_over_ui():
 		return false
+	if current_tool == TOOL_HAND and _try_grab_powder():
+		return true
 	var c := _mouse_cell()
 	var id := sim.vessel_at(c.x, c.y)
 	if id < 0:
@@ -753,11 +975,11 @@ func _mouse_in_view() -> bool:
 func _handle_painting() -> void:
 	var lmb := Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
 	var rmb := Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
-	if held_vessel >= 0 or grab_stroke or chunk_mode == CHUNK_STAMP:
+	if _hand_full() or grab_stroke or chunk_mode == CHUNK_STAMP:
 		lmb = false
-	if held_vessel >= 0:
+	if _hand_full():
 		rmb = false # RMB drag tilts what the hand holds
-	if current_tool == TOOL_BELLOWS and chunk_mode == CHUNK_OFF:
+	if current_tool in [TOOL_BELLOWS, TOOL_HAND] and chunk_mode == CHUNK_OFF:
 		brush.end()
 		return
 	if chunk_mode == CHUNK_STAMP:
@@ -829,15 +1051,15 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
 			if chunk_mode == CHUNK_STAMP:
 				_cycle_stamp(-1)
-			elif held_vessel >= 0:
-				held_angle += deg_to_rad(TILT_WHEEL_STEP)
+			elif _hand_full():
+				held_angle += deg_to_rad(TILT_WHEEL_STEP) * _hand_pace()
 			else:
 				brush.radius = mini(brush.radius + 1, 40)
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			if chunk_mode == CHUNK_STAMP:
 				_cycle_stamp(1)
-			elif held_vessel >= 0:
-				held_angle -= deg_to_rad(TILT_WHEEL_STEP)
+			elif _hand_full():
+				held_angle -= deg_to_rad(TILT_WHEEL_STEP) * _hand_pace()
 			else:
 				brush.radius = maxi(brush.radius - 1, 0)
 	elif event is InputEventKey and event.pressed and not event.echo:
@@ -876,6 +1098,11 @@ func _unhandled_input(event: InputEvent) -> void:
 					stamp_turns = posmod(stamp_turns + (1 if event.physical_keycode == KEY_E else -1), 4)
 			KEY_L:
 				_loosen_at_mouse()
+			KEY_F:
+				_toggle_lift()
+			KEY_H:
+				current_tool = TOOL_HAND
+				mat_list.select(tool_ids.find(TOOL_HAND))
 
 			KEY_ENTER, KEY_KP_ENTER:
 				if chunk_mode == CHUNK_DRAW:
@@ -884,6 +1111,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				_set_chunk_mode(CHUNK_OFF)
 			KEY_X:
 				held_vessel = -1
+				lifted = 0 # sim.clear() drops it
 				held_sticky = false
 				body_names.clear()
 				ghost.clear()
@@ -895,7 +1123,11 @@ func _unhandled_input(event: InputEvent) -> void:
 					if stopper > 0:
 						sim.stopper_vessel(hover_vessel, stopper, 3)
 			KEY_DELETE, KEY_BACKSPACE:
-				if hover_vessel >= 0:
+				if lifted > 0:
+					sim.forget_lift(lifted)
+					lifted = 0
+					held_sticky = false
+				elif hover_vessel >= 0:
 					if hover_vessel == held_vessel:
 						held_vessel = -1
 						held_sticky = false
@@ -903,7 +1135,7 @@ func _unhandled_input(event: InputEvent) -> void:
 					hover_vessel = -1
 			_:
 				var k: int = event.physical_keycode
-				if event.shift_pressed:
+				if event.shift_pressed and not _hand_full(): # Shift is the careful key while holding
 					if k >= KEY_1 and k <= KEY_9 and _mouse_in_view() and k - KEY_1 < palette_objects.size():
 						var m := _mouse_world()
 						spawn_object(palette_objects[k - KEY_1], m.x, m.y)
@@ -952,6 +1184,13 @@ func _update_labels() -> void:
 				("   fizz %.0f" % v.fizz) if float(v.fizz) > 0.5 else ""]) if v.held else ""])
 			if v.sealed:
 				lines.append("sealed: %.2f atm inside, %.2f outside   %s" % [v.pressure, v.outside_pressure, _limits_text(v)])
+	if lifted > 0:
+		var l := sim.get_lift_info(lifted)
+		if not l.is_empty():
+			lines.append("lifted: %s   %d cells%s   %s" % [lifted_name, int(l.contents), "" if lifted_powder else " inside, keeping still",
+				"let go or click to put it down%s" % ("" if lifted_powder else ", F lowers it into the hand") if _lift_shown.get("fits", true) else "no room here"])
+	if hand.active:
+		lines.append("careful hand")
 	if not materials_error.is_empty():
 		lines.append("substances error: " + materials_error)
 	if not vessels_error.is_empty():
@@ -1076,8 +1315,22 @@ func _draw_overlay() -> void:
 				var g := Vector2(v.grab_x, v.grab_y)
 				g.x = _near_view(g.x)
 				overlay_layer.draw_circle(view_origin + (g - Vector2(cam_x, cam_y)) * pixel_scale, 3.0, col)
+	# With the careful key the mouse runs ahead of the hand: show the hand.
+	if hand.active and hand.pos.distance_to(get_viewport().get_mouse_position()) > 4.0:
+		overlay_layer.draw_arc(hand.pos, 5.0, 0, TAU, 16, Color(0.6, 0.95, 1.0, 0.8), 1.5)
+		overlay_layer.draw_line(hand.pos, get_viewport().get_mouse_position(), Color(0.6, 0.95, 1.0, 0.2), 1.0)
+	# The hand tool: the grains a click would take, and its reach.
+	var hand_tool := current_tool == TOOL_HAND and chunk_mode == CHUNK_OFF
+	if hand_tool and not _hand_full() and _mouse_in_view() and not _mouse_over_ui():
+		var grains := _powder_at_mouse()
+		for k in range(0, grains.size(), 2):
+			var gp := Vector2(_near_view(grains[k] + 0.5) - 0.5, grains[k + 1])
+			overlay_layer.draw_rect(Rect2(view_origin + (gp - Vector2(cam_x, cam_y)) * pixel_scale, Vector2.ONE * pixel_scale),
+				Color(1, 1, 1, 0.35), true)
+		if hover_vessel < 0 or not grains.is_empty():
+			overlay_layer.draw_arc(get_viewport().get_mouse_position(), _grab_diameter() * 0.5 * pixel_scale, 0, TAU, 32, Color(1, 1, 1, 0.6), 1.0)
 	# Brush outline, and the row or column a Shift stroke is locked to.
-	if chunk_mode != CHUNK_STAMP and held_vessel < 0 and (hover_vessel < 0 or chunk_mode == CHUNK_DRAW) and _mouse_in_view():
+	if not hand_tool and chunk_mode != CHUNK_STAMP and not _hand_full() and (hover_vessel < 0 or chunk_mode == CHUNK_DRAW) and _mouse_in_view():
 		var lock := Input.is_key_pressed(KEY_SHIFT)
 		var c := brush.constrain(_mouse_cell(), lock) if brush.is_stroking() else _mouse_cell()
 		var cam := Vector2(cam_x, cam_y)
@@ -1522,7 +1775,7 @@ func _draw_loupe_frame() -> void:
 	var r := Rect2(_loupe.position, _loupe.size)
 	var o := r.position
 	# The cells the brush would paint, then a grid, then the frame.
-	if chunk_mode != CHUNK_STAMP and held_vessel < 0:
+	if chunk_mode != CHUNK_STAMP and not _hand_full() and current_tool != TOOL_HAND:
 		var mid := _mouse_cell()
 		if brush.is_stroking():
 			mid = brush.constrain(mid, Input.is_key_pressed(KEY_SHIFT))

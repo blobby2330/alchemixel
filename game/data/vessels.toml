@@ -47,6 +47,14 @@ angular_damping = 0.05    # per second
 buoyancy = 1.0            # lift from liquids (0 = everything sinks)
 fluid_drag = 8.0          # per second, when fully under a thin liquid (thicker ones drag more)
 
+# Careful work and grabbing powders. Hold Shift for the careful hand; the
+# [hand] tool (H) picks up loose powder; F lifts a body in front of the world.
+[hand]
+careful = 0.25         # with Shift, how far the hand moves and turns for the same mouse motion
+handful = 8.0          # cells across: the powder a hand takes
+pinch = 4.0            # ... with Shift
+lift_snap = 3.0        # cells a lifted body may shift to fit into a gap (green outline)
+
 # Tools: anything held works what it rubs and presses against, if it is at
 # least as hard (substance fields on the Tools card: hardness, grinds into,
 # squeezes into, leaves behind). A stone pestle grinds rock to grit, crumbles

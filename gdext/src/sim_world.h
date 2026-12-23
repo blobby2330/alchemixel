@@ -64,7 +64,8 @@ public:
 	void remove_vessel(int id);
 	int vessel_at(int x, int y) const;
 	void grab_vessel(int id, float x, float y);
-	void set_vessel_target(int id, float x, float y, float angle);
+	// pace (0..1] slows the hand down (the careful key).
+	void set_vessel_target(int id, float x, float y, float angle, float pace);
 	void release_vessel(int id);
 	// {x, y, angle, grab_x, grab_y, held, resting, sloshing, gravity (Vector2),
 	//  w, h, cx, cy, contents, velocity (Vector2, cells/tick), angular_velocity,
@@ -90,6 +91,34 @@ public:
 	Dictionary get_stowed_info(int token) const;
 	// Throws a stowed body away.
 	void forget_stowed(int token);
+	// ---- lifting: things carried in front of the world, touching nothing
+	// (see the lifting notes in sim/include/alx/world.h). Handles are >= 1.
+	// Lifts a body by the world point (x, y); 0 if there is no such body.
+	int lift_vessel(int id, float x, float y);
+	// Lifts a stowed body (its token is used up), or 0.
+	int lift_stowed(int token, float x, float y);
+	// Takes the loose powder in a disc into the hand; 0 if there is none.
+	int lift_powder(float x, float y, float diameter);
+	// The cells lift_powder would take: x, y pairs, x unwrapped.
+	PackedInt32Array get_powder_in_reach(float x, float y, float diameter) const;
+	void set_lift_target(int lift, float x, float y, float angle, float pace);
+	// {loose (a handful of powder), x, y, angle, grab_x, grab_y, w, h, radius,
+	//  contents (cells), mass}; empty for an unknown handle.
+	Dictionary get_lift_info(int lift) const;
+	// For drawing it where it is: {x, y (world cell of the images' top-left, x
+	// unwrapped), cells and essences (as get_view_image), mask (white where it
+	// is), marks (red on what is in its way; if it would shift to fit, green
+	// around where it will go), fits}. All images are one size, which only
+	// depends on the thing itself.
+	Dictionary get_lift_view(int lift) const;
+	// Puts it down where it is, or up to [hand] lift_snap cells away. {ok,
+	// vessel (the body's id, -1 for powder)}; not ok = no room, still lifted.
+	Dictionary lower_lift(int lift);
+	// From the hand into the hotbar: a token, or 0 (powder, unknown handle).
+	int stow_lift(int lift);
+	void forget_lift(int lift);
+	// {careful, handful, pinch} from [hand] in vessels.toml.
+	Dictionary get_hand() const;
 	// Plugs the vessel's mouth with `thickness` rows of material (a cork).
 	// Returns the cells placed.
 	int stopper_vessel(int id, int material, int thickness);

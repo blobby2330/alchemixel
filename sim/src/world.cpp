@@ -231,6 +231,7 @@ void World::heat_circle(int cx, int cy, int radius, float delta) {
 void World::clear() {
 	for (Vessel &v : vessels_) physics_destroy_body(v);
 	vessels_.clear();
+	lifts_.clear();
 	physics_clear_terrain();
 	{
 		std::lock_guard<std::mutex> lock(loss_mu_);
@@ -292,6 +293,7 @@ void World::step() {
 	// are in place before cells update, and the cells they touch wake up.
 	auto tv = Clock::now();
 	update_vessels();
+	update_lifts();
 	stats_.vessel_ms = ms_since(tv);
 
 	// The open air (single pass over its awake chunks): explosions from the

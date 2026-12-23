@@ -153,6 +153,21 @@ bool parse_vessel_config(std::string_view toml_text, VesselFeel &feel, std::vect
 		get("max_swing", f.max_swing);
 		get("shake_threshold", f.shake_threshold);
 		get("fizz_rate", f.fizz_rate);
+		get("friction", f.friction);
+		get("restitution", f.restitution);
+		get("rolling_resistance", f.rolling_resistance);
+		get("angular_damping", f.angular_damping);
+		get("buoyancy", f.buoyancy);
+		get("fluid_drag", f.fluid_drag);
+	}
+	if (const toml::table *t = root["hand"].as_table()) {
+		auto get = [&](const char *key, float &out) {
+			if (auto v = (*t)[key].value<double>()) out = float(*v);
+		};
+		get("careful", f.careful);
+		get("handful", f.handful);
+		get("pinch", f.pinch);
+		get("lift_snap", f.lift_snap);
 	}
 	if (const toml::table *t = root["tools"].as_table()) {
 		auto get = [&](const char *key, float &out) {
@@ -162,12 +177,6 @@ bool parse_vessel_config(std::string_view toml_text, VesselFeel &feel, std::vect
 		get("squeeze_rate", f.squeeze_rate);
 		get("crush_press", f.crush_press);
 		get("push_reach", f.push_reach);
-		get("friction", f.friction);
-		get("restitution", f.restitution);
-		get("rolling_resistance", f.rolling_resistance);
-		get("angular_damping", f.angular_damping);
-		get("buoyancy", f.buoyancy);
-		get("fluid_drag", f.fluid_drag);
 	}
 	if (const toml::table *t = root["pressure"].as_table()) {
 		auto get = [&](const char *key, float &out) {
@@ -194,6 +203,10 @@ bool parse_vessel_config(std::string_view toml_text, VesselFeel &feel, std::vect
 	f.squeeze_rate = std::clamp(f.squeeze_rate, 0.0f, 1.0f);
 	f.crush_press = std::clamp(f.crush_press, 0.0f, 10.0f);
 	f.push_reach = std::clamp(f.push_reach, 1.0f, 100.0f);
+	f.careful = std::clamp(f.careful, 0.02f, 1.0f);
+	f.handful = std::clamp(f.handful, 1.0f, 64.0f);
+	f.pinch = std::clamp(f.pinch, 1.0f, 64.0f);
+	f.lift_snap = std::clamp(f.lift_snap, 0.0f, 8.0f);
 	f.slosh_freq = std::clamp(f.slosh_freq, 0.05f, 5.0f);
 	f.friction = std::clamp(f.friction, 0.0f, 2.0f);
 	f.restitution = std::clamp(f.restitution, 0.0f, 1.0f);
@@ -446,6 +459,10 @@ void wall_mass_props(const VesselShape &s, const MaterialTable &mats, MatId wall
 } // namespace
 
 int World::add_vessel(const VesselShape &shape, MatId wall_material, float x, float y) {
+	return add_vessel_at(shape, wall_material, Pose{ x, y, 0.0 }, false);
+}
+
+int World::add_vessel_at(const VesselShape &shape, MatId wall_material, Pose p, bool exact) {
 	if (shape.w <= 0 || shape.h <= 0 || shape.px.empty() || wall_material >= mats_.size()) return -1;
 	const int id = alloc_vessel_id();
 	if (id < 0) return -1;
@@ -455,8 +472,8 @@ int World::add_vessel(const VesselShape &shape, MatId wall_material, float x, fl
 	v.alive = true;
 	v.shape = shape;
 	v.wall_mat = wall_material;
-	v.pose = Pose{ double(wrap_x(int(std::floor(x)))) + (x - std::floor(x)), double(y), 0.0 };
-	for (int k = 0; k < 400 && vessel_blocked(id, v, v.pose); k++) v.pose.y -= 1.0;
+	v.pose = Pose{ double(wrap_x(int(std::floor(p.x)))) + (p.x - std::floor(p.x)), p.y, p.a };
+	for (int k = 0; k < 400 && !exact && vessel_blocked(id, v, v.pose); k++) v.pose.y -= 1.0;
 	v.wall_temp.assign(size_t(shape.w) * size_t(shape.h), ambient_temp);
 	v.qx = 0.0f;
 	v.qy = vessel_feel.gravity;
@@ -557,6 +574,7 @@ void World::grab_vessel(int id, float wx, float wy) {
 	v.tx = v.pose.x + dx;
 	v.ty = wy;
 	v.ta = v.pose.a;
+	v.pace = 1.0;
 	v.swing_a = v.swing_w = 0.0;
 	physics_set_held(v, true);
 	const b2BodyId body = b2LoadBodyId(v.body);
@@ -564,12 +582,13 @@ void World::grab_vessel(int id, float wx, float wy) {
 	b2Body_SetAngularVelocity(body, 0.0f);
 }
 
-void World::set_vessel_target(int id, float wx, float wy, float angle) {
+void World::set_vessel_target(int id, float wx, float wy, float angle, float pace) {
 	if (id < 0 || size_t(id) >= vessels_.size() || !vessels_[size_t(id)].alive) return;
 	Vessel &v = vessels_[size_t(id)];
 	v.tx = wx;
 	v.ty = wy;
 	v.ta = angle;
+	v.pace = std::clamp(double(pace), 0.01, 1.0);
 }
 
 void World::release_vessel(int id) {
@@ -625,13 +644,18 @@ bool World::stow_vessel(int id, StowedBody &out) {
 	out.wall_lost = v.wall_lost;
 	out.mass = float(v.mass);
 	out.max_impact = v.max_impact;
+	out.fizz = v.fizz;
 	remove_vessel(id);
 	return true;
 }
 
 int World::unstow_vessel(const StowedBody &b, float x, float y) {
+	return unstow_at(b, Pose{ x, y, 0.0 }, false);
+}
+
+int World::unstow_at(const StowedBody &b, Pose p, bool exact) {
 	if (b.wall_mat >= mats_.size()) return -1;
-	const int id = add_vessel(b.shape, b.wall_mat, x, y);
+	const int id = add_vessel_at(b.shape, b.wall_mat, p, exact);
 	if (id < 0) return -1;
 	Vessel &v = vessels_[size_t(id)];
 	const uint8_t me = uint8_t(id + 1);
@@ -684,6 +708,10 @@ int World::unstow_vessel(const StowedBody &b, float x, float y) {
 	v.contents = n;
 	compute_vessel_loads(id, v);
 	physics_set_mass(v);
+	if (b.fizz > 0.0f) { // still under pressure if it was shaken: measure it before the fizz settles
+		v.fizz = b.fizz;
+		update_pressure(id, v);
+	}
 	return id;
 }
 
@@ -950,6 +978,30 @@ void World::update_vessels() {
 	update_breakage();
 }
 
+// 1 up to hand_mass, then falling with the square root of the weight.
+double World::hand_strength(double mass) const {
+	return std::clamp(std::sqrt(double(vessel_feel.hand_mass) / std::max(1.0, mass)), 0.25, 1.0);
+}
+
+// The velocity the hand asks for, then limited acceleration towards it. A
+// careful hand (pace < 1) is slower but brakes as hard as ever, so it never
+// overshoots while it slows down.
+void World::steer_hand(double strength, double pace, double dx, double dy, double &vx, double &vy, double &ax,
+		double &ay) const {
+	const VesselFeel &f = vessel_feel;
+	const double max_speed = f.max_speed * (0.5 + 0.5 * strength) * pace;
+	const double max_accel = f.max_accel * strength;
+	double dvx = dx * f.follow, dvy = dy * f.follow;
+	const double sp = std::hypot(dvx, dvy);
+	if (sp > max_speed) { dvx *= max_speed / sp; dvy *= max_speed / sp; }
+	ax = dvx - vx;
+	ay = dvy - vy;
+	const double am = std::hypot(ax, ay);
+	if (am > max_accel) { ax *= max_accel / am; ay *= max_accel / am; }
+	vx += ax;
+	vy += ay;
+}
+
 // The hand: steer the body so the grab point follows the target with limited
 // speed and acceleration, and turn it towards the target angle. Heavy bodies
 // get a weaker hand (slower to start, stop and turn), and the hand's jerks
@@ -963,19 +1015,9 @@ void World::drive_held_vessel(Vessel &v) {
 	vessel_local_to_world(v.shape, p.x, p.y, p.a, v.grab_lx, v.grab_ly, gwx, gwy);
 	const b2Vec2 gv = b2Body_GetWorldPointVelocity(body, b2Pos{ float(gwx), float(gwy) });
 	double vgx = gv.x / kTicksPerSecond, vgy = gv.y / kTicksPerSecond;
-	// 1 up to hand_mass, then falling with the square root of the weight.
-	const double heavy = std::clamp(std::sqrt(double(f.hand_mass) / std::max(1.0, v.mass)), 0.25, 1.0);
-	const double max_speed = f.max_speed * (0.5 + 0.5 * heavy);
-	const double max_accel = f.max_accel * heavy;
-	// Velocity the hand asks for, then limited acceleration towards it.
-	double dvx = wrap_dx(v.tx - gwx) * f.follow, dvy = (v.ty - gwy) * f.follow;
-	const double sp = std::hypot(dvx, dvy);
-	if (sp > max_speed) { dvx *= max_speed / sp; dvy *= max_speed / sp; }
-	double ax = dvx - vgx, ay = dvy - vgy;
-	const double am = std::hypot(ax, ay);
-	if (am > max_accel) { ax *= max_accel / am; ay *= max_accel / am; }
-	vgx += ax;
-	vgy += ay;
+	const double heavy = hand_strength(v.mass);
+	double ax, ay;
+	steer_hand(heavy, v.pace, wrap_dx(v.tx - gwx), v.ty - gwy, vgx, vgy, ax, ay);
 	// Swing: in the hand's frame the body feels -a at its centre of mass,
 	// which turns it about the grab point (clockwise positive, y down).
 	const b2Pos c = b2Body_GetWorldCenter(body);
@@ -994,7 +1036,7 @@ void World::drive_held_vessel(Vessel &v) {
 	} else {
 		v.swing_a = v.swing_w = 0.0;
 	}
-	const double max_turn = double(f.tilt_speed) * kPi / 180.0 * heavy + std::fabs(v.swing_w);
+	const double max_turn = double(f.tilt_speed) * kPi / 180.0 * heavy * v.pace + std::fabs(v.swing_w);
 	const double target = v.ta + v.swing_a;
 	const double da = std::clamp((target - p.a) * std::min(1.0, f.tilt_follow * heavy + (v.swing_a != 0.0 ? 0.3 : 0.0)),
 			-max_turn, max_turn);
