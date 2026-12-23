@@ -430,6 +430,12 @@ Dictionary SimWorld::get_lift_info(int lift) const {
 	d["contents"] = l.contents;
 	d["riders"] = l.riders;
 	d["mass"] = l.mass;
+	d["sealed"] = l.sealed;
+	d["pressure"] = l.pressure;
+	d["outside_pressure"] = l.outside_pressure;
+	d["stopper_rating"] = l.stopper_rating;
+	d["stopper_material"] = l.stopper_material;
+	d["wall_rating"] = l.wall_rating;
 	return d;
 }
 
@@ -440,7 +446,10 @@ Dictionary SimWorld::get_lift_view(int lift) const {
 	if (!world_ || !world_->lift_info(lift, l) || !world_->lift_raster(lift, cells)) return d;
 	const alx::LiftFit fit = world_->lift_fit(lift, feel_.lift_snap);
 	// Room all around for a shifted outline.
-	const int r = int(std::ceil(l.radius)) + 3 + int(std::ceil(feel_.lift_snap));
+	int r = int(std::ceil(l.radius)) + 3 + int(std::ceil(feel_.lift_snap));
+	// ... and for what runs out of it and falls on in front of something solid.
+	for (const alx::LiftCell &c : cells)
+		if (c.stray) r = std::max({ r, std::abs(c.x - int(std::floor(l.x))), std::abs(c.y - int(std::floor(l.y))) });
 	const int n = 2 * r + 1;
 	const int x0 = int(std::floor(l.x)) - r, y0 = int(std::floor(l.y)) - r;
 	PackedByteArray img[4]; // cells, essences, mask, marks
@@ -474,7 +483,7 @@ Dictionary SimWorld::get_lift_view(int lift) const {
 			std::memset(mask + p, 255, 4);
 		}
 		if (c.blocked && !fit.fits) mark(p, 255, 40, 30, 165);
-		if (shifted) {
+		if (shifted && !c.stray) {
 			const int64_t q = at(c.x + fit.dx, c.y + fit.dy);
 			if (q >= 0) landing[size_t(q / 4)] = 1;
 		}

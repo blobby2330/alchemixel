@@ -132,6 +132,24 @@ void World::sample_air_chunk(int cx, int cy) {
 void World::update_air() {
 	const auto t0 = Clock::now();
 	const int n_chunks = cw_ * ch_;
+	if (aloft_) { // no air of its own: a bang throws what is in the vessel, and is felt outside
+		if (!asrc_any_.exchange(false)) return;
+		double total = 0.0, sx = 0.0, sy = 0.0, x0 = 0.0;
+		for (size_t c = 0; c < ap_.size(); c++) {
+			const int v = asrc_[c].exchange(0, std::memory_order_relaxed);
+			if (v == 0) continue;
+			const double atm = v * 0.001, x = (double(c % size_t(aw_)) + 0.5) * kAirCell;
+			if (total == 0.0) x0 = x;
+			total += atm;
+			sx += wrap_dx(x - x0) * atm;
+			sy += (double(c / size_t(aw_)) + 0.5) * kAirCell * atm;
+		}
+		if (total <= 0.0) return;
+		const double x = x0 + sx / total, y = sy / total, r = std::sqrt(total);
+		air_puff(x, y, total, 0.0, 0.0, 0.0, AirPuffCause::Explosion);
+		blast_impl(x, y, std::min(0.9 * r, 12.0) * air_feel.vent, std::min(10.0 + 4.0 * r, 64.0));
+		return;
+	}
 	if (!air_feel.enabled) {
 		if (!air_calm_) clear_air();
 		air_resample_all_ = true;
@@ -529,6 +547,7 @@ void World::apply_air_to_bodies() {
 // ------------------------------------------------------------------ vessels and the room
 
 float World::air_over_near(double x, double y, int reach) const {
+	if (aloft_) return aloft_outside_;
 	if (air_calm_) return 0.0f;
 	const int ax = wrap_x(int(std::floor(x))) / kAirCell, ay = int(std::floor(y)) / kAirCell;
 	double sum = 0.0;
@@ -548,6 +567,10 @@ float World::air_over_near(double x, double y, int reach) const {
 
 void World::air_puff(double x, double y, double atm_cells, double dx, double dy, double speed, AirPuffCause cause) {
 	if (!air_feel.enabled || (!(atm_cells > 0.0) && speed <= 0.0)) return;
+	if (aloft_) {
+		blows_.push_back({ x, y, atm_cells, dx, dy, speed, true, cause });
+		return;
+	}
 	SimEvent e;
 	e.tick = tick_;
 	e.type = SimEventType::AirPuff;

@@ -728,6 +728,12 @@ func _turn_held(delta: float) -> void:
 func _handle_vessel(delta: float) -> void:
 	hover_vessel = -1
 	if lifted > 0:
+		_name_riders() # tubes that fell out of a lifted rack are bodies of the world again
+		if sim.get_lift_info(lifted).is_empty(): # it burst, broke up or melted away
+			chunk_note = "the %s came apart in your hand" % lifted_name
+			lifted = 0
+			held_sticky = false
+			return
 		if not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and not held_sticky:
 			var slot := hotbar.slot_at(hand.pos) if hotbar.visible else -1
 			# It trails the mouse a little: let it arrive where it was let go.
@@ -945,7 +951,8 @@ func _draw_clamp_hint() -> void:
 
 # ------------------------------------------------------------------ lifting
 # F brings a body in front of the world, where it touches nothing and its
-# contents keep still, and lowers it again. Letting go puts it down if there
+# contents live on, and lowers it again. What spills or falls out of it lands in the
+# world. Letting go puts it down if there
 # is room; if not, it stays in the hand until a click where it fits.
 
 func _carry(lift: int, name: String, angle: float, powder: bool = false) -> void:
@@ -1330,7 +1337,9 @@ func _update_labels() -> void:
 	if lifted > 0:
 		var l := sim.get_lift_info(lifted)
 		if not l.is_empty():
-			lines.append("lifted: %s%s   %d cells%s   %s" % [lifted_name, " and %d in it" % int(l.riders) if int(l.riders) > 0 else "", int(l.contents), "" if lifted_powder else " inside, keeping still",
+			if l.get("sealed", false):
+				lines.append("sealed: %.2f atm inside, %.2f outside   %s" % [l.pressure, l.outside_pressure, _limits_text(l)])
+			lines.append("lifted: %s%s   %d cells%s   %s" % [lifted_name, " and %d in it" % int(l.riders) if int(l.riders) > 0 else "", int(l.contents), "" if lifted_powder else " inside",
 				"let go or click to put it down%s" % ("" if lifted_powder else ", F lowers it into the hand") if _lift_shown.get("fits", true) else "no room here"])
 	if hand.active:
 		lines.append("careful hand")
@@ -1403,9 +1412,13 @@ func _poll_events(delta: float) -> void:
 
 ## A small gauge over each sealed vessel in view: how close it is to giving way.
 func _draw_pressure_gauges() -> void:
+	var shown: Array[Dictionary] = []
 	for id in sim.get_vessel_ids():
-		var v := sim.get_vessel_info(id)
-		if v.is_empty() or not v.sealed:
+		shown.append(sim.get_vessel_info(id))
+	if lifted > 0:
+		shown.append(sim.get_lift_info(lifted))
+	for v in shown:
+		if not v.get("sealed", false):
 			continue
 		var limit := INF
 		if float(v.stopper_rating) > 0.0:

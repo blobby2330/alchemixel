@@ -84,8 +84,8 @@ std::vector<std::pair<float, float>> World::clamp_points(int id) const {
 
 std::vector<std::pair<float, float>> World::lift_clamp_points(int lift) const {
 	const auto it = lifts_.find(lift);
-	if (it == lifts_.end()) return {};
-	return points_at(it->second.body.shape, it->second.pose);
+	if (it == lifts_.end() || it->second.loose) return {};
+	return points_at(it->second.live->vessels_[size_t(it->second.id)].shape, lift_pose(it->second));
 }
 
 bool World::clamp_vessel(int id, int point) {
@@ -153,7 +153,7 @@ void World::draw_body_art(int x0, int y0, int w, int h, uint8_t *out) const {
 void World::lift_art(int lift, std::vector<LiftCell> &out) const {
 	out.clear();
 	const auto it = lifts_.find(lift);
-	if (it == lifts_.end()) return;
+	if (it == lifts_.end() || it->second.loose) return;
 	auto put = [&](int x, int y, MatId m, uint8_t seed) {
 		if (m >= mats_.size() || !mats_[m].present) return;
 		LiftCell c;
@@ -163,12 +163,13 @@ void World::lift_art(int lift, std::vector<LiftCell> &out) const {
 		c.seed = seed;
 		out.push_back(c);
 	};
-	auto draw = [&](const StowedBody &b, const Pose &p) {
-		if (b.shape.extras && b.corked) scan_art(b.shape.extras->corked, b.shape, p.x, p.y, p.a, put);
-	};
-	const StowedBody &b = it->second.body;
-	draw(b, it->second.pose);
-	for (const StowedRider &r : b.riders) draw(r.body, rider_pose(b, it->second.pose, r));
+	const Lift &l = it->second;
+	for (int id : lift_bodies(l)) {
+		const Vessel &v = l.live->vessels_[size_t(id)];
+		if (!v.shape.extras || !v.sealed || v.stopper_mat == kEmpty) continue;
+		const Pose &o = l.live->vessels_[size_t(l.id)].pose, p = lift_pose(l);
+		scan_art(v.shape.extras->corked, v.shape, p.x + l.live->wrap_dx(v.pose.x - o.x), v.pose.y + l.oy, v.pose.a, put);
+	}
 }
 
 } // namespace alx

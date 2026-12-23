@@ -316,6 +316,12 @@ struct LiftInfo {
 	int contents = 0;    // cells inside, riders' too (loose: grains)
 	int riders = 0;      // bodies that came along inside it
 	float mass = 0;
+	// As in VesselInfo, for whichever of it and its riders is nearest to
+	// giving way.
+	bool sealed = false;
+	float pressure = 1.0f, outside_pressure = 1.0f;
+	float stopper_rating = 0, wall_rating = 0;
+	int stopper_material = 0;
 };
 
 // One world cell a lifted thing would take up if put down where it is.
@@ -327,6 +333,7 @@ struct LiftCell {
 	Essences ess{};
 	bool wall = false;
 	bool blocked = false; // something here is in the way
+	bool stray = false;   // on its way out of the body: does not count for fitting
 };
 
 // Whether and where a lifted thing can be put down.

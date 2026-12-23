@@ -190,14 +190,18 @@ public:
 	// ---------------------------------------------------------- lifting
 	// A held body can be lifted out of the grid, towards the player: it
 	// follows the hand like any held body but touches nothing, so it passes
-	// in front of everything, and is put down again where there is room. Its
-	// contents are frozen meanwhile (it is a StowedBody with a pose). A
+	// in front of everything, and is put down again where there is room. A
 	// handful of powder is lifted the same way, as loose grains.
 	//
-	// Lifted things belong to the World and move in step() so that their
-	// contents can come alive later: update_lifts() is where a lifted
-	// vessel's own small simulation would be stepped, and lift_raster()
-	// already is the only way to see what is in one.
+	// What is in a lifted body keeps moving, heating and reacting: each one
+	// lives in a small World of its own (Lift::live), stepped by this one,
+	// where a hand holds it as here. Whatever comes out of it (a poured
+	// stream, fumes, a popped cork, a tube tipped out of its rack) moves over
+	// into this World where it is, as soon as there is room there; over
+	// something solid it falls on in front until there is. A vessel whose
+	// walls give way under pressure comes back into this World to burst (see
+	// give_way), and a body that breaks up or melts away in the hand is no
+	// longer lifted: its handle is gone and the pieces are here.
 	//
 	// Lifts are named by handles (>= 1; 0 = none).
 
@@ -229,7 +233,7 @@ public:
 	// From the hand into the hotbar. False for powder and unknown handles.
 	bool stow_lift(int lift, StowedBody &out);
 	// Throws it away.
-	void forget_lift(int lift) { lifts_.erase(lift); }
+	void forget_lift(int lift);
 	std::vector<int> vessel_ids() const;
 	// Cells of material m inside the vessel right now (kNoMat = any non-empty).
 	int vessel_contents(int id, MatId m = kNoMat) const;
@@ -330,9 +334,26 @@ public:
 	void write_chunk_activity(uint8_t *out) const;
 
 private:
+	// The small World of a lifted body: shares the threads and the materials.
+	World(int width, int height, std::shared_ptr<ThreadPool> pool);
+
 	struct Pose {
 		double x = 0, y = 0; // world position of the shape's centroid (x unwrapped)
 		double a = 0;        // angle, radians
+	};
+
+	// A cell taken out of the grid: everything that moves with it.
+	struct CellData {
+		MatId mat;
+		float temp;
+		uint8_t life, seed;
+		Essences ess;
+		int8_t fx, fy;
+	};
+	// One of a vessel's contents, relative to its centroid.
+	struct Carried {
+		CellData d;
+		double lx, ly;
 	};
 
 	struct Vessel {
@@ -349,6 +370,9 @@ private:
 		float grab_lx = 0, grab_ly = 0; // grab point, local mask coords
 		double tx = 0, ty = 0, ta = 0;   // hand target
 		double pace = 1.0;               // of the hand (set_vessel_target)
+		double burden = 0;               // held: what sits in it weighs (see vessel_riders)
+		int carrier = -1;                // the held body this one sits in
+		bool through_powder = false;     // collision filter (physics_set_through_powder)
 		bool resting = false;            // body asleep
 		int rest_check = 0;
 		// Loads from the last update: mass and centre of mass (body local,
@@ -376,6 +400,8 @@ private:
 		std::vector<uint32_t> inside_cells; // world cells marked inside
 		std::vector<uint32_t> gap_cells;    // wall cells another body held at the last stamp (claimed once free)
 		std::vector<uint32_t> nested_cells; // inside cells that belong to a smaller body in it (claimed once free)
+		std::vector<Carried> carried;       // its contents, while it is out of the grid to be stamped anew
+		bool picked_up = false;
 		int contents = 0;
 		// Pressure (update_pressure).
 		bool sealed = false;
@@ -401,12 +427,17 @@ private:
 
 	// Something lifted out of the grid (lift.cpp).
 	struct Lift {
-		StowedBody body;     // loose: no shape, contents relative to the hand
+		double tx = 0, ty = 0, ta = 0, pace = 1.0; // where the hand wants it
+		// A handful: grains relative to the hand, which is at pose.
 		bool loose = false;
-		Pose pose;           // of the shape's centroid (loose: of the hand)
-		float grab_lx = 0, grab_ly = 0;
-		double tx = 0, ty = 0, ta = 0, pace = 1.0;
-		double vx = 0, vy = 0; // the grab point's, cells per tick
+		StowedBody body;
+		Pose pose;
+		double vx = 0, vy = 0;
+		// A body: held in its own World. A cell (x, y) there is (x + ox, y + oy) here.
+		std::unique_ptr<World> live;
+		int id = -1;
+		int ox = 0, oy = 0;
+		double x = 0; // where the body last was in it
 	};
 
 	// Apparent gravity for cells inside each vessel (index = vessel id + 1).
@@ -414,15 +445,6 @@ private:
 		bool active = false;
 		float gx = 0, gy = 0;
 		float loosen = 0; // 0..1: shaking loosens clumps and sticky cells inside by this much
-	};
-
-	// A lifted cell: everything that moves with it.
-	struct CellData {
-		MatId mat;
-		float temp;
-		uint8_t life, seed;
-		Essences ess;
-		int8_t fx, fy;
 	};
 
 	// A wall cell that changed material (melted, burnt, ...), queued by
@@ -471,7 +493,7 @@ private:
 
 	// Vessels (vessels.cpp)
 	void update_vessels();
-	void drive_held_vessel(Vessel &v);
+	void drive_held_vessel(Vessel &v, const std::vector<int> &riders);
 	// How a hand carrying `mass` moves: how strong it still is (0.25..1), and
 	// one tick of its velocity towards something (dx, dy) away. ax, ay: the
 	// change it made.
@@ -503,6 +525,20 @@ private:
 
 	// Lifting (lift.cpp)
 	void update_lifts();
+	bool step_lift(Lift &l);     // one tick of a lifted body; false: it is no longer one
+	void take_strays(Lift &l, bool all); // what left it (all: or is left over) comes into this World
+	bool take_body(Lift &l, int id, bool all);
+	void take_cell(const CellData &d, int x, int y);
+	void replay_blows(Lift &l);  // its events, puffs and blasts happen here
+	void give_way(Lift &l, int id);
+	void end_lift(int lift);     // puts what is left of it here and forgets it
+	int start_lift(const StowedBody &b, const Pose &p, double gx, double gy);
+	Pose lift_pose(const Lift &l) const;
+	int lift_x(const Lift &l, int x) const;
+	bool in_hand(const Lift &l) const;
+	void raster_live(const Lift &l, const std::vector<int> &ids, std::vector<LiftCell> &out) const;
+	std::vector<int> lift_bodies(const Lift &l) const; // it and its riders, in l.live
+	LiftFit fit_near(const std::vector<LiftCell> &cells, float reach) const;
 	bool lift_cell_blocked(int x, int y, bool wall) const;
 	bool powder_can_go(int x, int y) const;
 	bool drop_powder(const Lift &l);
@@ -567,6 +603,7 @@ private:
 	void physics_destroy_body(Vessel &v);
 	void physics_build_shapes(int id, Vessel &v);
 	void physics_set_held(Vessel &v, bool held);
+	void physics_set_through_powder(Vessel &v, bool on);
 	void physics_refresh_terrain(double x0, double y0, double x1, double y1); // unwrapped cell AABB
 	void physics_clear_terrain();
 	void physics_wake_near(double x0, double y0, double x1, double y1);
@@ -579,6 +616,7 @@ private:
 	void raster_vessel(const Vessel &v, const Pose &p, std::vector<uint32_t> *walls,
 			std::vector<uint32_t> *wall_local, std::vector<uint32_t> *inside) const;
 	void restamp_vessel(int id, Vessel &v);
+	void pick_up_vessel(int id, Vessel &v);
 	// Fusing: a solid inside a vessel (a cork, ice, a lump drawn in it) is
 	// not carried cell by cell, which shuffles it as the vessel turns; it
 	// becomes a pixel of the body's mask with its own substance, so it turns
@@ -609,7 +647,7 @@ private:
 	uint64_t tick_ = 0;
 	MaterialTable mats_;
 	MatId fire_id_ = kNoMat;
-	std::unique_ptr<ThreadPool> pool_;
+	std::shared_ptr<ThreadPool> pool_;
 	std::unique_ptr<Chunk[]> chunks_; // atomics: not movable, so not a vector
 
 	// Cell arrays (structure of arrays).
@@ -627,6 +665,19 @@ private:
 	std::vector<Vessel> vessels_;
 	std::map<int, Lift> lifts_;
 	int next_lift_ = 1;
+	// In the small World of a lifted body: it has no open air of its own, so
+	// puffs and blasts are noted for the World it is lifted out of, and a
+	// vessel about to burst is only marked.
+	bool aloft_ = false;
+	struct Blow {
+		double x, y, amount, dx, dy, reach; // reach: a puff's jet speed or a blast's radius
+		bool puff;
+		AirPuffCause cause;
+	};
+	std::vector<Blow> blows_;
+	float aloft_outside_ = 0.0f; // over- or underpressure of the air around it
+	int giving_way_ = -1;
+	uint64_t aloft_cursor_ = 0; // of its events
 	std::unique_ptr<Physics, PhysicsDeleter> phys_;
 	VesselFeel applied_feel_;          // feel the Box2D world was last set up with
 	std::vector<uint64_t> chunk_activity_tick_; // per chunk: last tick it was awake

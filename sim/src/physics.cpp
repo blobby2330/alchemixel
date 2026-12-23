@@ -148,7 +148,7 @@ void World::physics_build_shapes(int, Vessel &v) {
 	std::vector<CellRect> rects;
 	decompose_rects(s.w, s.h, uint8_t(kCatVessel), [&](int x, int y) { return s.at(x, y) == kVesselWall; }, rects);
 	b2ShapeDef sd = b2DefaultShapeDef();
-	sd.filter = vessel_filter(v.held);
+	sd.filter = vessel_filter(v.held || v.carrier >= 0);
 	sd.material = surface(vessel_feel);
 	sd.enableHitEvents = true;
 	sd.enableCustomFiltering = true;
@@ -165,17 +165,27 @@ void World::physics_build_shapes(int, Vessel &v) {
 
 void World::physics_set_mass(Vessel &v) {
 	if (!v.body) return;
+	// The hand carries what sits in the body too. To Box2D the hand is only a
+	// velocity, which a light rack loses to the heavy tubes resting on it: so
+	// while they do, it is made much heavier than they are.
+	const double firm = 1.0 + 20.0 * v.burden / std::max(v.mass, 0.05);
 	b2MassData md;
-	md.mass = float(std::max(v.mass, 0.05));
+	md.mass = float(std::max(v.mass, 0.05) * firm);
 	md.center = b2Vec2{ float(v.com_lx), float(v.com_ly) };
-	md.rotationalInertia = float(std::max(v.inertia, md.mass * 0.1));
+	md.rotationalInertia = float(std::max(v.inertia * firm, md.mass * 0.1));
 	b2Body_SetMassData(b2LoadBodyId(v.body), md);
+}
+
+// Moved by a hand, a body ploughs through powder; otherwise it rests on it.
+void World::physics_set_through_powder(Vessel &v, bool on) {
+	v.through_powder = on;
+	const b2Filter f = vessel_filter(on);
+	for (uint64_t s : v.shapes) b2Shape_SetFilter(b2LoadShapeId(s), f);
 }
 
 void World::physics_set_held(Vessel &v, bool held) {
 	const b2BodyId body = b2LoadBodyId(v.body);
-	const b2Filter f = vessel_filter(held);
-	for (uint64_t s : v.shapes) b2Shape_SetFilter(b2LoadShapeId(s), f);
+	physics_set_through_powder(v, held);
 	b2Body_SetGravityScale(body, held ? 0.0f : 1.0f);
 	b2Body_EnableSleeping(body, !held);
 	b2Body_SetAwake(body, true);
