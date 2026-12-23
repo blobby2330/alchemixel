@@ -17,6 +17,7 @@
 
 #include "alx/material.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -289,7 +290,9 @@ struct StowedCell {
 	uint8_t life = 0, seed = 0;
 	std::array<uint8_t, 4> ess{};
 };
+struct StowedRider;
 struct StowedBody {
+	std::string name;             // World::set_vessel_name
 	VesselShape shape;
 	uint16_t wall_mat = 0;
 	std::vector<float> wall_temp; // per mask pixel
@@ -300,7 +303,35 @@ struct StowedBody {
 	bool corked = false;          // a stopper closed it (for its corked art)
 	VesselLid lid;
 	std::vector<StowedCell> contents;
+	std::vector<StowedRider> riders; // bodies that sat in it (test tubes in a rack)
+	// Itself and its riders.
+	float total_mass() const;
+	int total_contents() const;
+	float reach() const; // furthest anything of it is from its wall centroid
 };
+// A body inside another: a test tube in a rack, a spoon in a beaker. Bodies in
+// a rider are riders of the outermost one too, so riders have none themselves.
+struct StowedRider {
+	StowedBody body;
+	float lx = 0, ly = 0; // its wall centroid, in the outer body's mask coordinates
+	float a = 0;          // its angle relative to the outer body
+};
+inline float StowedBody::total_mass() const {
+	float m = mass;
+	for (const StowedRider &r : riders) m += r.body.mass;
+	return m;
+}
+inline int StowedBody::total_contents() const {
+	int n = int(contents.size());
+	for (const StowedRider &r : riders) n += int(r.body.contents.size());
+	return n;
+}
+inline float StowedBody::reach() const {
+	float m = shape.radius;
+	for (const StowedRider &r : riders)
+		m = std::max(m, std::hypot(r.lx - shape.cx, r.ly - shape.cy) + r.body.shape.radius);
+	return m;
+}
 
 // Something lifted out of the grid, in front of the world (see World's
 // lifting notes in world.h).
@@ -311,7 +342,8 @@ struct LiftInfo {
 	float grab_x = 0, grab_y = 0; // world position of the grab point
 	int w = 0, h = 0;    // mask size
 	float radius = 0;    // furthest it reaches from (x, y), cells
-	int contents = 0;    // cells inside (loose: grains)
+	int contents = 0;    // cells inside, riders' too (loose: grains)
+	int riders = 0;      // bodies that came along inside it
 	float mass = 0;
 };
 
