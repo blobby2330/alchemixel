@@ -88,6 +88,11 @@ game (not the editor) and build again.
 | Hold a tap or a valve and circle it | Turn it, like a real wheel: against the clock opens, one full turn is fully open. Farther from the knob is finer, Shift finer still, and the wheel nudges it. A plain click shuts it, or opens it again as far as it was |
 | Click the plug's ring in the sink | Pull or drop the plug. The drain swallows liquids and powders for good |
 | C over a vessel | Lid menu: cork (pops when the pressure gets too high), stopper (stays until the vessel itself gives), valve (a stopper you can open by turning), take off. Hold C, move towards one and let go, or tap C and click |
+| J, or the [line] tool | Lay a fluid or gas line: press on a tap or a valve lid (or anywhere, for an open end) and drag to another, or into an open vessel. Rings show where a line can go on |
+| Drag a line's brass end | Move it, on or off taps and valves. The wheel makes the line longer or shorter. A plain click pushes the end on tight |
+| Hold a clog in a line and shake it | Work the grains loose |
+| C over a line | Put a one-way valve in it, turn it round, take it out |
+| Delete over a line | Remove it; what is in it spills |
 | B | Draw a chunk: the brush paints a ghost with the selected solid or powder (switch substances mid-way to mix them, right mouse erases ghost cells); releasing the left mouse drops it as one rigid body. Hold Ctrl to keep adding over several strokes, then Enter |
 | L | Loosen: the solid under the mouse and all of the same substance touching it becomes a rigid body and falls |
 | Esc | Leave chunk drawing or placing |
@@ -392,7 +397,32 @@ A valve lets gas, liquid and air through by the difference in pressure and by
 gravity, up to what its setting allows, so an open one can save a vessel that
 would have burst. `get_vessel_info` gives its setting (`valve`), what goes through
 it (`valve_flow`) and where it comes out (`outlet`, `outlet_dir`), which is where
-fluid and gas lines will connect.
+fluid and gas lines connect.
+
+### Fluid and gas lines
+
+A line is a see-through tube two cells wide that hangs like a rope behind the
+simulation and touches nothing. It holds real cells, so mixtures, heat and
+reactions go on inside. They move by the difference in pressure between its ends
+and by the weight of what is in it, slowed by thick liquids and by how far the
+valve or tap is open. So water siphons, steam goes where the pressure is lower,
+and a flask clamped on its head drains (its valve lets air in). A line comes off
+when its vessel is pulled away, lifted, stowed or broken.
+
+What can go wrong, how it looks, and what helps:
+
+| Fault | Looks like | Fix |
+| --- | --- | --- |
+| Clogged with grains (they settle in sags, at bends and on slow climbs) | A rust-colored lump with the grains in it, contents piled up on one side, an empty tube on the other | Hold it and shake; or dissolve them; or enough pressure (`blow`) shoots them through |
+| Frozen or set solid | A pale lump where it is coldest | Warm the air around the tube |
+| Too much pressure | The tube swells and turns red, the brass end rattles; from 60% of what an end holds (`hold`) it works loose, then blows off and whips about | Shut the valve or take away the heat, or keep clicking the end on; afterwards drag it back on |
+| Leaking | The brass sits askew and drips or puffs | Click it to push it on |
+| Running the wrong way | Bands in the tube drift with the flow, so clear gas shows too | One-way valve (C), or raise an end |
+
+Pointing at a line shows it through whatever is in front of it and names the
+fault. Tune lines in `[lines]` in `vessels.toml`. Events for sounds: `line_clog`,
+`line_clear`, `line_rattle`, `line_pop`, `line_leak`, `line_on`, `line_off`. Ten
+long full lines cost about 1 ms per tick.
 
 ### Air
 

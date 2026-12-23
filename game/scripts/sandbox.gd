@@ -25,6 +25,7 @@ const TOOL_COOL := -3
 const TOOL_HAND := -5 ## H: LMB picks up a handful of powder (Shift: a pinch); never paints
 const TOOL_BELLOWS := -4 ## LMB: press at the nozzle, drag to aim and blow; RMB: a puff of pressure
 const BELLOWS_MAX := 3.5 ## cells per tick of wind at full drag
+const TOOL_LINE := -6 ## J: press where a fluid or gas line starts, drag to where it ends; never paints
 const CHUNK_OFF := 0
 const CHUNK_DRAW := 1 ## B: the brush paints a ghost; releasing LMB makes it one rigid body
 const CHUNK_STAMP := 2 ## G or a click in the palette: click in the world to place the object
@@ -39,6 +40,8 @@ const WorkshopView := preload("res://scripts/workshop_view.gd")
 const LiftViewScript := preload("res://scripts/lift_view.gd")
 const CarefulHandScript := preload("res://scripts/careful_hand.gd")
 const FittingsScript := preload("res://scripts/fittings.gd")
+const LinesScript := preload("res://scripts/lines.gd")
+const LineViewScript := preload("res://scripts/line_view.gd")
 const LidMenuScript := preload("res://scripts/lid_menu.gd")
 ## What the lid menu's lids are made of, by LidKind.
 const LID_SUBSTANCES := ["", "cork", "stone", "iron"]
@@ -95,6 +98,9 @@ var clamps := {} ## body id -> {rect, cell} for bodies clamped to a stand (see W
 var clamp_ghost := {} ## the same plus {point} where letting go would clamp what the hand holds, or {}
 var lift_view: LiftViewScript
 var fittings := FittingsScript.new() ## doors, taps, drains and valves
+var lines := LinesScript.new() ## fluid and gas lines under the hand
+var line_view: LineViewScript ## they hang behind the simulation
+var line_front: LineViewScript ## the one under the hand again, faintly in front, for where it runs behind things
 var lid_menu: LidMenuScript
 var hand := CarefulHandScript.new()
 var _lift_shown := {} ## the lifted thing as last drawn (SimWorld.get_lift_view)
@@ -180,7 +186,12 @@ func _build_ui() -> void:
 	# fixtures (doors), then overlays. See workshop.gd.
 	layers = WorkshopView.new()
 	add_child(layers.behind)
+	line_view = LineViewScript.new()
+	add_child(line_view)
 	add_child(view_rect)
+	line_front = LineViewScript.new()
+	line_front.modulate = Color(1, 1, 1, 0.45)
+	add_child(line_front)
 	add_child(layers.front)
 
 	_air_clip = Control.new()
@@ -288,6 +299,7 @@ func _build_ui() -> void:
 		+ "Palette: click an object, click to place (Q/E turn, wheel next, Esc stop)   Shift+1-9 place at mouse   P fold palette   Ctrl+E open the body under the mouse in the editor\n" \
 		+ "Stands: bring a flask's neck near a rod and let go to clamp it (Ctrl: do not); grab it to take it off\n" \
 		+ "Fittings: click a door or a drain's plug; hold a tap or valve and circle it to turn (farther out is finer; wheel nudges, click shuts)   C lid menu: cork, stopper, valve, take off\n" \
+		+ "Lines: J, then drag from a tap or valve lid to another, or into a vessel. Any tool: drag a brass end (wheel: longer), click it to push it on, hold a clog and shake it   C one-way valve   Del remove\n" \
 		+ "B draw a chunk (release LMB drops it; Ctrl keeps adding)   L loosen a solid   Del remove body\n" \
 		+ "[bellows] tool: press LMB at the nozzle and drag to aim and blow, RMB a puff of pressure   O cycles overlays (temperature, chunks, air)\n" \
 		+ "A/D/W/S pan   Space pause   . step   O overlay   R reload vessels.toml   X reset   V doors on/off   F2 substances   F3 objects   F4 workshop   F9 record GIF"
@@ -329,7 +341,7 @@ func capture_cell_px() -> int:
 
 ## The views to record, with the world each one shows (see devkit.gd).
 func capture_layers() -> Array:
-	return layers.capture_layers(false) \
+	return layers.capture_layers(false) + line_view.capture_layers(WORLD_W) \
 		+ [{view = view_rect, sim = sim, origin = Vector2i(int(cam_x), int(cam_y)), wrap = WORLD_W, see_through = true}] \
 		+ layers.capture_layers(true)
 
@@ -394,6 +406,8 @@ func _on_library_changed() -> void:
 	materials_error = Substances.error
 	Substances.setup_shader(shader_mat)
 	layers.setup_shaders()
+	line_view.setup_look(WORLD_W)
+	line_front.setup_look(WORLD_W)
 	if _loupe_shader:
 		Substances.setup_shader(_loupe_shader)
 	if lift_view:
@@ -458,6 +472,8 @@ func _fill_material_list() -> void:
 	tool_ids.append(TOOL_COOL)
 	mat_list.add_item("[bellows]")
 	tool_ids.append(TOOL_BELLOWS)
+	mat_list.add_item("[line]")
+	tool_ids.append(TOOL_LINE)
 	var names := sim.get_material_names()
 	var order: Array = []
 	for i in range(1, names.size()):
@@ -536,8 +552,12 @@ func _resize_world() -> void:
 	body_names.clear()
 	clamps.clear()
 	ghost.clear()
+	fittings.forget_ports()
+	lines.reset()
 	sim.create(WORLD_W, WORLD_H, 0)
 	Substances.apply_to(sim)
+	line_view.setup_look(WORLD_W)
+	line_front.setup_look(WORLD_W)
 	shader_mat.set_shader_parameter("world_width", WORLD_W)
 	_loupe_shader.set_shader_parameter("world_width", WORLD_W)
 	lift_view.setup_look(WORLD_W)
@@ -561,7 +581,10 @@ func _process(delta: float) -> void:
 		lid_menu.close()
 	if not fittings.turning.is_empty() and not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
 		fittings.release() # let go outside the window
-	fittings.update(delta, _mouse_world(), _hand_free(), _careful_scale() if Input.is_key_pressed(KEY_SHIFT) else 1.0)
+	if lines.busy() and not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		lines.release(_mouse_world())
+	lines.update(sim, delta, _mouse_world(), _hand_free() and fittings.turning.is_empty())
+	fittings.update(delta, _mouse_world(), _hand_free() and not lines.busy() and not _line_first(_mouse_world()), _careful_scale() if Input.is_key_pressed(KEY_SHIFT) else 1.0)
 	_handle_vessel(delta)
 	_update_clamps()
 	_handle_bellows()
@@ -610,7 +633,11 @@ func _upload_view() -> void:
 		view_tex.update(img)
 		essence_tex.update(ess)
 	shader_mat.set_shader_parameter("world_offset", Vector2i(int(cam_x), int(cam_y)))
-	layers.show_at(view_rect.get_rect(), Vector2i(int(cam_x), int(cam_y)), Vector2i(VIEW_W, VIEW_H))
+	var cam := Vector2i(int(cam_x), int(cam_y))
+	var cells := Vector2i(VIEW_W, VIEW_H)
+	layers.show_at(view_rect.get_rect(), cam, cells)
+	line_view.show_at(sim, view_rect.get_rect(), cam, cells, shader_time)
+	line_front.show_at(sim, view_rect.get_rect(), cam, cells, shader_time, lines.in_front())
 
 
 func _upload_lift() -> void:
@@ -723,6 +750,32 @@ func _hand_free() -> bool:
 		and not bellows_on and _mouse_in_view() and not _mouse_over_ui()
 
 
+## Whether a click here is for a line rather than for the tap, valve, plug or
+## door under the mouse: an end or clog that is nearer, or (with the [line] tool) a
+## place where one could go.
+func _line_first(m: Vector2) -> bool:
+	var f := fittings.at_cell(m)
+	if f.is_empty():
+		return true
+	if not FittingsScript.is_turned(f):
+		return false
+	var gap := fittings.distance(f, m)
+	if current_tool == TOOL_LINE and not sim.line_port_near(m, gap + 2.0).is_empty():
+		return true
+	var l := lines.at(m)
+	return l.has("away") and float(l.away) < gap
+
+
+## Taps and valves in the world that a line could go on, for the [line] tool.
+func _free_ports() -> Array:
+	var out: Array = []
+	for p: Vector2 in fittings.line_ports():
+		var at := sim.line_port_near(p, 3.0)
+		if not at.is_empty():
+			out.append(at.pos)
+	return out
+
+
 ## Where the hand is in the world: the mouse, or behind it with the careful key.
 func _hand_world() -> Vector2:
 	return (hand.pos - view_origin) / float(pixel_scale) + Vector2(cam_x, cam_y)
@@ -811,7 +864,7 @@ func _handle_vessel(delta: float) -> void:
 			return
 	if _mouse_in_view() and not _mouse_over_ui():
 		var c := _mouse_cell()
-		if fittings.hover.is_empty() and fittings.turning.is_empty() and not fittings.covers(c):
+		if fittings.hover.is_empty() and fittings.turning.is_empty() and not lines.takes() and not fittings.covers(c):
 			hover_vessel = sim.vessel_at(c.x, c.y)
 
 
@@ -1162,7 +1215,7 @@ func _handle_painting() -> void:
 		lmb = false
 	if _hand_full() or lid_menu.visible:
 		rmb = false # RMB drag tilts what the hand holds
-	if current_tool in [TOOL_BELLOWS, TOOL_HAND] and chunk_mode == CHUNK_OFF:
+	if current_tool in [TOOL_BELLOWS, TOOL_HAND, TOOL_LINE] and chunk_mode == CHUNK_OFF:
 		brush.end()
 		return
 	if chunk_mode == CHUNK_STAMP:
@@ -1212,6 +1265,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event.pressed:
 			if lifted > 0 and held_sticky and fittings.open_door(_mouse_world()):
 				pass # with something in the other hand
+			elif _hand_free() and _line_first(_mouse_world()) and lines.press(_mouse_world(), current_tool == TOOL_LINE):
+				grab_stroke = true
 			elif _hand_free() and fittings.press(_mouse_world()):
 				grab_stroke = true
 			elif held_sticky:
@@ -1226,6 +1281,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		else:
 			grab_stroke = false
 			fittings.release()
+			lines.release(_mouse_world())
 			if chunk_mode == CHUNK_DRAW and not event.ctrl_pressed:
 				_commit_ghost()
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT \
@@ -1241,7 +1297,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
 			if chunk_mode == CHUNK_STAMP:
 				_cycle_stamp(-1)
-			elif fittings.nudge(0.01 if event.shift_pressed else 0.05):
+			elif lines.nudge(1) or fittings.nudge(0.01 if event.shift_pressed else 0.05):
 				pass
 			elif _hand_full():
 				held_angle += deg_to_rad(TILT_WHEEL_STEP) * _hand_pace()
@@ -1250,7 +1306,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			if chunk_mode == CHUNK_STAMP:
 				_cycle_stamp(1)
-			elif fittings.nudge(-0.01 if event.shift_pressed else -0.05):
+			elif lines.nudge(-1) or fittings.nudge(-0.01 if event.shift_pressed else -0.05):
 				pass
 			elif _hand_full():
 				held_angle -= deg_to_rad(TILT_WHEEL_STEP) * _hand_pace()
@@ -1297,7 +1353,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_H:
 				current_tool = TOOL_HAND
 				mat_list.select(tool_ids.find(TOOL_HAND))
-
+			KEY_J:
+				current_tool = TOOL_LINE
+				mat_list.select(tool_ids.find(TOOL_LINE))
 			KEY_ENTER, KEY_KP_ENTER:
 				if chunk_mode == CHUNK_DRAW:
 					_commit_ghost()
@@ -1311,17 +1369,21 @@ func _unhandled_input(event: InputEvent) -> void:
 				ghost.clear()
 				sim.clear()
 				fittings.reset()
+				lines.reset()
 				_build_workbench()
 			KEY_V:
 				layers.front.visible = not layers.front.visible
 				fittings.set_doors_on(layers.front.visible)
 			KEY_C:
-				_open_lid_menu()
+				if hover_vessel >= 0 or not lines.cycle_one_way():
+					_open_lid_menu()
 			KEY_DELETE, KEY_BACKSPACE:
 				if lifted > 0:
 					sim.forget_lift(lifted)
 					lifted = 0
 					held_sticky = false
+				elif hover_vessel < 0 and not lines.busy() and lines.remove():
+					pass
 				elif hover_vessel >= 0:
 					if hover_vessel == held_vessel:
 						held_vessel = -1
@@ -1408,59 +1470,60 @@ func _pick_substance() -> void:
 # ------------------------------------------------------------------ display
 
 func _update_labels() -> void:
-	var lines: PackedStringArray = []
+	var text: PackedStringArray = []
 	if _mouse_in_view():
 		var c := _mouse_cell()
 		var info := sim.get_cell_info(c.x, c.y)
 		if not info.is_empty():
-			lines.append("cell (%d, %d)  %s  [%s]" % [sim.wrap_x(c.x), c.y, info.material, info.phase])
-			lines.append("temp %.1f C   life %d   essences %s" % [info.temperature, info.life, str(info.essences)])
-			lines.append("chunk %s" % ("awake" if info.chunk_awake else "asleep"))
+			text.append("cell (%d, %d)  %s  [%s]" % [sim.wrap_x(c.x), c.y, info.material, info.phase])
+			text.append("temp %.1f C   life %d   essences %s" % [info.temperature, info.life, str(info.essences)])
+			text.append("chunk %s" % ("awake" if info.chunk_awake else "asleep"))
 			var air := sim.get_air_at(c.x, c.y)
 			var wind: Vector2 = air.wind
-			lines.append("air %.2f atm   wind %.2f cells/tick%s" % [air.pressure, wind.length(), "" if air.open else "   (closed)"])
+			text.append("air %.2f atm   wind %.2f cells/tick%s" % [air.pressure, wind.length(), "" if air.open else "   (closed)"])
 	if hover_vessel >= 0:
 		var v := sim.get_vessel_info(hover_vessel)
 		if not v.is_empty():
 			var g: Vector2 = v.gravity
-			lines.append("vessel %d  angle %.0f deg  contents %d cells  %s%s" % [hover_vessel, rad_to_deg(v.angle), v.contents,
+			text.append("vessel %d  angle %.0f deg  contents %d cells  %s%s" % [hover_vessel, rad_to_deg(v.angle), v.contents,
 				"held" if v.held else "clamped" if v.clamped else ("resting" if v.resting else "moving"),
 				("  sloshing (gravity tipped %.0f deg)" % rad_to_deg(atan2(g.x, g.y))) if v.sloshing else ""])
-			lines.append("mass %.0f   %s" % [v.mass, ("shaking %.1f   swing %.0f deg   push %.1f%s%s" % [v.agitation, rad_to_deg(v.swing),
+			text.append("mass %.0f   %s" % [v.mass, ("shaking %.1f   swing %.0f deg   push %.1f%s%s" % [v.agitation, rad_to_deg(v.swing),
 				v.push, ("   grinding %d" % int(v.grinding)) if float(v.grinding) > 0.0 else "",
 				("   fizz %.0f" % v.fizz) if float(v.fizz) > 0.5 else ""]) if v.held else ""])
 			if v.sealed:
-				lines.append("sealed: %.2f atm inside, %.2f outside   %s" % [v.pressure, v.outside_pressure, _limits_text(v)])
+				text.append("sealed: %.2f atm inside, %.2f outside   %s" % [v.pressure, v.outside_pressure, _limits_text(v)])
 			if int(v.lid) == FittingsScript.VALVE_LID:
-				lines.append("valve %d%% open   %.1f cells per tick" % [roundi(float(v.valve) * 100.0), v.valve_flow])
+				text.append("valve %d%% open   %.1f cells per tick" % [roundi(float(v.valve) * 100.0), v.valve_flow])
 	if lifted > 0:
 		var l := sim.get_lift_info(lifted)
 		if not l.is_empty():
 			if l.get("sealed", false):
-				lines.append("sealed: %.2f atm inside, %.2f outside   %s" % [l.pressure, l.outside_pressure, _limits_text(l)])
-			lines.append("lifted: %s%s   %d cells%s   %s" % [lifted_name, " and %d in it" % int(l.riders) if int(l.riders) > 0 else "", int(l.contents), "" if lifted_powder else " inside",
+				text.append("sealed: %.2f atm inside, %.2f outside   %s" % [l.pressure, l.outside_pressure, _limits_text(l)])
+			text.append("lifted: %s%s   %d cells%s   %s" % [lifted_name, " and %d in it" % int(l.riders) if int(l.riders) > 0 else "", int(l.contents), "" if lifted_powder else " inside",
 				"let go or click to put it down%s" % ("" if lifted_powder else ", F lowers it into the hand") if _lift_shown.get("fits", true) else "no room here"])
 			if int(l.get("lid", 0)) == FittingsScript.VALVE_LID:
-				lines.append("valve %d%% open   %.1f cells per tick   lower it to turn the valve" % [roundi(float(l.valve) * 100.0), l.valve_flow])
+				text.append("valve %d%% open   %.1f cells per tick   lower it to turn the valve" % [roundi(float(l.valve) * 100.0), l.valve_flow])
 	if hand.active:
-		lines.append("careful hand")
+		text.append("careful hand")
+	text.append_array(lines.describe())
 	if not materials_error.is_empty():
-		lines.append("substances error: " + materials_error)
+		text.append("substances error: " + materials_error)
 	if not vessels_error.is_empty():
-		lines.append("vessels.toml error: " + vessels_error)
+		text.append("vessels.toml error: " + vessels_error)
 	if not Objects.error.is_empty():
-		lines.append("objects error: " + Objects.error)
+		text.append("objects error: " + Objects.error)
 	if not Workshop.error.is_empty():
-		lines.append(Workshop.error)
+		text.append(Workshop.error)
 	if chunk_mode == CHUNK_DRAW:
-		lines.append("DRAW CHUNK with %s: %d cells (release LMB to drop, Ctrl keeps adding, RMB erases ghost, Esc stops)" % [
+		text.append("DRAW CHUNK with %s: %d cells (release LMB to drop, Ctrl keeps adding, RMB erases ghost, Esc stops)" % [
 			_tool_name(), ghost.size()])
 	elif chunk_mode == CHUNK_STAMP and not _selected_object().is_empty():
 		var o := _selected_object()
-		lines.append("PLACE %s (%s; click places, Q/E turn, wheel or G / Shift+G next, Esc stops)" % [o.name, o.kind])
+		text.append("PLACE %s (%s; click places, Q/E turn, wheel or G / Shift+G next, Esc stops)" % [o.name, o.kind])
 	if not chunk_note.is_empty():
-		lines.append(chunk_note)
-	info_label.text = "\n".join(lines)
+		text.append(chunk_note)
+	info_label.text = "\n".join(text)
 	var has_error := not materials_error.is_empty() or not vessels_error.is_empty() or not Objects.error.is_empty()
 	info_label.add_theme_color_override("font_color", Color(1, 0.5, 0.5) if has_error else Color.WHITE)
 
@@ -1503,6 +1566,14 @@ func _poll_events(delta: float) -> void:
 				flashes.append({pos = Vector2(e.x, e.y), age = 0.0, size = 10.0, color = Color(0.8, 0.95, 1.0)})
 			"vessel_implode":
 				flashes.append({pos = Vector2(e.x, e.y), age = 0.0, size = -10.0, color = Color(0.6, 0.8, 1.0)})
+			"line_pop":
+				flashes.append({pos = Vector2(e.x, e.y), age = 0.0, size = 10.0, color = Color(1, 0.8, 0.4)})
+			"line_rattle": # small and quick, like the hiss it stands for
+				flashes.append({pos = Vector2(e.x, e.y), age = 0.15, size = 5.0, color = Color(1, 0.6, 0.4, 0.8)})
+			"line_clog":
+				flashes.append({pos = Vector2(e.x, e.y), age = 0.0, size = -7.0, color = Color(1, 0.75, 0.45)})
+			"line_clear", "line_on":
+				flashes.append({pos = Vector2(e.x, e.y), age = 0.0, size = 5.0, color = Color(0.7, 1, 0.8)})
 			"air_puff":
 				flashes.append({pos = Vector2(e.x, e.y), age = 0.0, size = clampf(4.0 + sqrt(float(e.value)) * 2.0, 4.0, 30.0),
 					color = Color(1, 1, 1, 0.6)})
@@ -1556,6 +1627,7 @@ func _draw_overlay() -> void:
 	_draw_pressure_gauges()
 	_draw_chunk_ghosts()
 	fittings.draw(overlay_layer, _to_screen, get_viewport().get_mouse_position())
+	lines.draw(overlay_layer, _to_screen, pixel_scale, _free_ports() if current_tool == TOOL_LINE or not lines.drag.is_empty() else [])
 	_draw_clamp_hint()
 	for f in flashes:
 		var k: float = f.age / 0.35
@@ -1598,7 +1670,7 @@ func _draw_overlay() -> void:
 		if hover_vessel < 0 or not grains.is_empty():
 			overlay_layer.draw_arc(get_viewport().get_mouse_position(), _grab_diameter() * 0.5 * pixel_scale, 0, TAU, 32, Color(1, 1, 1, 0.6), 1.0)
 	# Brush outline, and the row or column a Shift stroke is locked to.
-	if not hand_tool and chunk_mode != CHUNK_STAMP and not _hand_full() and fittings.hover.is_empty() and fittings.turning.is_empty() and (hover_vessel < 0 or chunk_mode == CHUNK_DRAW) and _mouse_in_view():
+	if not hand_tool and current_tool != TOOL_LINE and not lines.takes() and chunk_mode != CHUNK_STAMP and not _hand_full() and fittings.hover.is_empty() and fittings.turning.is_empty() and (hover_vessel < 0 or chunk_mode == CHUNK_DRAW) and _mouse_in_view():
 		var lock := Input.is_key_pressed(KEY_SHIFT)
 		var c := brush.constrain(_mouse_cell(), lock) if brush.is_stroking() else _mouse_cell()
 		var cam := Vector2(cam_x, cam_y)
@@ -2042,7 +2114,7 @@ func _draw_loupe_frame() -> void:
 	var r := Rect2(_loupe.position, _loupe.size)
 	var o := r.position
 	# The cells the brush would paint, then a grid, then the frame.
-	if chunk_mode != CHUNK_STAMP and not _hand_full() and current_tool != TOOL_HAND:
+	if chunk_mode != CHUNK_STAMP and not _hand_full() and not current_tool in [TOOL_HAND, TOOL_LINE]:
 		var mid := _mouse_cell()
 		if brush.is_stroking():
 			mid = brush.constrain(mid, Input.is_key_pressed(KEY_SHIFT))

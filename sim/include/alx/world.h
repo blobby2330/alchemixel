@@ -692,6 +692,7 @@ private:
 	void line_chemistry(Line &l, uint32_t &rng);
 	void line_settle(Line &l, uint32_t &rng);
 	void line_jams(int id, Line &l);
+	float head_over(int x, int y) const;
 	void line_flow(int id, Line &l, uint32_t &rng);
 	void line_strain(int id, Line &l, uint32_t &rng);
 	bool line_blocked(const Line &l, int slot) const;

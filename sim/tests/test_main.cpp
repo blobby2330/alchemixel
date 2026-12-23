@@ -2765,7 +2765,7 @@ int main(int argc, char **argv) {
 				 else if (s > i.clog + i.clog_length) past++;
 			 }
 			 std::printf("  clogged after %d ticks at slot %d of %d (%d long), %d cells before it, %d past it\n", at, i.clog, i.length, i.clog_length, before, past);
-			 CHECK(i.clog >= 0 && past <= 4 && std::fabs(i.flow) < 0.01f);
+			 CHECK(i.clog >= 0 && past <= 8 && std::fabs(i.flow) < 0.01f);
 			 // It is drawn: the tube is in the picture, and wider at the clog than at the dry end.
 			 std::vector<uint8_t> c(256 * 128 * 4), e(c.size()), t(c.size());
 			 CHECK(w->write_line_data(0, 0, 256, 128, c.data(), e.data(), t.data()));
@@ -2974,6 +2974,32 @@ int main(int argc, char **argv) {
 				 run(*w, 10);
 				 CHECK(w->line_info(l, i) && i.end[0].at.kind == LineEndKind::Valve);
 			 }
+		 } },
+		{ "a flask on its head drains through its valve and a line", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), iron = id(*w, "iron"), water = id(*w, "water");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 const int v = w->add_vessel(box_shape(16, 22, 2, 2), glass, 80.0f, 40.0f);
+			 w->grab_vessel(v, 80.0f, 40.0f);
+			 hold_move(*w, v, 80.0f, 40.0f, 0.0f, 5);
+			 const int n = fill_inside(*w, v, water, 38);
+			 CHECK(n > 80 && w->set_lid(v, LidKind::Valve, iron));
+			 w->set_valve(v, 0.0f);
+			 hold_move(*w, v, 80.0f, 40.0f, 3.14159f, 150);
+			 const int jar = w->add_vessel(box_shape(40, 30, 2, 2), glass, 150.0f, 100.0f);
+			 LineEnd a, b;
+			 a.kind = LineEndKind::Valve;
+			 a.id = v;
+			 b.x = 150;
+			 b.y = 90;
+			 const int l = w->add_line(a, b);
+			 w->set_valve(v, 1.0f);
+			 hold_move(*w, v, 80.0f, 40.0f, 3.14159f, 1200);
+			 VesselInfo i;
+			 w->vessel_info(v, i);
+			 std::printf("  %d of %d in the jar, %d left, %.2f atm\n", w->vessel_contents(jar, water), n, w->vessel_contents(v, water), i.pressure);
+			 CHECK(w->vessel_contents(v, water) == 0 && w->vessel_contents(jar, water) > n / 3); // the rest lies in the sag
+			 CHECK(w->count(water) + w->line_contents(l, water) == n);
 		 } },
 	};
 

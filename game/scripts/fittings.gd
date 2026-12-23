@@ -32,9 +32,8 @@ var _turned := 0.0
 ## Puts the fittings of the layout into a world, after either changed.
 func sync(sim: SimWorld) -> void:
 	_sim = sim
-	for k in _ports:
-		sim.remove_port(_ports[k][0])
-	_ports.clear()
+	var old := _ports
+	_ports = {}
 	var keys := {}
 	for f in Workshop.fittings:
 		keys[f.key] = true
@@ -46,6 +45,10 @@ func sync(sim: SimWorld) -> void:
 			if m <= 0:
 				continue
 		_ports[f.key] = [sim.add_port(f.port, m, 0.0), f]
+		if old.has(f.key): # a line on it stays on
+			sim.move_line_port(old[f.key][0], _ports[f.key][0])
+	for k in old:
+		sim.remove_port(old[k][0])
 	for k in _set.keys():
 		if not keys.has(k):
 			_set.erase(k)
@@ -53,6 +56,30 @@ func sync(sim: SimWorld) -> void:
 		turning = {}
 	hover = {}
 	_apply()
+
+
+## Before the simulation makes a new world: the handles mean nothing in it.
+func forget_ports() -> void:
+	_ports.clear()
+
+
+## Where lines could go on: the mouths of the taps, and valves on lids.
+func line_ports() -> Array:
+	var out: Array = []
+	for k in _ports:
+		var f: Dictionary = _ports[k][1]
+		if f.kind == "tap":
+			out.append(Rect2(f.port).get_center())
+	for id in _sim.get_vessel_ids():
+		var v := _sim.get_vessel_info(id)
+		if int(v.lid) == VALVE_LID:
+			out.append(v.valve_pos)
+	return out
+
+
+## How far a place is from a fitting's handle, in cells.
+func distance(f: Dictionary, p: Vector2) -> float:
+	return _away(p, handle(f))
 
 
 ## Everything as the layout starts it.

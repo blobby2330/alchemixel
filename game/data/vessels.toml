@@ -98,6 +98,19 @@ liquid_wind = 2.0      # same for liquids
 body_push = 1.0        # how hard pressure fronts and wind push vessels and chunks
 vent = 1.0             # how big a puff a popped stopper or a burst vessel lets into the room
 
+# Fluid and gas lines. Lengths in cells, pressures in atm over the room.
+[lines]
+head = 0.005           # pressure per cell of height of a liquid as heavy as water (siphons, gravity feeds)
+speed = 1.2            # how fast contents move at 1 atm of difference, slots (one cell of length) per tick
+max_speed = 0.8        # ... and at most (below 1)
+tap_pressure = 0.8     # how hard a tap pushes into a line
+hold = 2.0             # what a well seated end holds back; it rattles from 60% of this and then blows off
+blow = 1.2             # push on a clog of grains that shoots it through
+slip = 0.03            # chance per step that a grain falls behind the flow and settles (more at bends and going up)
+cooling = 0.004        # share of the difference to the air around it that the contents lose per tick
+slack = 1.05           # a new line is this much longer than the straight way
+max_length = 320       # longest line
+
 # Vessel types for test bench scenarios ([[vessel]] in data/scenarios). The
 # sandbox's palette places objects from data/objects instead, which are drawn
 # in the object editor (Devkit F3).

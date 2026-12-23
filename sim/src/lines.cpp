@@ -17,10 +17,13 @@ namespace {
 constexpr double kNodeGap = 4.0;
 constexpr int kMinSlots = 16;
 constexpr float kDeadBand = 0.012f;  // atm: less than this moves nothing (or two levels would never come to rest)
+constexpr int kJamSlots = 3;           // this many slots in a row full of grains stick fast
+constexpr int kCollar = 7;             // slots an end's brass covers, and a little more
 constexpr int kLooseTicks = 300;     // grains shaken loose do not jam again for this long
 constexpr int kWorkReach = 6;        // slots either side of the hand that squeezing loosens
 constexpr float kRattle = 0.6f;      // share of what an end holds from which it strains
 constexpr double kPullOff = 1.15;    // a line stretched this far comes off
+constexpr int kRunOff = 24;           // how far liquid let out under a surface runs along it to a lower place
 constexpr int kMaxDepth = 128;       // cells of liquid over an end that count
 constexpr double kValveSide = 5.0, kValveUp = 1.5; // where a tube meets a valve, from the mouth's middle
 
@@ -157,11 +160,6 @@ bool World::set_line_end(int line, int e, const LineEnd &to) {
 		const Vessel &v = vessels_[size_t(to.id)];
 		if (v.lid.kind != LidKind::Valve) return false;
 		s.body = v.body;
-		// It leaves the valve on the side the rest of it is on.
-		const LineEndState &o = l.end[1 - e];
-		const double ca = std::cos(v.pose.a), sa = std::sin(v.pose.a);
-		const double ux = ca * v.lid.nx - sa * v.lid.ny, uy = sa * v.lid.nx + ca * v.lid.ny;
-		s.side = wrap_dx(o.x - v.pose.x) * -uy + (o.y - v.pose.y) * ux >= 0.0 ? 1.0f : -1.0f;
 	} else if (to.kind == LineEndKind::Open) {
 		// In an open vessel it goes along with the vessel.
 		const int x = wrap_x(int(std::floor(s.x))), y = int(std::floor(s.y));
@@ -180,6 +178,17 @@ bool World::set_line_end(int line, int e, const LineEnd &to) {
 	if (!place_line_end(l, e)) {
 		l.end[e] = old;
 		return false;
+	}
+	// The tube leaves a valve on the side the rest of it is on.
+	for (int k = 0; k < 2; k++) {
+		LineEndState &q = l.end[k];
+		if (q.kind != LineEndKind::Valve) continue;
+		const Vessel &v = vessels_[size_t(q.id)];
+		const LineEndState &o = l.end[1 - k];
+		const double ca = std::cos(v.pose.a), sa = std::sin(v.pose.a);
+		const double ux = ca * v.lid.nx - sa * v.lid.ny, uy = sa * v.lid.nx + ca * v.lid.ny;
+		q.side = wrap_dx(o.x - v.pose.x) * -uy + (o.y - v.pose.y) * ux >= 0.0 ? 1.0f : -1.0f;
+		place_line_end(l, k);
 	}
 	l.still = 0;
 	fit_line_length(l, e);
@@ -552,7 +561,8 @@ void World::line_jams(int id, Line &l) {
 	(void)id;
 	const int n = l.slots();
 	auto full = [&](int i) {
-		if (i < 0 || i >= n || l.loose[size_t(i)] > 0) return false;
+		// Not under the brass of an end, where nobody would see it.
+		if (i < kCollar || i >= n - kCollar || l.loose[size_t(i)] > 0) return false;
 		for (int k = 0; k < kLineBore; k++) {
 			const Phase p = mats_[l.cells[size_t(i * kLineBore + k)].mat].phase;
 			if (p != Phase::Powder && p != Phase::Solid) return false;
@@ -564,7 +574,12 @@ void World::line_jams(int id, Line &l) {
 	std::vector<uint8_t> jam(static_cast<size_t>(n), 0);
 	for (int i = 0; i < n; i++) {
 		if (l.loose[size_t(i)] > 0) l.loose[size_t(i)]--;
-		if (full(i) && (full(i - 1) || full(i + 1))) jam[size_t(i)] = 1;
+	}
+	for (int i = 0; i < n;) {
+		int j = i;
+		while (full(j)) j++;
+		if (j - i >= kJamSlots) std::fill(jam.begin() + i, jam.begin() + j, uint8_t(1));
+		i = std::max(j, i + 1);
 	}
 	l.jam = std::move(jam);
 	for (int i = 0; i < n && first < 0; i++)
@@ -605,6 +620,13 @@ bool World::work_line(int line, float x, float y, float amount) {
 		return false;
 	}
 	l.work += std::max(0.0f, amount);
+	// The tube shakes under the hand.
+	const double side = (tick_ / 2) % 2 == 0 ? 1.0 : -1.0;
+	for (size_t i = 1; i + 1 < l.x.size(); i++) {
+		const double far = std::hypot(wrap_dx(l.x[i] - x), l.y[i] - y);
+		if (far < 14.0) l.px[i] += side * 0.5 * (1.0 - far / 14.0);
+	}
+	l.still = 0;
 	if (l.work >= 1.0f) {
 		l.work = 0.0f;
 		for (int i = a; i <= b; i++) l.loose[size_t(i)] = uint16_t(kLooseTicks);
@@ -629,6 +651,30 @@ bool World::emit_at(int x, int y, const CellData &d) {
 		if (mats_[mat_[i]].phase == Phase::Solid) return false;
 	}
 	if (top < 0 || y - top >= kMaxDepth) return false;
+	// Liquid at the top runs off to where the surface beside it is lower, or a
+	// strong stream would stand up out of it as a column.
+	if (top < y && mats_[mat_[idx(c, top + 1)]].phase == Phase::Liquid) {
+		bool open[2] = { true, true };
+		for (int side = 1; side <= kRunOff && (open[0] || open[1]); side++)
+			for (int k = 0; k < 2; k++) {
+				const int dir = (k == 0) == ((tick_ & 1) == 0) ? 1 : -1;
+				bool &way = open[dir > 0 ? 1 : 0];
+				if (!way) continue;
+				const int sx = wrap_x(c + dir * side);
+				int sy = top + 1;
+				auto loose = [&](int yy) {
+					const size_t i = idx(sx, yy);
+					return owner_[i] == 0 && region_[i] == r && mats_[mat_[i]].phase != Phase::Solid;
+				};
+				way = loose(sy);
+				if (!way || mat_[idx(sx, sy)] != kEmpty) continue;
+				while (sy + 1 < h_ && loose(sy + 1) && mat_[idx(sx, sy + 1)] == kEmpty) sy++;
+				write_cell(idx(sx, sy), read_cell(idx(c, top + 1)));
+				top++;
+				open[0] = open[1] = false;
+				break;
+			}
+	}
 	for (int k = top; k < y; k++) write_cell(idx(c, k), read_cell(idx(c, k + 1)));
 	CellData o = d;
 	o.fx = o.fy = 0;
@@ -759,6 +805,19 @@ bool World::line_give(Line &l, int e, const CellData &d, float speed, uint32_t &
 
 // ------------------------------------------------------------------ flow
 
+// The weight of what lies on a cell, in atm (grains let the water's weight through).
+float World::head_over(int x, int y) const {
+	const uint8_t r = region_[idx(x, y)];
+	float p = 0.0f;
+	for (int k = y; k >= 0 && y - k < kMaxDepth; k--) {
+		const size_t j = idx(x, k);
+		const Material &M = mats_[mat_[j]];
+		if (owner_[j] != 0 || region_[j] != r || (M.phase != Phase::Liquid && M.phase != Phase::Powder)) break;
+		p += vessel_feel.lines.head * (M.phase == Phase::Powder ? 1000.0f : M.density) / 1000.0f;
+	}
+	return p;
+}
+
 void World::line_flow(int id, Line &l, uint32_t &rng) {
 	(void)id;
 	const LineFeel &f = vessel_feel.lines;
@@ -773,10 +832,24 @@ void World::line_flow(int id, Line &l, uint32_t &rng) {
 		LineEndState &s = l.end[e];
 		s.shut = false;
 		if (s.kind == LineEndKind::Valve) {
-			const Vessel &v = vessels_[size_t(s.id)];
+			Vessel &v = vessels_[size_t(s.id)];
 			s.shut = v.lid.setting <= 0.0f;
 			s.over = v.sealed ? v.pressure - 1.0f : 0.0f;
 			if (!s.shut) limit = std::min(limit, v.lid.setting);
+			std::vector<uint32_t> liquid, gas, powder, empty;
+			plug_cells(s.id, v, liquid, gas, powder, empty);
+			if (empty.empty() && gas.empty() && !(liquid.empty() && powder.empty())) {
+				// What is in it weighs on the valve.
+				const uint32_t c = liquid.empty() ? powder[powder.size() / 2] : liquid[liquid.size() / 2];
+				s.over += head_over(int(c % uint32_t(w_)), int(c / uint32_t(w_)));
+			}
+			// On its head it lets air in, or the first few cells out would hold
+			// back the rest. Upright, a cooling flask sucks from the line.
+			const double down = std::sin(v.pose.a) * v.lid.nx + std::cos(v.pose.a) * v.lid.ny;
+			if (!s.shut && v.sealed && down > 0.3 && v.pressure < v.outside) {
+				v.lid.vented -= std::min((v.outside - v.pressure) * float(v.pocket.size()), 2.0f * v.lid.setting);
+				v.pressure_tick = 0;
+			}
 		} else if (s.kind == LineEndKind::Tap) {
 			PortState &p = ports_.at(s.id);
 			const Port &q = p.info.port;
@@ -793,12 +866,7 @@ void World::line_flow(int id, Line &l, uint32_t &rng) {
 			s.over = air_over_near(s.x, s.y, 0) + region_pressure_[r] - 1.0f;
 			float wx, wy;
 			if (air_wind(x, y, wx, wy)) s.over -= 0.4f * float(wx * s.dx + wy * s.dy); // blown into, as with the bellows
-			for (int k = y; k >= 0 && y - k < kMaxDepth; k--) { // what lies over it (grains let the water's weight through)
-				const size_t j = idx(x, k);
-				const Material &M = mats_[mat_[j]];
-				if (owner_[j] != 0 || region_[j] != r || (M.phase != Phase::Liquid && M.phase != Phase::Powder)) break;
-				s.over += f.head * (M.phase == Phase::Powder ? 1000.0f : M.density) / 1000.0f;
-			}
+			s.over += head_over(x, y);
 		}
 	}
 
@@ -857,7 +925,7 @@ void World::line_flow(int id, Line &l, uint32_t &rng) {
 					for (int k = 0; k < W; k++) cell(i, k) = cell(i - dir, k);
 					l.loose[size_t(i)] = l.loose[size_t(i - dir)];
 				}
-				l.loose[size_t(in)] = 0;
+				// What comes in where the tube was just shaken does not jam there again.
 				for (int k = 0; k < W; k++) cell(in, k) = fresh[k];
 				// Grains fall behind.
 				for (int i = out; i != in; i -= dir) {
@@ -994,7 +1062,8 @@ void World::line_strain(int id, Line &l, uint32_t &rng) {
 			if (s.strain >= 1.0f) {
 				s.over = over;
 				loosen_line_end(id, l, e, SimEventType::LinePop);
-				return; // which lets the pressure off the other one
+				l.end[1 - e].strain *= 0.3f; // it lets the pressure off the other one
+				return;
 			}
 		} else {
 			s.strain = std::max(0.0f, s.strain - 0.01f);
@@ -1143,6 +1212,8 @@ bool World::write_line_data(int x0, int y0, int w, int h, uint8_t *cells, uint8_
 			wide[size_t(i)] = std::clamp(l.over[size_t(i)] / vessel_feel.lines.hold, 0.0f, 1.0f) * 1.1f;
 		for (int i = 0; i < n; i++) {
 			if (!line_blocked(l, i)) continue;
+			for (int j = std::max(0, i - 2); j <= std::min(n - 1, i + 2); j++) // a lump, whatever the pressure
+				wide[size_t(j)] = std::max(wide[size_t(j)], 1.0f - 0.35f * float(std::abs(j - i)));
 			for (const int dir : { -1, 1 })
 				for (int k = 0, j = i; k < 9 && j >= 0 && j < n; k++, j += dir) {
 					if (k > 0 && line_blocked(l, j)) break;
@@ -1195,6 +1266,7 @@ bool World::write_line_data(int x0, int y0, int w, int h, uint8_t *cells, uint8_
 			const Hit c = hit[size_t(at)];
 			hit[size_t(at)] = Hit{};
 			const size_t i = size_t(c.slot);
+			const CellData &d = l.cells[i * kLineBore + (c.side >= 0.0f ? 1 : 0)];
 			const float r = 1.0f + wide[i];
 			if (c.d > r + 1.0f) continue;
 			drawn = true;
@@ -1206,11 +1278,17 @@ bool World::write_line_data(int x0, int y0, int w, int h, uint8_t *cells, uint8_
 				t[1] = uint8_t((lit ? 215 : 170) * (1.0f - 0.65f * hot));
 				t[2] = uint8_t((lit ? 225 : 185) * (1.0f - 0.75f * hot));
 				t[3] = 215;
+				if (hot < 0.5f && line_blocked(l, int(i))) { // strained over a clog: rust, or frosted
+					const bool frost = d.temp < 5.0f && !l.jam[i];
+					t[0] = uint8_t(frost ? 225 : lit ? 225 : 165);
+					t[1] = uint8_t(frost ? 240 : lit ? 105 : 60);
+					t[2] = uint8_t(frost ? 255 : lit ? 40 : 25);
+					t[3] = 255;
+				}
 				std::fill_n(cells + size_t(at) * 4, 4, uint8_t(0));
 				std::fill_n(essences + size_t(at) * 4, 4, uint8_t(0));
 				continue;
 			}
-			const CellData &d = l.cells[i * kLineBore + (c.side >= 0.0f ? 1 : 0)];
 			uint8_t *o = cells + size_t(at) * 4;
 			o[0] = uint8_t(d.mat & 0xFF);
 			o[1] = uint8_t(d.mat >> 8);
