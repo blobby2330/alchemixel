@@ -1,0 +1,13 @@
+name = "iron"
+id = 33
+phase = "solid"
+density = 7800
+hardness = 8
+conductivity = 0.6
+heat_capacity = 1.5
+corrosion_resistance = 0.35
+colors = ["#5a626d", "#666f7b", "#737d8a", "#828d9b"]
+grain = "blotches"
+top_highlight = 1
+edge_darken = 1
+sound = "metal"

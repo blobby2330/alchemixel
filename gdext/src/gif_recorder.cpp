@@ -258,7 +258,7 @@ float clamp01(float x) { return std::clamp(x, 0.0f, 1.0f); }
 } // namespace
 
 Ref<Image> GifRecorder::colorize(const Ref<Image> &cells_in, const Ref<Image> &look_in, int origin_x, int origin_y,
-		int world_width) const {
+		int world_width, bool see_through, const Color &tint) const {
 	Ref<Image> out;
 	if (cells_in.is_null() || look_in.is_null() || cells_in->is_empty() || look_in->is_empty()) return out;
 	Ref<Image> cells = cells_in->duplicate();
@@ -285,13 +285,14 @@ Ref<Image> GifRecorder::colorize(const Ref<Image> &cells_in, const Ref<Image> &l
 	auto Lf = [&](int id, int col, int k) -> float { return Lb(id, col, k) / 255.0f; };
 	auto ramp = [&](int id, int i) -> V3 { return { Lf(id, i, 0), Lf(id, i, 1), Lf(id, i, 2) }; };
 	PackedByteArray od;
-	od.resize(int64_t(W) * H * 3);
+	od.resize(int64_t(W) * H * 4);
 	uint8_t *O = od.ptrw();
 	for (int y = 0; y < H; y++) {
 		for (int x = 0; x < W; x++) {
 			const uint8_t *c = C + (size_t(y) * W + x) * 4;
 			const int id = int(c[0]) + int(c[1]) * 256;
 			V3 col{ 0.02f, 0.015f, 0.015f };
+			float alpha = see_through ? 0.0f : 1.0f;
 			if (id != 65535) {
 				const float seed = c[2] / 255.0f;
 				const float temp = (c[3] / 255.0f) * 1550.0f - 50.0f;
@@ -337,7 +338,8 @@ Ref<Image> GifRecorder::colorize(const Ref<Image> &cells_in, const Ref<Image> &l
 				const int an = std::max(1, Lb(0, 8, 0));
 				const int ai = std::clamp(int(hash12(seed * 255.0f, 0.0f) * float(an)), 0, an - 1);
 				const V3 air = ramp(0, ai);
-				col = mix(air, ramp(id, idx), Lf(id, idx, 3));
+				col = see_through ? ramp(id, idx) : mix(air, ramp(id, idx), Lf(id, idx, 3));
+				if (see_through && id != 0) alpha = Lf(id, idx, 3);
 				if (id != 0) {
 					const float glow = Lf(id, 10, 0);
 					if (glow > 0.0f) {
@@ -351,7 +353,9 @@ Ref<Image> GifRecorder::colorize(const Ref<Image> &cells_in, const Ref<Image> &l
 						if (temp > from) {
 							const float kk = clamp01((temp - from) / 1000.0f);
 							const V3 hot = mix({ 0.55f, 0.05f, 0.0f }, { 1.0f, 0.8f, 0.4f }, kk);
-							col = mix(col, hot, std::clamp((temp - from) / 700.0f, 0.0f, 0.85f) * (1.0f - glow));
+							const float strength = std::clamp((temp - from) / 700.0f, 0.0f, 0.85f) * (1.0f - glow);
+							col = mix(col, hot, strength);
+							alpha += (1.0f - alpha) * strength;
 						}
 					}
 					const int frost = Lb(id, 12, 1);
@@ -376,7 +380,7 @@ Ref<Image> GifRecorder::colorize(const Ref<Image> &cells_in, const Ref<Image> &l
 						V3 best = col;
 						float bd = 1e9f;
 						for (int i = 0; i < 8 && i < n; i++) {
-							const V3 rc = mix(air, ramp(id, i), Lf(id, i, 3));
+							const V3 rc = see_through ? ramp(id, i) : mix(air, ramp(id, i), Lf(id, i, 3));
 							const float d = (rc.r - col.r) * (rc.r - col.r) + (rc.g - col.g) * (rc.g - col.g) + (rc.b - col.b) * (rc.b - col.b);
 							if (d < bd) {
 								bd = d;
@@ -387,13 +391,14 @@ Ref<Image> GifRecorder::colorize(const Ref<Image> &cells_in, const Ref<Image> &l
 					}
 				}
 			}
-			uint8_t *o = O + (size_t(y) * W + x) * 3;
-			o[0] = uint8_t(std::lround(clamp01(col.r) * 255.0f));
-			o[1] = uint8_t(std::lround(clamp01(col.g) * 255.0f));
-			o[2] = uint8_t(std::lround(clamp01(col.b) * 255.0f));
+			uint8_t *o = O + (size_t(y) * W + x) * 4;
+			o[0] = uint8_t(std::lround(clamp01(col.r * tint.r) * 255.0f));
+			o[1] = uint8_t(std::lround(clamp01(col.g * tint.g) * 255.0f));
+			o[2] = uint8_t(std::lround(clamp01(col.b * tint.b) * 255.0f));
+			o[3] = uint8_t(std::lround(clamp01(alpha * tint.a) * 255.0f));
 		}
 	}
-	return Image::create_from_data(W, H, false, Image::FORMAT_RGB8, od);
+	return Image::create_from_data(W, H, false, Image::FORMAT_RGBA8, od);
 }
 
 String GifRecorder::save(const String &path) {
@@ -412,7 +417,8 @@ String GifRecorder::save(const String &path) {
 void GifRecorder::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("start", "width", "height", "delay_cs", "scale"), &GifRecorder::start);
 	ClassDB::bind_method(D_METHOD("add_frame", "image"), &GifRecorder::add_frame);
-	ClassDB::bind_method(D_METHOD("colorize", "cells", "look", "origin_x", "origin_y", "world_width"), &GifRecorder::colorize);
+	ClassDB::bind_method(D_METHOD("colorize", "cells", "look", "origin_x", "origin_y", "world_width", "see_through", "tint"),
+			&GifRecorder::colorize, DEFVAL(false), DEFVAL(Color(1, 1, 1, 1)));
 	ClassDB::bind_method(D_METHOD("get_frame_count"), &GifRecorder::get_frame_count);
 	ClassDB::bind_method(D_METHOD("get_width"), &GifRecorder::get_width);
 	ClassDB::bind_method(D_METHOD("get_height"), &GifRecorder::get_height);

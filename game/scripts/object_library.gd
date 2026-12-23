@@ -12,7 +12,11 @@ signal changed
 
 const DIR := "res://data/objects"
 const INSIDE := 255 ## grid value of a vessel's inside cell; 0 is nothing, 1..n the legend
-const KINDS := ["vessel", "chunk"]
+const KINDS := ["vessel", "chunk", "fixture"]
+## The other layers an object can have cells on, next to `grid` (the one in the
+## simulation). Only fixtures draw on them so far. Each is a grid of the same
+## size, under that key in the object and under [layers] in its file.
+const EXTRA_LAYERS := ["back", "front"]
 const EMPTY_CHAR := "."
 const INSIDE_CHAR := "~"
 const CHARS := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
@@ -21,6 +25,7 @@ const THUMB := 48 ## palette thumbnails are at most this many pixels a side
 enum Level { OK, WARN, ERROR }
 
 ## [{name, category, kind, w, h, grid: PackedByteArray, legend: [{substance, id}], path, error}]
+## plus back and / or front (PackedByteArray like grid) when it has cells there.
 var objects: Array = []
 var error := "" ## the last load problem, "" if all is well
 
@@ -102,7 +107,7 @@ func parse(text: String, path: String = "") -> Dictionary:
 	o.name = str(data.get("name", o.name))
 	o.kind = str(data.get("kind", "chunk"))
 	if not o.kind in KINDS:
-		o.error = "kind must be vessel or chunk, not " + o.kind
+		o.error = "kind must be vessel, chunk or fixture, not " + o.kind
 		o.kind = "chunk"
 	var chars := {}
 	var leg: Dictionary = data.get("legend", {})
@@ -116,30 +121,49 @@ func parse(text: String, path: String = "") -> Dictionary:
 			entry.substance = str(e)
 		o.legend.append(entry)
 		chars[str(ch)] = o.legend.size()
-	var rows: Array = data.get("rows", [])
-	var h := rows.size()
+	var layer_rows := {grid = data.get("rows", [])}
+	var extra: Dictionary = data.get("layers", {})
+	for k in EXTRA_LAYERS:
+		if extra.has(k):
+			layer_rows[k] = extra[k]
+	var h := 0
 	var w := 0
-	for r in rows:
-		w = maxi(w, str(r).length())
+	for k in layer_rows:
+		h = maxi(h, layer_rows[k].size())
+		for r in layer_rows[k]:
+			w = maxi(w, str(r).length())
 	if w == 0 or h == 0:
 		o.error = "no rows"
 		return o
 	o.w = w
 	o.h = h
-	o.grid.resize(w * h)
-	for y in h:
+	for k in layer_rows:
+		o[k] = _parse_rows(o, layer_rows[k], chars)
+	return o
+
+
+## One layer's rows as a grid of o.w x o.h legend values.
+func _parse_rows(o: Dictionary, rows: Array, chars: Dictionary) -> PackedByteArray:
+	var g := PackedByteArray()
+	g.resize(o.w * o.h)
+	for y in rows.size():
 		var r := str(rows[y])
 		for x in r.length():
 			var ch := r[x]
 			if ch == EMPTY_CHAR or ch == " ":
 				continue
 			if ch == INSIDE_CHAR:
-				o.grid[y * w + x] = INSIDE
+				g[y * o.w + x] = INSIDE
 			elif chars.has(ch):
-				o.grid[y * w + x] = chars[ch]
+				g[y * o.w + x] = chars[ch]
 			else:
 				o.error = "character %s (row %d) is not in the legend" % [ch, y + 1]
-	return o
+	return g
+
+
+## The keys of the grids an object has: "grid", then its extra layers.
+static func layer_keys(o: Dictionary) -> Array:
+	return ["grid"] + EXTRA_LAYERS.filter(func(k: String) -> bool: return o.has(k))
 
 
 # ------------------------------------------------------------------ writing
@@ -148,9 +172,10 @@ func parse(text: String, path: String = "") -> Dictionary:
 func to_toml(o: Dictionary) -> String:
 	var t := trimmed(o)
 	var used := {}
-	for v in t.grid:
-		if v != 0 and v != INSIDE:
-			used[v] = true
+	for k in layer_keys(t):
+		for v in t[k]:
+			if v != 0 and v != INSIDE:
+				used[v] = true
 	var char_of := {}
 	var taken := {}
 	var keys := used.keys()
@@ -176,15 +201,16 @@ func to_toml(o: Dictionary) -> String:
 		"# is a substance from [legend]. The id finds a renamed substance again.",
 		"name = %s" % _q(t.name),
 		"kind = %s" % _q(t.kind),
-		"rows = [",
 	]
-	for y in t.h:
-		var r := ""
-		for x in t.w:
-			var v: int = t.grid[y * t.w + x]
-			r += EMPTY_CHAR if v == 0 else (INSIDE_CHAR if v == INSIDE else char_of[v])
-		lines.append("\t\"%s\"," % r)
-	lines.append("]")
+	_append_rows(lines, "rows", t, "grid", char_of)
+	var extra := EXTRA_LAYERS.filter(func(k: String) -> bool: return t.has(k) and t[k].count(0) < t[k].size())
+	if not extra.is_empty():
+		lines.append("")
+		lines.append("# Drawn behind and in front of the simulation, over the same cells; nothing")
+		lines.append("# collides with these.")
+		lines.append("[layers]")
+		for k in extra:
+			_append_rows(lines, k, t, k, char_of)
 	lines.append("")
 	lines.append("[legend]")
 	for i in keys:
@@ -194,6 +220,17 @@ func to_toml(o: Dictionary) -> String:
 			id = int(e.get("id", -1))
 		lines.append("%s = { substance = %s, id = %d }" % [char_of[i], _q(str(e.substance)), id])
 	return "\n".join(lines) + "\n"
+
+
+func _append_rows(lines: PackedStringArray, key: String, t: Dictionary, layer: String, char_of: Dictionary) -> void:
+	lines.append("%s = [" % key)
+	for y in t.h:
+		var r := ""
+		for x in t.w:
+			var v: int = t[layer][y * t.w + x]
+			r += EMPTY_CHAR if v == 0 else (INSIDE_CHAR if v == INSIDE else char_of[v])
+		lines.append("\t\"%s\"," % r)
+	lines.append("]")
 
 
 func _q(s: String) -> String:
@@ -262,9 +299,12 @@ func find(path: String) -> Dictionary:
 	return {}
 
 
-func categories() -> PackedStringArray:
+## Every category, or only those with something for the sandbox's palette.
+func categories(loose_only: bool = false) -> PackedStringArray:
 	var out: PackedStringArray = []
 	for o in objects:
+		if loose_only and o.kind == "fixture":
+			continue
 		if not out.has(o.category):
 			out.append(o.category)
 	return out
@@ -272,6 +312,12 @@ func categories() -> PackedStringArray:
 
 func in_category(category: String) -> Array:
 	return objects if category.is_empty() else objects.filter(func(o: Dictionary) -> bool: return o.category == category)
+
+
+## The objects the sandbox's palette offers: everything but fixtures, which
+## are placed in the workshop editor (F4).
+func loose_objects(category: String = "") -> Array:
+	return in_category(category).filter(func(o: Dictionary) -> bool: return o.kind != "fixture")
 
 
 # ------------------------------------------------------------------ grids
@@ -282,27 +328,31 @@ static func trimmed(o: Dictionary) -> Dictionary:
 	var y0: int = o.h
 	var x1 := -1
 	var y1 := -1
-	for y in o.h:
-		for x in o.w:
-			if o.grid[y * o.w + x] != 0:
-				x0 = mini(x0, x)
-				y0 = mini(y0, y)
-				x1 = maxi(x1, x)
-				y1 = maxi(y1, y)
+	var keys := layer_keys(o)
+	for k in keys:
+		var src: PackedByteArray = o[k]
+		for y in o.h:
+			for x in o.w:
+				if src[y * o.w + x] != 0:
+					x0 = mini(x0, x)
+					y0 = mini(y0, y)
+					x1 = maxi(x1, x)
+					y1 = maxi(y1, y)
 	var t := o.duplicate()
 	if x1 < 0:
 		t.w = 0
 		t.h = 0
-		t.grid = PackedByteArray()
+		for k in keys:
+			t[k] = PackedByteArray()
 		return t
 	t.w = x1 - x0 + 1
 	t.h = y1 - y0 + 1
-	var g := PackedByteArray()
-	g.resize(t.w * t.h)
-	for y in t.h:
-		for x in t.w:
-			g[y * t.w + x] = o.grid[(y + y0) * o.w + x + x0]
-	t.grid = g
+	for k in keys:
+		var g := PackedByteArray()
+		for y in t.h:
+			var from: int = (y + y0) * o.w + x0
+			g.append_array(o[k].slice(from, from + t.w))
+		t[k] = g
 	return t
 
 
@@ -354,9 +404,10 @@ func check(o: Dictionary) -> Dictionary:
 	var r := {level = Level.OK, problems = PackedStringArray(), names = [], counts = []}
 	r.counts.resize(o.legend.size())
 	r.counts.fill(0)
-	for v in o.grid:
-		if v != 0 and v != INSIDE and v <= o.legend.size():
-			r.counts[v - 1] += 1
+	for k in layer_keys(o):
+		var g: PackedByteArray = o[k]
+		for i in o.legend.size():
+			r.counts[i] += g.count(i + 1)
 	if not str(o.get("error", "")).is_empty():
 		r.problems.append(str(o.error))
 		r.level = Level.ERROR
@@ -373,7 +424,7 @@ func check(o: Dictionary) -> Dictionary:
 			"renamed":
 				r.problems.append("%s was renamed to %s (found by its id; save the object to keep it)" % [e.substance, res.name])
 				r.level = maxi(r.level, Level.WARN)
-		if res.how != "missing":
+		if res.how != "missing" and o.kind != "fixture": # a fixture's water is real water
 			var phase := str(Substances.get_value(res.name, "phase"))
 			if phase != "solid" and phase != "powder":
 				r.problems.append("%s is a %s now: it will be held rigid as part of the %s" % [res.name, phase, o.kind])
@@ -395,6 +446,9 @@ func _invalidate() -> void:
 ## Returns the body id, or -1 and the reason in `why`.
 func spawn(sim: SimWorld, o: Dictionary, x: float, y: float, turns: int = 0, why: Array = []) -> int:
 	var c := check(o)
+	if o.kind == "fixture":
+		why.append("%s is a fixture: place it in the workshop editor (F4)" % o.name)
+		return -1
 	if c.level == Level.ERROR:
 		why.append("%s: %s (fix it in the object editor, F3)" % [o.name, "; ".join(c.problems)])
 		return -1
@@ -458,9 +512,16 @@ func image_of(o: Dictionary, names: Array) -> Image:
 	var ramps := []
 	for n in names:
 		ramps.append(Substances.ramp_of(n) if n != "" else [])
+	var keys := layer_keys(o)
 	for y in o.h:
 		for x in o.w:
-			var v: int = o.grid[y * o.w + x]
+			var v := 0
+			var shade := 1.0
+			for k in ["front", "grid", "back"]: # the frontmost cell shows
+				if k in keys and o[k][y * o.w + x] != 0:
+					v = o[k][y * o.w + x]
+					shade = 0.7 if k == "back" else 1.0
+					break
 			if v == 0:
 				continue
 			if v == INSIDE:
@@ -471,7 +532,8 @@ func image_of(o: Dictionary, names: Array) -> Image:
 				img.set_pixel(x, y, Color(1, 0, 1) if (x + y) % 2 == 0 else Color(0.1, 0, 0.1))
 			else:
 				var h := hash(Vector2i(x, y)) & 0xffff
-				img.set_pixel(x, y, ramp[h % ramp.size()])
+				var c: Color = ramp[h % ramp.size()]
+				img.set_pixel(x, y, Color(c.r * shade, c.g * shade, c.b * shade, c.a))
 	return img
 
 

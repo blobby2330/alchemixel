@@ -1,0 +1,160 @@
+# The workshop's layout, made in the workshop editor (Devkit F4). It reloads
+# while the game runs. Sizes are in cells; x is the left edge; "up" is how far
+# a piece's bottom is above the floor, "down" how far its top is below the
+# ceiling.
+
+[room]
+width = 3840
+height = 320
+floor = 8
+floor_substance = "stone"
+ceiling = 0
+ceiling_substance = "stone"
+wall_substance = "stone"
+wall_pattern = "blocks"
+wall_shade = 0.4
+back_shade = 0.7
+
+[[backdrop]]
+image = "placeholder_sky.png"
+parallax = 0.0
+up = 0
+
+[[backdrop]]
+image = "placeholder_far_hills.png"
+parallax = 0.125
+up = 30
+
+[[backdrop]]
+image = "placeholder_near_hills.png"
+parallax = 0.25
+up = 0
+
+[[area]]
+x = 0
+name = "workbench"
+w = 640
+
+[[area]]
+x = 640
+name = "storage"
+w = 480
+
+[[area]]
+x = 1120
+name = "balcony"
+w = 640
+
+[[area]]
+x = 1760
+name = "library"
+w = 640
+wall = "wood"
+
+[[area]]
+x = 2400
+name = "observatory"
+w = 640
+
+[[opening]]
+x = 228
+up = 120
+w = 112
+h = 110
+shape = "arch"
+frame = "wood"
+
+[[opening]]
+x = 1180
+name = "balcony window"
+w = 460
+h = 230
+shape = "arch"
+frame = "wood"
+frame_size = 4
+
+[[opening]]
+x = 2620
+up = 70
+w = 150
+h = 150
+shape = "round"
+frame = "iron"
+frame_size = 3
+
+[[object]]
+x = 60
+name = "workbench"
+object = "furniture/workbench"
+
+[[object]]
+x = 72
+name = "basin"
+up = 52
+object = "furniture/stone_basin"
+
+[[object]]
+x = 430
+object = "furniture/sand_heap"
+
+[[object]]
+x = 500
+name = "cabinet"
+object = "furniture/wooden_cabinet"
+
+[[object]]
+x = 362
+up = 52
+object = "furniture/retort_stand"
+
+[[object]]
+x = 700
+object = "furniture/wooden_cabinet"
+
+[[object]]
+x = 860
+up = 70
+object = "furniture/wall_shelf"
+
+[[object]]
+x = 860
+up = 120
+object = "furniture/wall_shelf"
+
+[[object]]
+x = 1820
+object = "furniture/bookcase"
+
+[[object]]
+x = 1930
+object = "furniture/bookcase"
+
+[[object]]
+x = 190
+up = 54
+object = "glassware/beaker"
+loose = true
+
+[[object]]
+x = 230
+up = 54
+object = "glassware/erlenmeyer_flask"
+loose = true
+
+[[object]]
+x = 270
+up = 54
+object = "glassware/round_flask"
+loose = true
+
+[[object]]
+x = 310
+up = 54
+object = "glassware/test_tube"
+loose = true
+
+[[object]]
+x = 880
+up = 74
+object = "glassware/large_bottle"
+loose = true

@@ -68,6 +68,7 @@ if(ALX_BUILD_GDEXTENSION)
     gdext/src/register_types.cpp
     gdext/src/sim_world.cpp
     gdext/src/gif_recorder.cpp
+    gdext/src/cell_layer.cpp
   )
   target_link_libraries(alchemixel PRIVATE alx_sim godot-cpp)
   target_include_directories(alchemixel PRIVATE extern)

@@ -13,8 +13,6 @@ signal edit_object_requested(obj: Dictionary)
 
 const VIEW_W := 480 ## internal view in cells; 1 cell = 1 art pixel
 const VIEW_H := 270
-const WORLD_W := 3840 ## the tower ring: 8 screens around
-const WORLD_H := 320
 const TICK_HZ := 60.0
 const MAX_TICKS_PER_FRAME := 4
 const PAN_SPEED := 240.0 ## cells per second
@@ -36,6 +34,12 @@ const PALETTE_W := 196
 ## missing from Godot's class cache until the editor has rescanned, and the
 ## sandbox would fail to load until then.
 const HotbarScript := preload("res://scripts/hotbar.gd")
+const WorkshopView := preload("res://scripts/workshop_view.gd")
+
+## The tower ring's size, from the workshop's layout (Workshop.room). Set only
+## when the world is made.
+var WORLD_W := 3840
+var WORLD_H := 320
 
 var sim: SimWorld
 var view_tex: ImageTexture
@@ -43,6 +47,9 @@ var essence_tex: ImageTexture
 var shader_mat: ShaderMaterial
 
 var view_rect: TextureRect
+var layers: WorkshopView ## the workshop's still layers, behind and in front of the simulation
+var workshop_main: CellLayer ## the fixtures as last put into the world
+var workshop_loose := {} ## uids of the loose objects already put into the world
 var overlay_layer: Control
 var mat_list: ItemList
 var info_label: Label
@@ -118,6 +125,8 @@ func _ready() -> void:
 	# the material list still gets its own clicks.
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	sim = SimWorld.new()
+	WORLD_W = int(Workshop.room.width)
+	WORLD_H = int(Workshop.room.height)
 	sim.create(WORLD_W, WORLD_H, 0)
 	_build_ui()
 	Substances.changed.connect(func(_o: Object) -> void: _on_library_changed())
@@ -127,6 +136,7 @@ func _ready() -> void:
 	Objects.changed.connect(_fill_palette)
 	_fill_palette()
 	_build_workbench()
+	Workshop.changed.connect(_follow_workshop)
 	cam_y = WORLD_H - VIEW_H
 	get_viewport().size_changed.connect(_layout)
 	_layout()
@@ -144,8 +154,14 @@ func _build_ui() -> void:
 	shader_mat.shader = load("res://shaders/cells.gdshader")
 	shader_mat.set_shader_parameter("world_width", WORLD_W)
 	shader_mat.set_shader_parameter("use_essences", true)
+	shader_mat.set_shader_parameter("see_through", true)
 	view_rect.material = shader_mat
+	# Back to front: backdrops, wall, back fixtures, the simulation, front
+	# fixtures (doors), then overlays. See workshop.gd.
+	layers = WorkshopView.new()
+	add_child(layers.behind)
 	add_child(view_rect)
+	add_child(layers.front)
 
 	_air_clip = Control.new()
 	_air_clip.clip_contents = true
@@ -248,7 +264,7 @@ func _build_ui() -> void:
 		+ "Palette: click an object, click to place (Q/E turn, wheel next, Esc stop)   Shift+1-9 place at mouse   P fold palette   Ctrl+E open the body under the mouse in the editor\n" \
 		+ "B draw a chunk (release LMB drops it; Ctrl keeps adding)   L loosen a solid   C cork (Shift+C stone stopper)   Del remove body\n" \
 		+ "[bellows] tool: press LMB at the nozzle and drag to aim and blow, RMB a puff of pressure   O cycles overlays (temperature, chunks, air)\n" \
-		+ "A/D/W/S pan   Space pause   . step   O overlay   R reload vessels.toml   X reset   F2 substances   F3 objects   F9 record GIF"
+		+ "A/D/W/S pan   Space pause   . step   O overlay   R reload vessels.toml   X reset   V doors on/off   F2 substances   F3 objects   F4 workshop   F9 record GIF"
 	add_child(help_label)
 
 
@@ -284,7 +300,9 @@ func capture_cell_px() -> int:
 
 ## The views to record, with the world each one shows (see devkit.gd).
 func capture_layers() -> Array:
-	return [{view = view_rect, sim = sim, origin = Vector2i(int(cam_x), int(cam_y)), wrap = WORLD_W}]
+	return layers.capture_layers(false) \
+		+ [{view = view_rect, sim = sim, origin = Vector2i(int(cam_x), int(cam_y)), wrap = WORLD_W, see_through = true}] \
+		+ layers.capture_layers(true)
 
 
 ## While recording, the panel and text lines step aside so the GIF shows the
@@ -327,6 +345,7 @@ func _on_library_changed() -> void:
 	_mat_colors.clear()
 	materials_error = Substances.error
 	Substances.setup_shader(shader_mat)
+	layers.setup_shaders()
 	if _loupe_shader:
 		Substances.setup_shader(_loupe_shader)
 	_fill_material_list()
@@ -395,55 +414,74 @@ func _fill_material_list() -> void:
 	mat_list.select(idx)
 
 
-## A stone floor, a wooden bench and a few glass vessels to play in.
+## Fills the empty world from the workshop's layout: floor, furniture and the
+## loose objects that start in it.
 func _build_workbench() -> void:
-	var stone := sim.find_material("stone")
-	var wood := sim.find_material("wood")
-	var glass := sim.find_material("glass")
-	if stone < 0 or wood < 0 or glass < 0:
+	workshop_main = null
+	workshop_loose.clear()
+	_follow_workshop()
+
+
+## Brings the world in line with the workshop's layout after an edit, touching
+## only what changed: experiments elsewhere carry on. Furniture leaves with the
+## cells it still has; what stood on it falls.
+func _follow_workshop() -> void:
+	if int(Workshop.room.width) != WORLD_W or int(Workshop.room.height) != WORLD_H:
+		_resize_world()
 		return
-	for y in range(WORLD_H - 8, WORLD_H):
-		for x in range(0, WORLD_W, 1):
-			sim.paint(x, y, 0, stone)
-	var bench_y := WORLD_H - 60
-	for x in range(60, 420):
-		for y in range(bench_y, bench_y + 6):
-			sim.paint(x, y, 0, wood)
-	for leg_x in [70, 400]:
-		for x in range(leg_x, leg_x + 8):
-			for y in range(bench_y + 6, WORLD_H - 8):
-				sim.paint(x, y, 0, wood)
-	# A stone basin of water to scoop from, and a heap of sand.
-	var water := sim.find_material("water")
-	var sand := sim.find_material("sand")
-	var tub_x0 := 72
-	var tub_x1 := 178
-	var tub_top := bench_y - 44
-	for y in range(tub_top, bench_y):
-		for t in 3:
-			sim.paint(tub_x0 + t, y, 0, stone)
-			sim.paint(tub_x1 - t, y, 0, stone)
-	for x in range(tub_x0, tub_x1 + 1):
-		for t in 3:
-			sim.paint(x, bench_y - 1 - t, 0, stone)
-	if water >= 0:
-		for y in range(tub_top + 8, bench_y - 3):
-			for x in range(tub_x0 + 3, tub_x1 - 2):
-				sim.paint(x, y, 0, water)
-	if sand >= 0: # on the floor, right of the bench
-		for i in 22:
-			var hw := 24 - i
-			for x in range(454 - hw, 454 + hw):
-				sim.paint(x, WORLD_H - 9 - i, 0, sand)
-	# The glassware along the bench.
-	var x := 190.0
-	for o in Objects.in_category("glassware"):
-		if o.kind != "vessel" or x + o.w > 410:
+	var names := sim.get_material_names()
+	var erase := PackedInt32Array()
+	var paint := {} ## material id -> x, y pairs
+	var d := Workshop.main.changes_since(workshop_main)
+	workshop_main = Workshop.main.copy()
+	for k in range(0, d.size(), 4):
+		var x := d[k]
+		var y := d[k + 1]
+		if d[k + 2] != 0 and sim.material_at(x, y) == d[k + 2] and sim.vessel_at(x, y) < 0:
+			erase.append(x)
+			erase.append(y)
+		if d[k + 3] > 0 and d[k + 3] < names.size():
+			if not paint.has(d[k + 3]):
+				paint[d[k + 3]] = PackedInt32Array()
+			paint[d[k + 3]].append(x)
+			paint[d[k + 3]].append(y)
+	sim.paint_cells(erase, 0, false)
+	for m: int in paint:
+		sim.paint_cells(paint[m], m, false)
+	for it in Workshop.loose_items():
+		if workshop_loose.has(it.uid):
 			continue
-		var id := spawn_object(o, x + o.w * 0.5, bench_y - o.h * 0.5 - 2)
-		if id >= 0:
-			x += o.w + 8
+		workshop_loose[it.uid] = true
+		var r := Workshop.rect_of(it)
+		spawn_object(Workshop.object_of(it), r.position.x + r.size.x * 0.5, r.position.y + r.size.y * 0.5)
 	chunk_note = ""
+
+
+## A new room size needs a new world: everything loose in the old one is gone,
+## except what is in the hotbar.
+func _resize_world() -> void:
+	WORLD_W = int(Workshop.room.width)
+	WORLD_H = int(Workshop.room.height)
+	held_vessel = -1
+	hover_vessel = -1
+	held_sticky = false
+	event_cursor = 0
+	flashes.clear()
+	body_names.clear()
+	ghost.clear()
+	sim.create(WORLD_W, WORLD_H, 0)
+	Substances.apply_to(sim)
+	shader_mat.set_shader_parameter("world_width", WORLD_W)
+	_loupe_shader.set_shader_parameter("world_width", WORLD_W)
+	cam_x = fposmod(cam_x, float(WORLD_W))
+	cam_y = float(WORLD_H - VIEW_H)
+	_build_workbench()
+
+
+## Shows a part of the workshop: the world cell x in the middle of the view.
+func look_at_x(x: float) -> void:
+	cam_x = fposmod(x - VIEW_W * 0.5, float(WORLD_W))
+	cam_y = float(WORLD_H - VIEW_H)
 
 
 # ------------------------------------------------------------------ loop
@@ -496,6 +534,7 @@ func _upload_view() -> void:
 		view_tex.update(img)
 		essence_tex.update(ess)
 	shader_mat.set_shader_parameter("world_offset", Vector2i(int(cam_x), int(cam_y)))
+	layers.show_at(view_rect.get_rect(), Vector2i(int(cam_x), int(cam_y)), Vector2i(VIEW_W, VIEW_H))
 
 
 ## The air overlay: pressure as a red (over) / blue (under) tint, hatched
@@ -889,6 +928,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				ghost.clear()
 				sim.clear()
 				_build_workbench()
+			KEY_V:
+				layers.front.visible = not layers.front.visible
 			KEY_C:
 				if hover_vessel >= 0:
 					var stopper := sim.find_material("stone" if event.shift_pressed else "cork")
@@ -958,6 +999,8 @@ func _update_labels() -> void:
 		lines.append("vessels.toml error: " + vessels_error)
 	if not Objects.error.is_empty():
 		lines.append("objects error: " + Objects.error)
+	if not Workshop.error.is_empty():
+		lines.append(Workshop.error)
 	if chunk_mode == CHUNK_DRAW:
 		lines.append("DRAW CHUNK with %s: %d cells (release LMB to drop, Ctrl keeps adding, RMB erases ghost, Esc stops)" % [
 			_tool_name(), ghost.size()])
@@ -1359,7 +1402,7 @@ func _toggle_palette() -> void:
 func _fill_palette() -> void:
 	if _palette_list == null:
 		return
-	var cats := Objects.categories()
+	var cats := Objects.categories(true)
 	if not palette_category.is_empty() and not cats.has(palette_category):
 		palette_category = ""
 	_palette_cat.clear()
@@ -1370,7 +1413,7 @@ func _fill_palette() -> void:
 			_palette_cat.select(_palette_cat.item_count - 1)
 	if palette_category.is_empty():
 		_palette_cat.select(0)
-	palette_objects = Objects.in_category(palette_category)
+	palette_objects = Objects.loose_objects(palette_category)
 	_palette_list.clear()
 	var sel := -1
 	for i in palette_objects.size():

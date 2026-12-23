@@ -1,0 +1,33 @@
+# An object for the sandbox's palette, made in the object editor (Devkit F3).
+# Each character of rows is one cell: "." is nothing, "~" is inside (vessels
+# only: leave it out and the inside is found automatically), anything else
+# is a substance from [legend]. The id finds a renamed substance again.
+name = "sand heap"
+kind = "fixture"
+rows = [
+	".....................ssssss.....................",
+	"....................ssssssss....................",
+	"...................ssssssssss...................",
+	"..................ssssssssssss..................",
+	".................ssssssssssssss.................",
+	"................ssssssssssssssss................",
+	"...............ssssssssssssssssss...............",
+	"..............ssssssssssssssssssss..............",
+	".............ssssssssssssssssssssss.............",
+	"............ssssssssssssssssssssssss............",
+	"...........ssssssssssssssssssssssssss...........",
+	"..........ssssssssssssssssssssssssssss..........",
+	".........ssssssssssssssssssssssssssssss.........",
+	"........ssssssssssssssssssssssssssssssss........",
+	".......ssssssssssssssssssssssssssssssssss.......",
+	"......ssssssssssssssssssssssssssssssssssss......",
+	".....ssssssssssssssssssssssssssssssssssssss.....",
+	"....ssssssssssssssssssssssssssssssssssssssss....",
+	"...ssssssssssssssssssssssssssssssssssssssssss...",
+	"..ssssssssssssssssssssssssssssssssssssssssssss..",
+	".ssssssssssssssssssssssssssssssssssssssssssssss.",
+	"ssssssssssssssssssssssssssssssssssssssssssssssss",
+]
+
+[legend]
+s = { substance = "sand", id = 5 }

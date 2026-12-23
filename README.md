@@ -19,6 +19,8 @@ through GDExtension.
 | `game/data/reactions.toml` | Reactions between substances. Hot-reloaded. |
 | `game/data/scenarios/` | Test bench scenarios: a PNG plus a few lines of TOML each. |
 | `game/data/objects/` | Objects for the sandbox's palette (vessels and solid ingredients), made in the object editor. One TOML per object; the folder is its category. Programmer art. |
+| `game/data/workshop.toml` | The workshop's layout: room size, wall, windows, furniture and the loose objects that start in it. Made in the workshop editor; hot-reloaded. |
+| `game/data/backdrops/`, `game/data/pictures/` | PNGs for the view through the windows, and for pictures on the walls. Placeholders for now. |
 | `game/data/vessels.toml` | How vessels feel (follow, sloshing, tilt, friction, buoyancy), plus the vessel types test bench scenarios use. Hot-reloaded. |
 | `game/vessels/` | Vessel masks for bench scenarios: white pixels = glass wall. Placeholder shapes. |
 | `game/shaders/cells.gdshader` | Turns cell data into color with each substance's look layers. |
@@ -51,7 +53,8 @@ build\tests\Release\alx_tests.exe
 ```
 
 Then open `game/project.godot` in Godot and press F5. That opens the Devkit:
-F1 is the sandbox, F2 the substance designer, F3 the object editor.
+F1 is the sandbox, F2 the substance designer, F3 the object editor, F4 the
+workshop editor.
 
 On Linux or macOS the same commands work without the `-G` and `-A` flags.
 
@@ -95,8 +98,9 @@ game (not the editor) and build again.
 | O | Cycle overlay: none, temperature, chunk activity, air (pressure tint: red over, blue under; arrows for wind; hatched where air cannot flow) |
 | [bellows] tool | Press the left mouse where the nozzle goes and drag to aim it and set how hard it blows; right mouse lets off a puff of pressure |
 | R | Reload vessels.toml (substances and objects reload by themselves) |
-| F1 / F2 / F3 | Switch between the sandbox, the substance designer and the object editor |
-| X | Reset the world |
+| V | Show or hide the front layer (cabinet doors) |
+| F1 / F2 / F3 / F4 | Switch between the sandbox, the substance designer, the object editor and the workshop editor |
+| X | Reset the world to the workshop's layout |
 
 ## Making objects
 
@@ -110,6 +114,10 @@ category, chooses its kind and lists what it is made of.
   with wall to the left, right and below); paint "Inside" for shapes where that
   guess is wrong, like a retort's sideways neck.
 - A **chunk** is one rigid lump. It may mix substances: each cell keeps its own.
+- A **fixture** is furniture for the workshop: fixed in place, no physics. It is
+  drawn on three layers (keys 1, 2, 3): Back and Front are only pictures, and
+  Sim becomes real cells that hold things up, burn and melt. Liquids and
+  powders on the Sim layer are real too: that is how the basin gets its water.
 
 | Input | Action |
 | --- | --- |
@@ -129,6 +137,40 @@ is deleted, the object shows a red badge in the palette and the inspector's
 Replace menu swaps every cell of it for another substance. Replace also works
 on any substance, to make a copper version of a glass flask. "Try in sandbox"
 saves and switches to the sandbox with the object ready to place.
+
+## Building the workshop
+
+Only one layer is simulated. The room is drawn, back to front, as backdrops
+(seen through the windows), wall, back fixtures, the simulation, front
+fixtures, effects, and whatever the player lifts out of the simulation. The
+still layers use the same substances and looks as everything else.
+
+Open the workshop editor with F4. Pick a fixture, a loose object, a window, an
+area or a picture on the left and click in the room to place it. Every piece
+keeps its box, so it can be picked up whole and moved. A piece turns red while
+its solid cells overlap others. Edits show in the sandbox at once, touching only
+the cells that changed; loose objects go back to their places when the world is
+reset (X). A new room length or height starts the sandbox over.
+
+| Input | Action |
+| --- | --- |
+| Left mouse | Select; drag to move; drag a window's or area's handles to resize; drag on the bare wall to box-select. Shift adds to the selection |
+| Arrows | Nudge by one cell (Shift: 8) |
+| Mouse wheel / middle drag / A, D, W, S | Zoom / pan. The strip under the room shows the whole ring; click it to go there |
+| 1 to 5 | Show or hide a layer. Hidden layers cannot be clicked |
+| E, B, C | Snapping (Alt turns it off for a moment), boxes, and the frame that shows what the player sees at once |
+| F, PgUp, PgDn | Flip, draw in front, draw behind |
+| Ctrl+D, Del, Ctrl+Z, Ctrl+Y, Ctrl+S | Duplicate, remove, undo, redo, save |
+| Double-click | Open the piece in the object editor |
+
+Heights are measured from the floor, or from the ceiling for pieces fixed to
+it, so furniture stays put when the room's height changes. The inspector's
+Object menu swaps a piece for another on the same spot, which is how upgrades
+will work (a wooden cabinet for an iron one): game code finds the piece by its
+name with `Workshop.find_named` and calls `Workshop.swap`.
+
+Drop PNGs in `game/data/backdrops/` or `game/data/pictures/` and they appear in
+the menus; one image pixel is one cell.
 
 ## Making substances
 
