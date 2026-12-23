@@ -474,3 +474,18 @@ front = [
 [legend]
 c = { substance = "cork", id = 24 }
 i = { substance = "iron", id = 33 }
+
+# Its working parts: the handle [column, row], the cells of the front layer that
+# move with it (part) and those of the simulation it fills or empties (port), as
+# [column, row, width, height].
+
+[[fitting]]
+kind = "door"
+handle = [52, 74]
+part = [3, 3, 53, 142]
+
+[[fitting]]
+kind = "door"
+handle = [59, 74]
+part = [56, 3, 53, 142]
+hinge = "right"

@@ -306,6 +306,7 @@ const char *sim_event_type_name(SimEventType t) {
 		case SimEventType::VesselImplode: return "vessel_implode";
 		case SimEventType::Grind: return "grind";
 		case SimEventType::Squeeze: return "squeeze";
+		case SimEventType::Lid: return "lid";
 		default: return "none";
 	}
 }
@@ -623,8 +624,15 @@ bool World::stow_one(int id, StowedBody &out) {
 	if (v.stamped) {
 		const Pose &o = v.stamped_pose;
 		const double ca = std::cos(-o.a), sa = std::sin(-o.a);
+		double air = 0.0;
 		for (uint32_t i : v.inside_cells) {
-			if (region_[i] != me || owner_[i] != 0 || mat_[i] == kEmpty) continue;
+			if (region_[i] != me || owner_[i] != 0) continue;
+			if (mat_[i] == kEmpty) {
+				air += temp_[i];
+				out.air++;
+				temp_[i] = temp_next_[i] = ambient_temp;
+				continue;
+			}
 			const int x = int(i % size_t(w_)), y = int(i / size_t(w_));
 			const double dx = wrap_dx(x + 0.5 - o.x), dy = y + 0.5 - o.y;
 			StowedCell c;
@@ -638,6 +646,7 @@ bool World::stow_one(int id, StowedBody &out) {
 			out.contents.push_back(c);
 			clear_cell(i);
 		}
+		if (out.air > 0) out.air_temp = float(air / out.air);
 		// The walls' temperatures; fused solids go along with the shape.
 		for (size_t k = 0; k < v.wall_cells.size(); k++) {
 			const uint32_t i = v.wall_cells[k];
@@ -655,6 +664,7 @@ bool World::stow_one(int id, StowedBody &out) {
 	out.max_impact = v.max_impact;
 	out.fizz = v.fizz;
 	out.corked = v.sealed && v.stopper_mat != kEmpty;
+	out.lid = v.lid;
 	remove_vessel(id);
 	return true;
 }
@@ -715,11 +725,19 @@ int World::unstow_one(const StowedBody &b, Pose p, bool exact) {
 		place_displaced(id, spill, spill_at);
 	}
 	int n = 0;
-	for (uint32_t i : v.inside_cells) n += mat_[i] != kEmpty;
+	for (uint32_t i : v.inside_cells) {
+		n += mat_[i] != kEmpty;
+		if (b.air == 0 || mat_[i] != kEmpty || region_[i] != me || owner_[i] != 0) continue;
+		temp_[i] = temp_next_[i] = b.air_temp;
+		if (std::fabs(b.air_temp - ambient_temp) <= 0.5f) continue;
+		wake(int(i % uint32_t(w_)), int(i / uint32_t(w_)));
+		chunk_at(int(i % uint32_t(w_)), int(i / uint32_t(w_))).hot_next = true;
+	}
 	v.contents = n;
 	compute_vessel_loads(id, v);
 	physics_set_mass(v);
-	if (b.fizz > 0.0f) { // still under pressure if it was shaken: measure it before the fizz settles
+	v.lid = b.lid;
+	if (b.fizz > 0.0f || b.lid.vented != 0.0f) { // still under pressure if it was shaken: measure it before the fizz settles
 		v.fizz = b.fizz;
 		update_pressure(id, v);
 	}
@@ -768,6 +786,20 @@ bool World::vessel_info(int id, VesselInfo &out) const {
 		vessel_local_to_world(v.shape, v.pose.x, v.pose.y, v.pose.a, v.clamp_lx, v.clamp_ly, gx, gy);
 		out.clamp_x = float(gx);
 		out.clamp_y = float(gy);
+	}
+	out.lid = v.lid.kind;
+	if (v.lid.kind == LidKind::Valve) {
+		out.valve = v.lid.setting;
+		out.valve_flow = v.valve_flow;
+		const VesselLid &l = v.lid;
+		vessel_local_to_world(v.shape, v.pose.x, v.pose.y, v.pose.a, l.x, l.y, gx, gy);
+		out.outlet_x = float(gx);
+		out.outlet_y = float(gy);
+		const double ca = std::cos(v.pose.a), sa = std::sin(v.pose.a);
+		out.outlet_dx = float(ca * l.nx - sa * l.ny);
+		out.outlet_dy = float(sa * l.nx + ca * l.ny);
+		out.valve_x = out.outlet_x + kValveStem * out.outlet_dx;
+		out.valve_y = out.outlet_y + kValveStem * out.outlet_dy;
 	}
 	out.pocket = int(v.pocket.size());
 	out.stopper_rating = v.stopper_rating;

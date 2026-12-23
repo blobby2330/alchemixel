@@ -625,6 +625,10 @@ void World::add_air_pressure(float x, float y, float radius, float atm) {
 }
 
 void World::push_air(float x, float y, float radius, float vx, float vy, float amount) {
+	if (aloft_) {
+		gusts_.push_back({ x, y, radius, vx, vy, amount });
+		return;
+	}
 	const double r = std::max(1.0, double(radius) / kAirCell);
 	const int R = int(std::ceil(r));
 	const int ax = wrap_x(int(std::floor(x))) / kAirCell, ay = int(std::floor(y)) / kAirCell;

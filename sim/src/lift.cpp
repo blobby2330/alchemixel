@@ -230,6 +230,9 @@ bool World::lift_info(int lift, LiftInfo &out) const {
 	out.grab_y = float(gy);
 	out.w = v.shape.w;
 	out.h = v.shape.h;
+	out.lid = v.lid.kind;
+	out.valve = v.lid.setting;
+	out.valve_flow = v.valve_flow;
 	float least = 1e9f;
 	for (int id : lift_bodies(l)) {
 		const Vessel &r = m.vessels_[size_t(id)];
@@ -387,6 +390,9 @@ void World::replay_blows(Lift &l) {
 		if (b.puff) air_puff(x, y, b.amount, b.dx, b.dy, b.reach, b.cause);
 		else blast_impl(x, y, b.amount, b.reach);
 	}
+	for (const Gust &g : m.gusts_)
+		push_air(float(l.x + m.wrap_dx(g.x - l.x) + l.ox), g.y + float(l.oy), g.radius, g.vx, g.vy, g.amount);
+	m.gusts_.clear();
 }
 
 // A wall of body `id` of the small World cannot hold the pressure any longer.
@@ -711,6 +717,7 @@ void World::raster_one(const StowedBody &b, const Pose &p, std::vector<LiftCell>
 
 bool World::lift_cell_blocked(int x, int y, bool wall) const {
 	if (y < 0 || y >= h_) return wall;
+	if (covered(x, y)) return true; // behind a shut door
 	const size_t i = idx(wrap_x(x), y);
 	if (owner_[i] != 0) return true;
 	if (region_[i] != 0 && vessels_[size_t(region_[i] - 1)].sealed) return true;

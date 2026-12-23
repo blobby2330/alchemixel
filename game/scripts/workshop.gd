@@ -12,7 +12,8 @@ extends Node
 ##   main        the simulation; fixtures' cells here are real, solid cells
 ##   front       cabinet doors and the like; no collision
 ## The still layers are CellLayers: they use the substances' looks and never
-## change unless the layout does.
+## change unless the layout does, or a fitting (a door, a tap's handle) on the
+## front layer moves.
 ##
 ## Heights are measured up from the floor (or down from the ceiling), so the
 ## room can grow or shrink without moving the furniture off the floor.
@@ -69,6 +70,12 @@ var _cells := {} ## object path + flip -> cells_of() result
 var _ids := {} ## substance name -> id, as the layers were drawn
 var _solid := {} ## backdrop file -> true if nothing shows through it (quicker to draw)
 var _images := {} ## image path -> [mtime, Image]
+## The working parts of the furniture as it stands: Objects' fittings with
+## their places in the world (x not wrapped), plus key (names it for this run),
+## uid (its item) and title.
+var fittings: Array = []
+var _poses := {} ## fitting key -> how far open it is drawn, 0..1 (its `start` if it is not here)
+var _hidden := {} ## what the last rebuild left out
 
 
 func _ready() -> void:
@@ -365,7 +372,9 @@ func material(name: String) -> int:
 
 
 ## An object's cells as material ids, per layer: {w, h, grid, back, front}
-## (PackedInt32Array; layers it does not have are left out).
+## (PackedInt32Array; layers it does not have are left out). With a front layer
+## also still (the front without its fittings' moving parts) and moving (those,
+## one per fitting, over its part).
 func cells_of(o: Dictionary, flip: bool = false) -> Dictionary:
 	var key := "%s|%s" % [o.path, flip]
 	if _cells.has(key):
@@ -383,6 +392,19 @@ func cells_of(o: Dictionary, flip: bool = false) -> Dictionary:
 			for x in o.w:
 				mats[y * o.w + (o.w - 1 - x if flip else x)] = ids[g[y * o.w + x]]
 		out[k] = mats
+	if out.has("front"): # what moves, apart from what does not
+		out.still = out.front.duplicate()
+		out.moving = []
+		for f in _fittings_of(o, flip):
+			var mats := PackedInt32Array()
+			mats.resize(f.part.size.x * f.part.size.y)
+			for y in f.part.size.y:
+				for x in f.part.size.x:
+					var at: Vector2i = f.part.position + Vector2i(x, y)
+					if at.x >= 0 and at.y >= 0 and at.x < o.w and at.y < o.h:
+						mats[y * f.part.size.x + x] = out.front[at.y * o.w + at.x]
+						out.still[at.y * o.w + at.x] = 0
+			out.moving.append(mats)
 	_cells[key] = out
 	return out
 
@@ -406,6 +428,140 @@ func parts_of(it: Dictionary) -> Array:
 	return out
 
 
+# ------------------------------------------------------------------ fittings
+
+const DOOR_EDGE := 0.12 ## how wide an open door looks, of its width shut
+const PLUG_LIFT := 8 ## cells a drain's plug is pulled up
+
+
+## An object's fittings where they are on it, turned left to right with it.
+func _fittings_of(o: Dictionary, flip: bool) -> Array:
+	if not flip:
+		return o.get("fittings", [])
+	return o.get("fittings", []).map(func(f: Dictionary) -> Dictionary:
+		var n := f.duplicate()
+		n.handle.x = o.w - 1 - f.handle.x
+		n.part.position.x = o.w - f.part.end.x
+		n.port.position.x = o.w - f.port.end.x
+		n.hinge = "right" if f.hinge == "left" else "left"
+		return n)
+
+
+## An item's fittings in the world. None if the item puts all of the object on
+## one layer: then it is only a picture (or only solid).
+func _place_fittings(it: Dictionary) -> Array:
+	var o := object_of(it)
+	if it.layer != "" or o.is_empty() or o.kind != "fixture":
+		return []
+	var at := rect_of(it).position
+	var out: Array = []
+	var list := _fittings_of(o, it.flip)
+	for i in list.size():
+		var f := Objects.moved_fitting(list[i], at)
+		if not Objects.fitting_problem(o, f).is_empty():
+			continue
+		f.key = "%d:%d" % [it.uid, i]
+		f.uid = it.uid
+		f.title = title(it)
+		f.index = i
+		out.append(f)
+	return out
+
+
+func pose(f: Dictionary) -> float:
+	return _poses.get(f.key, f.start)
+
+
+## Draws a fitting as far open as `v` (0 shut .. 1 open).
+func set_pose(f: Dictionary, v: float) -> void:
+	if is_equal_approx(pose(f), v):
+		return
+	_poses[f.key] = v
+	_draw_front()
+	version += 1
+
+
+## Everything as the layout has it at the start.
+func reset_poses() -> void:
+	_poses.clear()
+	_draw_front()
+	version += 1
+
+
+## Where the hand takes a fitting: its handle goes along with the moving part.
+func handle_of(f: Dictionary) -> Vector2:
+	var at := Vector2(f.handle) + Vector2(0.5, 0.5)
+	var v := pose(f)
+	match f.kind:
+		"door":
+			var r := _door_rect(f.part, f.hinge, v)
+			at.x = r.position.x + (at.x - f.part.position.x) * r.size.x / f.part.size.x
+		"drain":
+			at.y -= roundi(PLUG_LIFT * v)
+	return at
+
+
+## The cells an ever wider open door still hides, at the side of its hinge.
+static func _door_rect(part: Rect2i, hinge: String, v: float) -> Rect2i:
+	var edge := mini(part.size.x, maxi(3, roundi(part.size.x * DOOR_EDGE)))
+	var w := roundi(lerpf(part.size.x, edge, v))
+	return Rect2i(part.position.x if hinge == "left" else part.end.x - w, part.position.y, w, part.size.y)
+
+
+## A moving part (`mats`, over f.part) as it looks at v: [Rect2i, mats].
+static func _moved_part(f: Dictionary, mats: PackedInt32Array, v: float) -> Array:
+	var part: Rect2i = f.part
+	if v <= 0.0:
+		return [part, mats]
+	var out := PackedInt32Array()
+	match f.kind:
+		"door":
+			var r := _door_rect(part, f.hinge, v)
+			out.resize(r.size.x * r.size.y)
+			for x in r.size.x:
+				var from := int((x + 0.5) * part.size.x / r.size.x)
+				for y in r.size.y:
+					out[y * r.size.x + x] = mats[y * part.size.x + from]
+			return [r, out]
+		"drain":
+			return [Rect2i(part.position - Vector2i(0, roundi(PLUG_LIFT * v)), part.size), mats]
+	# A handle turns about its middle, the way the hand turned it. Every cell
+	# looks up the one it came from, so it keeps to the grid.
+	var n := ceili(Vector2(part.size).length()) | 1
+	var mid := Vector2(part.position) + Vector2(part.size) * 0.5
+	var r := Rect2i(Vector2i(roundi(mid.x - n * 0.5), roundi(mid.y - n * 0.5)), Vector2i(n, n))
+	out.resize(n * n)
+	for y in n:
+		for x in n:
+			var d := (Vector2(r.position) + Vector2(x + 0.5, y + 0.5) - mid).rotated(v * TAU) + Vector2(part.size) * 0.5
+			var c := Vector2i(d.floor())
+			if c.x >= 0 and c.y >= 0 and c.x < part.size.x and c.y < part.size.y:
+				out[y * n + x] = mats[c.y * part.size.x + c.x]
+	return [r, out]
+
+
+## The front layer, with every door and handle where it is now.
+func _draw_front() -> void:
+	front.clear()
+	for it in items:
+		if it.type != "object" or _hidden.has(it.uid):
+			continue
+		var r := rect_of(it)
+		var moving := _place_fittings(it).filter(func(f: Dictionary) -> bool: return f.part.has_area())
+		if moving.is_empty():
+			for p in parts_of(it):
+				if p[0] == "front":
+					front.stamp(r.position.x, r.position.y, r.size.x, r.size.y, p[1])
+			continue
+		var c := cells_of(object_of(it), it.flip)
+		if not c.has("front"):
+			continue
+		front.stamp(r.position.x, r.position.y, r.size.x, r.size.y, c.still)
+		for f in moving:
+			var m := _moved_part(f, c.moving[f.index], pose(f))
+			front.stamp(m[0].position.x, m[0].position.y, m[0].size.x, m[0].size.y, m[1])
+
+
 func layer(n: String) -> CellLayer:
 	return {wall = wall, back = back, main = main, front = front, loose = loose}[n]
 
@@ -416,6 +572,8 @@ func rebuild(hidden: Dictionary = {}) -> void:
 	_ids = _substance_ids()
 	var w := int(room.width)
 	var h := int(room.height)
+	_hidden = hidden.duplicate()
+	fittings = []
 	for l: CellLayer in [wall, back, main, front, rails, loose]:
 		if l.get_width() != w or l.get_height() != h:
 			l.create(w, h)
@@ -434,11 +592,15 @@ func rebuild(hidden: Dictionary = {}) -> void:
 	for it in shown:
 		if it.type == "object":
 			var r := rect_of(it)
+			fittings.append_array(_place_fittings(it))
 			for p in parts_of(it):
+				if p[0] == "front":
+					continue # with the doors, below
 				layer(p[0]).stamp(r.position.x, r.position.y, r.size.x, r.size.y, p[1])
 			var o := object_of(it)
 			if o.get("clamp", false) and o.kind == "fixture" and o.has("back"):
 				rails.stamp(r.position.x, r.position.y, r.size.x, r.size.y, cells_of(o, it.flip).back)
+	_draw_front()
 	version += 1
 	layers_changed.emit()
 

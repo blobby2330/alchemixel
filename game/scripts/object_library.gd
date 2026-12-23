@@ -21,6 +21,19 @@ const KINDS := ["vessel", "chunk", "fixture"]
 const KIND_LAYERS := {vessel = ["clamped", "corked"], chunk = ["clamped"], fixture = ["back", "front"]}
 const EXTRA_LAYERS := ["back", "front", "clamped", "corked"]
 const CLAMP_GRIP := 12 ## cells between a connection point and the object that a clamp still holds (kMaxGrip in sim/src/clamp.cpp)
+## A fixture's fittings: the working parts a player opens, turns and pulls.
+## {kind, handle: Vector2i (where the hand takes it), part: Rect2i (the cells of
+## the front layer that move with it), port: Rect2i (the cells of the
+## simulation a tap fills or a drain empties), hinge ("left" / "right", doors),
+## substance and id (what a tap gives), flow (cells per tick fully open), start
+## (0 shut .. 1 open)}. Positions are cells of the grid.
+const FITTINGS := {
+	door = "A click swings it open or shut. Shut, nothing can be put down behind it.",
+	tap = "Turned by circling the handle. Lets a substance out of its port.",
+	drain = "A click pulls or drops the plug. Swallows the liquid and powder that reach its port.",
+}
+const FITTING_DEFAULTS := {kind = "door", handle = Vector2i.ZERO, part = Rect2i(), port = Rect2i(), hinge = "left",
+	substance = "", id = -1, flow = 2.0, start = 0.0}
 const EMPTY_CHAR := "."
 const INSIDE_CHAR := "~"
 const CHARS := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
@@ -31,7 +44,8 @@ enum Level { OK, WARN, ERROR }
 ## [{name, category, kind, w, h, grid: PackedByteArray, legend: [{substance, id}], path, error}]
 ## plus any of EXTRA_LAYERS (PackedByteArray like grid) it has cells on,
 ## clamp: true if a clamp can hold it (a fixture: if clamps can be fixed to its
-## back layer), and points: Array[Vector2i], the cells a clamp can take it by.
+## back layer), points: Array[Vector2i], the cells a clamp can take it by, and
+## fittings (see FITTINGS).
 var objects: Array = []
 var error := "" ## the last load problem, "" if all is well
 
@@ -105,7 +119,7 @@ func _dir_signature() -> String:
 func parse(text: String, path: String = "") -> Dictionary:
 	var o := {name = path.get_file().get_basename().replace("_", " "), category = path.get_base_dir().get_file(),
 		kind = "chunk", w = 0, h = 0, grid = PackedByteArray(), legend = [],
-		clamp = false, points = [] as Array[Vector2i], path = path, error = ""}
+		clamp = false, points = [] as Array[Vector2i], fittings = [], path = path, error = ""}
 	var parsed := _parser.parse_toml(text)
 	if not parsed.ok:
 		o.error = str(parsed.error)
@@ -120,6 +134,8 @@ func parse(text: String, path: String = "") -> Dictionary:
 	for p in data.get("points", []):
 		if p is Array and p.size() == 2:
 			o.points.append(Vector2i(int(p[0]), int(p[1])))
+	for d in data.get("fitting", []):
+		o.fittings.append(_read_fitting(d))
 	var chars := {}
 	var leg: Dictionary = data.get("legend", {})
 	for ch in leg:
@@ -151,6 +167,41 @@ func parse(text: String, path: String = "") -> Dictionary:
 	for k in layer_rows:
 		o[k] = _parse_rows(o, layer_rows[k], chars)
 	return o
+
+
+func _read_fitting(d: Dictionary) -> Dictionary:
+	var f := FITTING_DEFAULTS.duplicate()
+	for k in f:
+		if not d.has(k):
+			continue
+		var v: Variant = d[k]
+		if f[k] is Vector2i:
+			if v is Array and v.size() == 2:
+				f[k] = Vector2i(int(v[0]), int(v[1]))
+		elif f[k] is Rect2i:
+			if v is Array and v.size() == 4:
+				f[k] = Rect2i(int(v[0]), int(v[1]), maxi(0, int(v[2])), maxi(0, int(v[3])))
+		else:
+			f[k] = type_convert(v, typeof(f[k]))
+	return f
+
+
+func _append_fitting(lines: PackedStringArray, f: Dictionary) -> void:
+	lines.append("")
+	lines.append("[[fitting]]")
+	for k in FITTING_DEFAULTS:
+		var v: Variant = f[k]
+		if k == "id":
+			if not str(f.substance).is_empty():
+				var id := _id_of(str(f.substance))
+				lines.append("id = %d" % (id if id > 0 else int(v)))
+		elif v is Vector2i:
+			lines.append("%s = [%d, %d]" % [k, v.x, v.y])
+		elif v is Rect2i:
+			if v.has_area():
+				lines.append("%s = [%d, %d, %d, %d]" % [k, v.position.x, v.position.y, v.size.x, v.size.y])
+		elif k == "kind" or v != FITTING_DEFAULTS[k]:
+			lines.append("%s = %s" % [k, _q(v) if v is String else String.num(v, 3)])
 
 
 ## One layer's rows as a grid of o.w x o.h legend values.
@@ -238,6 +289,13 @@ func to_toml(o: Dictionary) -> String:
 		if id < 0:
 			id = int(e.get("id", -1))
 		lines.append("%s = { substance = %s, id = %d }" % [char_of[i], _q(str(e.substance)), id])
+	if t.kind == "fixture" and not t.get("fittings", []).is_empty():
+		lines.append("")
+		lines.append("# Its working parts: the handle [column, row], the cells of the front layer that")
+		lines.append("# move with it (part) and those of the simulation it fills or empties (port), as")
+		lines.append("# [column, row, width, height].")
+		for f in t.fittings:
+			_append_fitting(lines, f)
 	return "\n".join(lines) + "\n"
 
 
@@ -376,7 +434,16 @@ static func trimmed(o: Dictionary) -> Dictionary:
 	for p: Vector2i in o.get("points", []):
 		pts.append(p - Vector2i(x0, y0))
 	t.points = pts
+	t.fittings = o.get("fittings", []).map(func(f: Dictionary) -> Dictionary: return moved_fitting(f, Vector2i(-x0, -y0)))
 	return t
+
+
+static func moved_fitting(f: Dictionary, by: Vector2i) -> Dictionary:
+	var n := f.duplicate()
+	n.handle += by
+	n.part.position += by
+	n.port.position += by
+	return n
 
 
 ## The grids and points turned by quarter turns clockwise: {w, h, grid, points,
@@ -467,9 +534,31 @@ func check(o: Dictionary) -> Dictionary:
 	if not clamp_problem.is_empty():
 		r.problems.append(clamp_problem)
 		r.level = maxi(r.level, Level.WARN)
+	for f in o.get("fittings", []):
+		var p := fitting_problem(o, f)
+		if not p.is_empty():
+			r.problems.append(p)
+			r.level = maxi(r.level, Level.WARN)
 	if o.path != "":
 		_checks[o.path] = r
 	return r
+
+
+## What keeps a fitting from working, or "".
+func fitting_problem(o: Dictionary, f: Dictionary) -> String:
+	if not FITTINGS.has(f.kind):
+		return "there is no fitting called %s" % f.kind
+	if f.kind == "door":
+		return "" if f.part.has_area() else "a door needs a moving part: the cells of the front layer that swing"
+	if not f.port.has_area():
+		return "a %s needs a port: the cells it %s" % [f.kind, "fills" if f.kind == "tap" else "empties"]
+	if f.kind == "tap":
+		var res := resolve(f)
+		if res.how == "missing":
+			return "the tap gives nothing: pick a substance" if str(f.substance).is_empty() else "the tap's %s no longer exists" % f.substance
+		if str(Substances.get_value(res.name, "phase")) == "solid":
+			return "%s is a solid: it would block the tap" % res.name
+	return ""
 
 
 func _clamp_problem(o: Dictionary) -> String:

@@ -262,6 +262,49 @@ public:
 	// mask) with `thickness` rows of material m, pushing whatever was there
 	// aside. Returns the cells placed (0 if no such vessel or no mouth).
 	int stopper_vessel(int id, MatId m, int thickness = 3);
+	// ---------------------------------------------------------- lids
+	// Puts a lid of material m on the vessel, in place of the one it has, or
+	// (LidKind::None) takes it off, which lets the pressure out. A valve
+	// starts shut. False if there is no such vessel or no mouth to close, or
+	// nothing to take off.
+	bool set_lid(int id, LidKind kind, MatId m = kEmpty);
+	// How far a valve lid is open, 0..1. While it is, gas (and liquid that
+	// reaches it) goes out through it, driven by the pressure inside and by
+	// its weight, and air comes back in when the pressure inside is lower.
+	// It comes out at VesselInfo's outlet, into the room.
+	void set_valve(int id, float setting);
+
+	// ---------------------------------------------------------- ports
+	// Where the workshop's plumbing meets the simulation: taps, out of which
+	// a substance comes, and drains, which swallow the liquid and powder that
+	// gets to them. Fixed places in the world, not bodies.
+	struct Port {
+		bool drain = false;
+		int x = 0, y = 0, w = 1, h = 1; // the cells it fills or empties (x wraps)
+		MatId mat = kEmpty;             // tap: what comes out
+		float rate = 0;                 // cells per tick (0 = shut)
+	};
+	struct PortInfo {
+		Port port;
+		int moved = 0;      // cells in the last tick
+		int64_t total = 0;  // cells since it was made
+	};
+	// Ports are named by handles (>= 1). clear() removes them all.
+	int add_port(const Port &p);
+	void set_port_rate(int port, float rate);
+	void remove_port(int port) { ports_.erase(port); }
+	bool port_info(int port, PortInfo &out) const;
+
+	// ---------------------------------------------------------- covers
+	// Places something in front of the simulation hides, such as a cabinet
+	// with its doors shut: nothing lifted can be put down there. What is
+	// behind goes on as ever. Replaces the list; clear() empties it.
+	struct Cover {
+		int x = 0, y = 0, w = 0, h = 0; // cells (x wraps)
+	};
+	void set_covers(std::vector<Cover> covers) { covers_ = std::move(covers); }
+	bool covered(int x, int y) const;
+
 	// ---------------------------------------------------------- chunks
 	// Rigid bodies made of substances: a rock, a log, a lump of salt, drawn
 	// or stamped as one piece. They are vessels with a wall pixel per cell,
@@ -423,6 +466,8 @@ private:
 		bool clamped = false;
 		float clamp_lx = 0, clamp_ly = 0; // the connection point, mask coords
 		float clamp_grip = 0;             // walls this near the point hold the clamp
+		VesselLid lid;
+		float valve_flow = 0, valve_acc = 0; // cells through the valve last tick, and the fraction left over
 	};
 
 	// Something lifted out of the grid (lift.cpp).
@@ -539,6 +584,7 @@ private:
 	void raster_live(const Lift &l, const std::vector<int> &ids, std::vector<LiftCell> &out) const;
 	std::vector<int> lift_bodies(const Lift &l) const; // it and its riders, in l.live
 	LiftFit fit_near(const std::vector<LiftCell> &cells, float reach) const;
+	void update_ports(); // fittings.cpp
 	bool lift_cell_blocked(int x, int y, bool wall) const;
 	bool powder_can_go(int x, int y) const;
 	bool drop_powder(const Lift &l);
@@ -584,6 +630,12 @@ private:
 	void update_pressures();
 	void update_pressure(int id, Vessel &v);
 	void pop_stopper(int id, Vessel &v);
+	// Unseals the vessel: the plug that cell `seed` is part of comes out, as
+	// a body thrown clear (fly) or gone (into the hand), and what was under
+	// pressure after it.
+	void open_stopper(int id, uint32_t seed, bool fly);
+	bool lid_cell(const Vessel &v, uint32_t &cell) const; // a cell of its lid, if any is left
+	void run_valve(int id, Vessel &v);
 	void burst_vessel(int id, Vessel &v);
 	void implode_vessel(int id, Vessel &v, float under);
 	void eject_pocket(int id, double ox, double oy, double dx, double dy, double spread, int count, double reach);
@@ -675,9 +727,20 @@ private:
 		AirPuffCause cause;
 	};
 	std::vector<Blow> blows_;
+	struct Gust {
+		float x, y, radius, vx, vy, amount;
+	};
+	std::vector<Gust> gusts_; // push_air, noted the same way
 	float aloft_outside_ = 0.0f; // over- or underpressure of the air around it
 	int giving_way_ = -1;
 	uint64_t aloft_cursor_ = 0; // of its events
+	struct PortState {
+		PortInfo info;
+		float acc = 0; // fraction of a cell still to move
+	};
+	std::map<int, PortState> ports_;
+	int next_port_ = 1;
+	std::vector<Cover> covers_;
 	std::unique_ptr<Physics, PhysicsDeleter> phys_;
 	VesselFeel applied_feel_;          // feel the Box2D world was last set up with
 	std::vector<uint64_t> chunk_activity_tick_; // per chunk: last tick it was awake

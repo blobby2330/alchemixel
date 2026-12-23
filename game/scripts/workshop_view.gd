@@ -171,11 +171,6 @@ func is_layer_visible(n: String) -> bool:
 	return _views[n].visible
 
 
-## True where something in front (a closed door) hides the world cell.
-func front_covers(x: int, y: int) -> bool:
-	return front.visible and Workshop.front.material_at(x, y) != 0
-
-
 ## The layers for the Devkit's GIF recording (see devkit.gd): those behind the
 ## simulation, or those in front of it.
 func capture_layers(in_front: bool) -> Array:

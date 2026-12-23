@@ -308,6 +308,12 @@ Dictionary SimWorld::get_vessel_info(int id) const {
 	d["parent"] = v.parent;
 	d["clamped"] = v.clamped;
 	d["clamp"] = Vector2(v.clamp_x, v.clamp_y);
+	d["lid"] = int(v.lid);
+	d["valve"] = v.valve;
+	d["valve_flow"] = v.valve_flow;
+	d["valve_pos"] = Vector2(v.valve_x, v.valve_y);
+	d["outlet"] = Vector2(v.outlet_x, v.outlet_y);
+	d["outlet_dir"] = Vector2(v.outlet_dx, v.outlet_dy);
 	d["agitation"] = v.agitation;
 	d["swing"] = v.swing;
 	d["fizz"] = v.fizz;
@@ -436,6 +442,9 @@ Dictionary SimWorld::get_lift_info(int lift) const {
 	d["stopper_rating"] = l.stopper_rating;
 	d["stopper_material"] = l.stopper_material;
 	d["wall_rating"] = l.wall_rating;
+	d["lid"] = int(l.lid);
+	d["valve"] = l.valve;
+	d["valve_flow"] = l.valve_flow;
 	return d;
 }
 
@@ -548,6 +557,58 @@ int SimWorld::stopper_vessel(int id, int material, int thickness) {
 	if (!world_ || material < 0) return 0;
 	return world_->stopper_vessel(id, alx::MatId(material), thickness);
 }
+
+bool SimWorld::set_lid(int id, int kind, int material) {
+	if (!world_ || kind < 0 || kind > int(alx::LidKind::Valve) || material < 0) return false;
+	return world_->set_lid(id, alx::LidKind(kind), alx::MatId(material));
+}
+
+void SimWorld::set_valve(int id, float setting) {
+	if (world_) world_->set_valve(id, setting);
+}
+
+int SimWorld::add_port(const Rect2i &rect, int material, float rate) {
+	if (!world_ || material < 0) return 0;
+	alx::World::Port p;
+	p.drain = material == 0;
+	p.x = rect.position.x;
+	p.y = rect.position.y;
+	p.w = rect.size.x;
+	p.h = rect.size.y;
+	p.mat = alx::MatId(material);
+	p.rate = rate;
+	return world_->add_port(p);
+}
+
+void SimWorld::set_port_rate(int port, float rate) {
+	if (world_) world_->set_port_rate(port, rate);
+}
+
+void SimWorld::remove_port(int port) {
+	if (world_) world_->remove_port(port);
+}
+
+Dictionary SimWorld::get_port_info(int port) const {
+	Dictionary d;
+	alx::World::PortInfo i;
+	if (!world_ || !world_->port_info(port, i)) return d;
+	d["rate"] = i.port.rate;
+	d["moved"] = i.moved;
+	d["total"] = i.total;
+	return d;
+}
+
+void SimWorld::set_covers(const Array &rects) {
+	if (!world_) return;
+	std::vector<alx::World::Cover> list;
+	for (int64_t k = 0; k < rects.size(); k++) {
+		const Rect2i r = rects[k];
+		list.push_back({ r.position.x, r.position.y, r.size.x, r.size.y });
+	}
+	world_->set_covers(std::move(list));
+}
+
+bool SimWorld::is_covered(int x, int y) const { return world_ && world_->covered(x, y); }
 
 void SimWorld::blast(float x, float y, float strength, float radius) {
 	if (world_) world_->blast(x, y, strength, radius);
@@ -805,6 +866,14 @@ void SimWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("forget_lift", "lift"), &SimWorld::forget_lift);
 	ClassDB::bind_method(D_METHOD("get_hand"), &SimWorld::get_hand);
 	ClassDB::bind_method(D_METHOD("stopper_vessel", "id", "material", "thickness"), &SimWorld::stopper_vessel, DEFVAL(3));
+	ClassDB::bind_method(D_METHOD("set_lid", "id", "kind", "material"), &SimWorld::set_lid);
+	ClassDB::bind_method(D_METHOD("set_valve", "id", "setting"), &SimWorld::set_valve);
+	ClassDB::bind_method(D_METHOD("add_port", "rect", "material", "rate"), &SimWorld::add_port);
+	ClassDB::bind_method(D_METHOD("set_port_rate", "port", "rate"), &SimWorld::set_port_rate);
+	ClassDB::bind_method(D_METHOD("remove_port", "port"), &SimWorld::remove_port);
+	ClassDB::bind_method(D_METHOD("get_port_info", "port"), &SimWorld::get_port_info);
+	ClassDB::bind_method(D_METHOD("set_covers", "rects"), &SimWorld::set_covers);
+	ClassDB::bind_method(D_METHOD("is_covered", "x", "y"), &SimWorld::is_covered);
 	ClassDB::bind_method(D_METHOD("blast", "x", "y", "strength", "radius"), &SimWorld::blast);
 	ClassDB::bind_method(D_METHOD("add_chunk", "cells", "vx", "vy"), &SimWorld::add_chunk, DEFVAL(0.0f), DEFVAL(0.0f));
 	ClassDB::bind_method(D_METHOD("loosen", "x", "y", "max_cells"), &SimWorld::loosen, DEFVAL(4096));
