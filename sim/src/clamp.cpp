@@ -56,6 +56,36 @@ void scan_art(const BodyArt &art, const VesselShape &s, double px, double py, do
 		}
 }
 
+// The handle of a valve lid: a short stem out of the mouth with a bar on it,
+// across when shut and in line with it when open.
+BodyArt valve_art(const VesselLid &lid, MatId m) {
+	constexpr int kSize = 13, kMid = 6;
+	const float hx = lid.x + lid.nx * kValveStem, hy = lid.y + lid.ny * kValveStem;
+	BodyArt art;
+	art.x = int(std::floor(hx)) - kMid;
+	art.y = int(std::floor(hy)) - kMid;
+	art.w = art.h = kSize;
+	art.mat.assign(size_t(kSize * kSize), kEmpty);
+	auto line = [&](float x0, float y0, float dx, float dy, float from, float to) {
+		for (float t = from; t <= to; t += 0.25f) {
+			const int x = int(std::floor(x0 + dx * t)) - art.x, y = int(std::floor(y0 + dy * t)) - art.y;
+			if (x >= 0 && y >= 0 && x < kSize && y < kSize) art.mat[size_t(y * kSize + x)] = m;
+		}
+	};
+	line(hx, hy, -lid.nx, -lid.ny, 0.0f, kValveStem - 0.25f);
+	const float a = lid.setting * 1.5707963f;
+	const float bx = -lid.ny * std::cos(a) + lid.nx * std::sin(a), by = lid.nx * std::cos(a) + lid.ny * std::sin(a);
+	line(hx, hy, bx, by, -3.0f, 3.0f);
+	return art;
+}
+
+// What a vessel's lid is made of now.
+MatId lid_material(const VesselShape &s, const VesselLid &lid) {
+	for (uint32_t p : lid.px)
+		if (s.is_fused(p) && !s.mat.empty()) return s.mat[p];
+	return kEmpty;
+}
+
 } // namespace
 
 // ------------------------------------------------------------------ holding
@@ -130,7 +160,7 @@ bool World::clamp_grips(const Vessel &v) const {
 
 void World::draw_body_art(int x0, int y0, int w, int h, uint8_t *out) const {
 	for (const Vessel &v : vessels_) {
-		if (!v.alive || !v.shape.extras) continue;
+		if (!v.alive || (!v.shape.extras && v.lid.kind != LidKind::Valve)) continue;
 		const Pose &p = v.stamped ? v.stamped_pose : v.pose;
 		auto put = [&](int x, int y, MatId m, uint8_t seed) {
 			if (y < y0 || y >= y0 + h || y < 0 || y >= h_ || m >= mats_.size() || !mats_[m].present) return;
@@ -145,6 +175,11 @@ void World::draw_body_art(int x0, int y0, int w, int h, uint8_t *out) const {
 				c[3] = uint8_t(t);
 			}
 		};
+		if (v.lid.kind == LidKind::Valve) {
+			const MatId m = lid_material(v.shape, v.lid);
+			if (m != kEmpty) scan_art(valve_art(v.lid, m), v.shape, p.x, p.y, p.a, put);
+		}
+		if (!v.shape.extras) continue;
 		if (v.sealed && v.stopper_mat != kEmpty) scan_art(v.shape.extras->corked, v.shape, p.x, p.y, p.a, put);
 		if (v.clamped) scan_art(v.shape.extras->clamped, v.shape, p.x, p.y, p.a, put);
 	}
@@ -153,10 +188,11 @@ void World::draw_body_art(int x0, int y0, int w, int h, uint8_t *out) const {
 void World::lift_art(int lift, std::vector<LiftCell> &out) const {
 	out.clear();
 	const auto it = lifts_.find(lift);
-	if (it == lifts_.end() || !it->second.body.shape.extras || !it->second.body.corked) return;
+	if (it == lifts_.end()) return;
+	const StowedBody &b = it->second.body;
 	const VesselShape &s = it->second.body.shape;
 	const Pose &p = it->second.pose;
-	scan_art(s.extras->corked, s, p.x, p.y, p.a, [&](int x, int y, MatId m, uint8_t seed) {
+	auto put = [&](int x, int y, MatId m, uint8_t seed) {
 		if (m >= mats_.size() || !mats_[m].present) return;
 		LiftCell c;
 		c.x = x;
@@ -164,7 +200,12 @@ void World::lift_art(int lift, std::vector<LiftCell> &out) const {
 		c.mat = m;
 		c.seed = seed;
 		out.push_back(c);
-	});
+	};
+	if (b.lid.kind == LidKind::Valve) {
+		const MatId m = lid_material(s, b.lid);
+		if (m != kEmpty) scan_art(valve_art(b.lid, m), s, p.x, p.y, p.a, put);
+	}
+	if (s.extras && b.corked) scan_art(s.extras->corked, s, p.x, p.y, p.a, put);
 }
 
 } // namespace alx

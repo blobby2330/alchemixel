@@ -38,6 +38,10 @@ const HotbarScript := preload("res://scripts/hotbar.gd")
 const WorkshopView := preload("res://scripts/workshop_view.gd")
 const LiftViewScript := preload("res://scripts/lift_view.gd")
 const CarefulHandScript := preload("res://scripts/careful_hand.gd")
+const FittingsScript := preload("res://scripts/fittings.gd")
+const LidMenuScript := preload("res://scripts/lid_menu.gd")
+## What the lid menu's lids are made of, by LidKind.
+const LID_SUBSTANCES := ["", "cork", "stone", "iron"]
 
 ## The tower ring's size, from the workshop's layout (Workshop.room). Set only
 ## when the world is made.
@@ -90,6 +94,8 @@ var lift_drop := Vector2.INF ## where the lifted thing was let go, while it gets
 var clamps := {} ## body id -> {rect, cell} for bodies clamped to a stand (see Workshop.rail_near)
 var clamp_ghost := {} ## the same plus {point} where letting go would clamp what the hand holds, or {}
 var lift_view: LiftViewScript
+var fittings := FittingsScript.new() ## doors, taps, drains and valves
+var lid_menu: LidMenuScript
 var hand := CarefulHandScript.new()
 var _lift_shown := {} ## the lifted thing as last drawn (SimWorld.get_lift_view)
 var _rec_lift_view: LiftViewScript ## its copy in the GIF recorder's viewport
@@ -281,10 +287,14 @@ func _build_ui() -> void:
 		+ "Hotbar (top): 1-8 stow the held body or the one under the mouse (or drop it on a slot); 1-8 or a click on a slot takes it out into the hand, click to set it down\n" \
 		+ "Palette: click an object, click to place (Q/E turn, wheel next, Esc stop)   Shift+1-9 place at mouse   P fold palette   Ctrl+E open the body under the mouse in the editor\n" \
 		+ "Stands: bring a flask's neck near a rod and let go to clamp it (Ctrl: do not); grab it to take it off\n" \
-		+ "B draw a chunk (release LMB drops it; Ctrl keeps adding)   L loosen a solid   C cork (Shift+C stone stopper)   Del remove body\n" \
+		+ "Fittings: click a door or a drain's plug; hold a tap or valve and circle it to turn (farther out is finer; wheel nudges, click shuts)   C lid menu: cork, stopper, valve, take off\n" \
+		+ "B draw a chunk (release LMB drops it; Ctrl keeps adding)   L loosen a solid   Del remove body\n" \
 		+ "[bellows] tool: press LMB at the nozzle and drag to aim and blow, RMB a puff of pressure   O cycles overlays (temperature, chunks, air)\n" \
 		+ "A/D/W/S pan   Space pause   . step   O overlay   R reload vessels.toml   X reset   V doors on/off   F2 substances   F3 objects   F4 workshop   F9 record GIF"
 	add_child(help_label)
+	lid_menu = LidMenuScript.new() # over everything
+	lid_menu.chosen.connect(_put_lid)
+	add_child(lid_menu)
 
 
 func _tool_button(parent: Control, text: String, tip: String, cb: Callable) -> Button:
@@ -427,6 +437,14 @@ func spawn_object(o: Dictionary, x: float, y: float, turns: int = 0) -> int:
 	return id
 
 
+## Places an object by hand: not behind a shut door.
+func _place_object(o: Dictionary, at: Vector2, turns: int = 0) -> void:
+	if fittings.covers(Vector2i(at.floor())):
+		chunk_note = "the door is shut: open it to put something in"
+	else:
+		spawn_object(o, at.x, at.y, turns)
+
+
 func _fill_material_list() -> void:
 	var keep := current_tool
 	mat_list.clear()
@@ -498,6 +516,7 @@ func _follow_workshop() -> void:
 		workshop_loose[it.uid] = true
 		var r := Workshop.rect_of(it)
 		spawn_object(Workshop.object_of(it), r.position.x + r.size.x * 0.5, r.position.y + r.size.y * 0.5)
+	fittings.sync(sim)
 	chunk_note = ""
 
 
@@ -537,6 +556,11 @@ func look_at_x(x: float) -> void:
 func _process(delta: float) -> void:
 	_handle_pan(delta)
 	hand.update(get_viewport(), Input.is_key_pressed(KEY_SHIFT) and _hand_full(), _careful_scale())
+	if lid_menu.visible and sim.get_vessel_info(lid_menu.vessel).is_empty():
+		lid_menu.close()
+	if not fittings.turning.is_empty() and not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		fittings.release() # let go outside the window
+	fittings.update(delta, _mouse_world(), _hand_free(), _careful_scale() if Input.is_key_pressed(KEY_SHIFT) else 1.0)
 	_handle_vessel(delta)
 	_update_clamps()
 	_handle_bellows()
@@ -692,6 +716,12 @@ func _hand_full() -> bool:
 	return held_vessel >= 0 or lifted > 0
 
 
+## The hand could take a door's knob or a tap.
+func _hand_free() -> bool:
+	return not _hand_full() and not lid_menu.visible and chunk_mode == CHUNK_OFF and not brush.is_stroking() \
+		and not bellows_on and _mouse_in_view() and not _mouse_over_ui()
+
+
 ## Where the hand is in the world: the mouse, or behind it with the careful key.
 func _hand_world() -> Vector2:
 	return (hand.pos - view_origin) / float(pixel_scale) + Vector2(cam_x, cam_y)
@@ -726,6 +756,9 @@ func _turn_held(delta: float) -> void:
 
 func _handle_vessel(delta: float) -> void:
 	hover_vessel = -1
+	if lid_menu.visible: # everything waits for the choice
+		hover_vessel = lid_menu.vessel
+		return
 	if lifted > 0:
 		if not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and not held_sticky:
 			var slot := hotbar.slot_at(hand.pos) if hotbar.visible else -1
@@ -771,7 +804,8 @@ func _handle_vessel(delta: float) -> void:
 			return
 	if _mouse_in_view() and not _mouse_over_ui():
 		var c := _mouse_cell()
-		hover_vessel = sim.vessel_at(c.x, c.y)
+		if fittings.hover.is_empty() and fittings.turning.is_empty() and not fittings.covers(c):
+			hover_vessel = sim.vessel_at(c.x, c.y)
 
 
 ## The hotbar slot for a key (1 to 8 on the number row or the keypad), or -1.
@@ -992,7 +1026,8 @@ func _put_down() -> int:
 	var r := sim.lower_lift(lifted)
 	if not r.ok:
 		held_sticky = true
-		chunk_note = "no room for the %s there: click where it is not red" % lifted_name
+		chunk_note = "the door is shut: click it to open it" if fittings.covers(Vector2i(_hand_world().floor())) \
+			else "no room for the %s there: click where it is not red" % lifted_name
 		return -1
 	lifted = 0
 	held_sticky = false
@@ -1045,8 +1080,8 @@ func _take_from_slot(slot: int) -> void:
 		if hotbar.slot_at(get_viewport().get_mouse_position()) >= 0:
 			m.x = cam_x + (get_viewport().get_mouse_position().x - view_origin.x) / float(pixel_scale)
 	var name := hotbar.slot_name(slot)
-	var id := hotbar.take(slot, m.x, m.y)
-	if id < 0: # no room among the things there: hold it in front of them
+	var id := -1 if fittings.covers(Vector2i(m.floor())) else hotbar.take(slot, m.x, m.y)
+	if id < 0: # no room among the things there, or a shut door: hold it in front of them
 		_carry(sim.lift_stowed(hotbar.pull_token(slot), m.x, m.y), name, 0.0)
 		held_sticky = true
 		return
@@ -1103,9 +1138,9 @@ func _mouse_in_view() -> bool:
 func _handle_painting() -> void:
 	var lmb := Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
 	var rmb := Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
-	if _hand_full() or grab_stroke or chunk_mode == CHUNK_STAMP:
+	if _hand_full() or grab_stroke or chunk_mode == CHUNK_STAMP or lid_menu.visible:
 		lmb = false
-	if _hand_full():
+	if _hand_full() or lid_menu.visible:
 		rmb = false # RMB drag tilts what the hand holds
 	if current_tool in [TOOL_BELLOWS, TOOL_HAND] and chunk_mode == CHUNK_OFF:
 		brush.end()
@@ -1151,9 +1186,15 @@ func _mouse_over_ui() -> bool:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if lid_menu.visible and _lid_menu_input(event):
+		return
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		if event.pressed:
-			if held_sticky:
+			if lifted > 0 and held_sticky and fittings.open_door(_mouse_world()):
+				pass # with something in the other hand
+			elif _hand_free() and fittings.press(_mouse_world()):
+				grab_stroke = true
+			elif held_sticky:
 				# A body carried from the hotbar: this press takes it in the
 				# hand properly, so letting go sets it down (or throws it).
 				held_sticky = false
@@ -1164,6 +1205,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				grab_stroke = _try_grab()
 		else:
 			grab_stroke = false
+			fittings.release()
 			if chunk_mode == CHUNK_DRAW and not event.ctrl_pressed:
 				_commit_ghost()
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT \
@@ -1179,6 +1221,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
 			if chunk_mode == CHUNK_STAMP:
 				_cycle_stamp(-1)
+			elif fittings.nudge(0.01 if event.shift_pressed else 0.05):
+				pass
 			elif _hand_full():
 				held_angle += deg_to_rad(TILT_WHEEL_STEP) * _hand_pace()
 			else:
@@ -1186,6 +1230,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			if chunk_mode == CHUNK_STAMP:
 				_cycle_stamp(1)
+			elif fittings.nudge(-0.01 if event.shift_pressed else -0.05):
+				pass
 			elif _hand_full():
 				held_angle -= deg_to_rad(TILT_WHEEL_STEP) * _hand_pace()
 			else:
@@ -1244,14 +1290,13 @@ func _unhandled_input(event: InputEvent) -> void:
 				body_names.clear()
 				ghost.clear()
 				sim.clear()
+				fittings.reset()
 				_build_workbench()
 			KEY_V:
 				layers.front.visible = not layers.front.visible
+				fittings.set_doors_on(layers.front.visible)
 			KEY_C:
-				if hover_vessel >= 0:
-					var stopper := sim.find_material("stone" if event.shift_pressed else "cork")
-					if stopper > 0:
-						sim.stopper_vessel(hover_vessel, stopper, 3)
+				_open_lid_menu()
 			KEY_DELETE, KEY_BACKSPACE:
 				if lifted > 0:
 					sim.forget_lift(lifted)
@@ -1267,12 +1312,64 @@ func _unhandled_input(event: InputEvent) -> void:
 				var k: int = event.physical_keycode
 				if event.shift_pressed and not _hand_full(): # Shift is the careful key while holding
 					if k >= KEY_1 and k <= KEY_9 and _mouse_in_view() and k - KEY_1 < palette_objects.size():
-						var m := _mouse_world()
-						spawn_object(palette_objects[k - KEY_1], m.x, m.y)
+						_place_object(palette_objects[k - KEY_1], _mouse_world())
 				else:
 					var slot := _hotbar_key(k)
 					if slot >= 0:
 						_on_hotbar_key(slot)
+
+
+# ------------------------------------------------------------------ lids
+
+## C over a vessel (or with one in the hand): the menu of lids.
+func _open_lid_menu() -> void:
+	if lifted > 0:
+		chunk_note = "lower it first (F) to put a lid on"
+		return
+	var v := sim.get_vessel_info(hover_vessel)
+	if v.is_empty():
+		chunk_note = "C: point at a vessel to put a lid on it"
+		return
+	var colors := LidMenuScript.CHOICES.map(func(c: Array) -> Color:
+		return _mat_color(sim.find_material(LID_SUBSTANCES[c[0] if c[0] > 0 else maxi(1, int(v.lid))])))
+	var lid := int(v.lid)
+	if lid == 0 and v.sealed and int(v.stopper_material) > 0:
+		lid = 1 # corked with the brush: it comes off the same way
+	fittings.release()
+	lid_menu.open(hover_vessel, lid, get_viewport().get_mouse_position(), colors)
+	chunk_note = ""
+
+
+## While the menu is open: letting go of the key or a click takes the choice
+## under the mouse. True if the event was for the menu.
+func _lid_menu_input(event: InputEvent) -> bool:
+	if event is InputEventKey and event.physical_keycode == KEY_C and not event.echo:
+		if not event.pressed:
+			lid_menu.pick() # still in the middle: it stays open for a click
+		else:
+			lid_menu.close()
+		return true
+	if event is InputEventKey and event.physical_keycode == KEY_ESCAPE:
+		lid_menu.close()
+		return true
+	if event is InputEventMouseButton and event.pressed:
+		if event.button_index == MOUSE_BUTTON_LEFT:
+			grab_stroke = true # the click is spent
+			if not lid_menu.pick():
+				lid_menu.close()
+		return true
+	return false
+
+
+func _put_lid(id: int, kind: int) -> void:
+	var v := sim.get_vessel_info(id)
+	if v.is_empty() or (kind == int(v.lid) and kind != 0):
+		return
+	var m := 0 if kind == 0 else sim.find_material(LID_SUBSTANCES[kind])
+	if m < 0:
+		chunk_note = "lids need the substance %s" % LID_SUBSTANCES[kind]
+	elif not sim.set_lid(id, kind, m):
+		chunk_note = "it has no lid" if kind == 0 else "there is no mouth to put a lid on"
 
 
 ## Middle click: take the substance under the mouse into the brush and open
@@ -1314,6 +1411,8 @@ func _update_labels() -> void:
 				("   fizz %.0f" % v.fizz) if float(v.fizz) > 0.5 else ""]) if v.held else ""])
 			if v.sealed:
 				lines.append("sealed: %.2f atm inside, %.2f outside   %s" % [v.pressure, v.outside_pressure, _limits_text(v)])
+			if int(v.lid) == FittingsScript.VALVE_LID:
+				lines.append("valve %d%% open   %.1f cells per tick" % [roundi(float(v.valve) * 100.0), v.valve_flow])
 	if lifted > 0:
 		var l := sim.get_lift_info(lifted)
 		if not l.is_empty():
@@ -1392,7 +1491,7 @@ func _poll_events(delta: float) -> void:
 func _draw_pressure_gauges() -> void:
 	for id in sim.get_vessel_ids():
 		var v := sim.get_vessel_info(id)
-		if v.is_empty() or not v.sealed:
+		if v.is_empty() or not v.sealed or fittings.covers(Vector2i(int(v.x), int(v.y))):
 			continue
 		var limit := INF
 		if float(v.stopper_rating) > 0.0:
@@ -1400,7 +1499,7 @@ func _draw_pressure_gauges() -> void:
 		if float(v.wall_rating) > 0.0:
 			limit = minf(limit, float(v.wall_rating))
 		var frac := 0.0 if limit == INF else clampf((float(v.pressure) - float(v.outside_pressure)) / limit, 0.0, 1.0)
-		var top := Vector2(_near_view(float(v.x)), float(v.y) - maxf(float(v.w), float(v.h)) * 0.5 - 4.0)
+		var top := Vector2(_near_view(float(v.x)), float(v.y) - maxf(float(v.w), float(v.h)) * 0.5 - (12.0 if int(v.lid) == FittingsScript.VALVE_LID else 4.0))
 		var p := view_origin + (top - Vector2(cam_x, cam_y)) * pixel_scale
 		var size := Vector2(12, 2) * pixel_scale
 		var rect := Rect2(p - Vector2(size.x * 0.5, 0), size)
@@ -1412,6 +1511,11 @@ func _draw_pressure_gauges() -> void:
 		overlay_layer.draw_rect(rect, Color(1, 1, 1, 0.5), false, 1.0)
 
 
+## World cells (x may be wrapped) -> pixels.
+func _to_screen(p: Vector2) -> Vector2:
+	return view_origin + (Vector2(_near_view(p.x), p.y) - Vector2(cam_x, cam_y)) * pixel_scale
+
+
 ## Picks the copy of a wrapped world x that is nearest the view.
 func _near_view(x: float) -> float:
 	var mid := cam_x + VIEW_W * 0.5
@@ -1421,6 +1525,7 @@ func _near_view(x: float) -> float:
 func _draw_overlay() -> void:
 	_draw_pressure_gauges()
 	_draw_chunk_ghosts()
+	fittings.draw(overlay_layer, _to_screen, get_viewport().get_mouse_position())
 	_draw_clamp_hint()
 	for f in flashes:
 		var k: float = f.age / 0.35
@@ -1463,7 +1568,7 @@ func _draw_overlay() -> void:
 		if hover_vessel < 0 or not grains.is_empty():
 			overlay_layer.draw_arc(get_viewport().get_mouse_position(), _grab_diameter() * 0.5 * pixel_scale, 0, TAU, 32, Color(1, 1, 1, 0.6), 1.0)
 	# Brush outline, and the row or column a Shift stroke is locked to.
-	if not hand_tool and chunk_mode != CHUNK_STAMP and not _hand_full() and (hover_vessel < 0 or chunk_mode == CHUNK_DRAW) and _mouse_in_view():
+	if not hand_tool and chunk_mode != CHUNK_STAMP and not _hand_full() and fittings.hover.is_empty() and fittings.turning.is_empty() and (hover_vessel < 0 or chunk_mode == CHUNK_DRAW) and _mouse_in_view():
 		var lock := Input.is_key_pressed(KEY_SHIFT)
 		var c := brush.constrain(_mouse_cell(), lock) if brush.is_stroking() else _mouse_cell()
 		var cam := Vector2(cam_x, cam_y)
@@ -1606,8 +1711,7 @@ func _place_stamp() -> void:
 	var o := _selected_object()
 	if o.is_empty():
 		return
-	var m := _mouse_cell()
-	spawn_object(o, m.x + 0.5, m.y + 0.5, stamp_turns)
+	_place_object(o, Vector2(_mouse_cell()) + Vector2(0.5, 0.5), stamp_turns)
 
 
 func _loosen_at_mouse() -> void:

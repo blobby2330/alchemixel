@@ -232,6 +232,8 @@ void World::clear() {
 	for (Vessel &v : vessels_) physics_destroy_body(v);
 	vessels_.clear();
 	lifts_.clear();
+	ports_.clear();
+	covers_.clear();
 	physics_clear_terrain();
 	{
 		std::lock_guard<std::mutex> lock(loss_mu_);
@@ -294,6 +296,7 @@ void World::step() {
 	auto tv = Clock::now();
 	update_vessels();
 	update_lifts();
+	update_ports();
 	stats_.vessel_ms = ms_since(tv);
 
 	// The open air (single pass over its awake chunks): explosions from the

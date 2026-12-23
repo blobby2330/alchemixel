@@ -89,9 +89,15 @@ object = "furniture/workbench"
 
 [[object]]
 x = 72
-name = "basin"
+name = "sink"
 up = 52
-object = "furniture/stone_basin"
+object = "furniture/sink"
+
+[[object]]
+x = 80
+name = "faucet"
+up = 94
+object = "furniture/faucet"
 
 [[object]]
 x = 430

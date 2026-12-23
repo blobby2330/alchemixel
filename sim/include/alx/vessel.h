@@ -89,6 +89,27 @@ struct VesselShape {
 	bool finish(bool auto_inside);
 };
 
+// What closes a vessel's mouth (World::set_lid).
+enum class LidKind : uint8_t {
+	None = 0,
+	Cork = 1,    // pops when the pressure gets too high
+	Stopper = 2, // holds until the vessel itself breaks
+	Valve = 3,   // a stopper with a valve in it: lets gas and liquid through as far as it is open
+};
+
+// The lid on a vessel. The plug itself is a fused solid in the vessel's neck,
+// so it burns, melts and pops as any stopper does; this says what it is for.
+struct VesselLid {
+	LidKind kind = LidKind::None;
+	std::vector<uint32_t> px; // the mask pixels the plug was put in
+	// Where the mouth lets out, in mask coordinates, and which way (unit).
+	float x = 0, y = 0, nx = 0, ny = -1;
+	float setting = 0; // valve: 0 shut .. 1 fully open
+	float vented = 0;  // air let out through the valve that has not come back, in cells of air
+};
+// The valve's handle sits this many cells out from the mouth.
+constexpr float kValveStem = 3.0f;
+
 // Feel tuning, all per sim tick (60 ticks per second) and in cells.
 // Loaded from game/data/vessels.toml.
 struct VesselFeel {
@@ -243,6 +264,13 @@ struct VesselInfo {
 	// Clamp (World::clamp_vessel).
 	bool clamped = false;
 	float clamp_x = 0, clamp_y = 0; // world position of the connection point the clamp holds
+	// Lid (World::set_lid). The rest is for valves: where a line would go on.
+	LidKind lid = LidKind::None;
+	float valve = 0;                 // 0 shut .. 1 open
+	float valve_flow = 0;            // cells that went through it in the last tick (out +, air in -)
+	float valve_x = 0, valve_y = 0;  // world position of the handle
+	float outlet_x = 0, outlet_y = 0;   // ... of the mouth's outer edge
+	float outlet_dx = 0, outlet_dy = 0; // which way it points (unit)
 	// Hand.
 	float agitation = 0;    // how hard it is being shaken (0 still, ~1 brisk, up to 4)
 	float swing = 0;        // radians the hand's jerks swing it off the target angle
@@ -270,6 +298,7 @@ struct StowedBody {
 	float max_impact = 0;
 	float fizz = 0;               // gas shaken loose in it (sealed vessels)
 	bool corked = false;          // a stopper closed it (for its corked art)
+	VesselLid lid;
 	std::vector<StowedCell> contents;
 };
 

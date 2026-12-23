@@ -245,6 +245,7 @@ bool World::lift_raster(int lift, std::vector<LiftCell> &out) const {
 
 bool World::lift_cell_blocked(int x, int y, bool wall) const {
 	if (y < 0 || y >= h_) return wall;
+	if (covered(x, y)) return true; // behind a shut door
 	const size_t i = idx(wrap_x(x), y);
 	if (owner_[i] != 0) return true;
 	if (region_[i] != 0 && vessels_[size_t(region_[i] - 1)].sealed) return true;

@@ -306,6 +306,7 @@ const char *sim_event_type_name(SimEventType t) {
 		case SimEventType::VesselImplode: return "vessel_implode";
 		case SimEventType::Grind: return "grind";
 		case SimEventType::Squeeze: return "squeeze";
+		case SimEventType::Lid: return "lid";
 		default: return "none";
 	}
 }
@@ -649,6 +650,7 @@ bool World::stow_vessel(int id, StowedBody &out) {
 	out.max_impact = v.max_impact;
 	out.fizz = v.fizz;
 	out.corked = v.sealed && v.stopper_mat != kEmpty;
+	out.lid = v.lid;
 	remove_vessel(id);
 	return true;
 }
@@ -712,7 +714,8 @@ int World::unstow_at(const StowedBody &b, Pose p, bool exact) {
 	v.contents = n;
 	compute_vessel_loads(id, v);
 	physics_set_mass(v);
-	if (b.fizz > 0.0f) { // still under pressure if it was shaken: measure it before the fizz settles
+	v.lid = b.lid;
+	if (b.fizz > 0.0f || b.lid.vented != 0.0f) { // still under pressure if it was shaken: measure it before the fizz settles
 		v.fizz = b.fizz;
 		update_pressure(id, v);
 	}
@@ -761,6 +764,20 @@ bool World::vessel_info(int id, VesselInfo &out) const {
 		vessel_local_to_world(v.shape, v.pose.x, v.pose.y, v.pose.a, v.clamp_lx, v.clamp_ly, gx, gy);
 		out.clamp_x = float(gx);
 		out.clamp_y = float(gy);
+	}
+	out.lid = v.lid.kind;
+	if (v.lid.kind == LidKind::Valve) {
+		out.valve = v.lid.setting;
+		out.valve_flow = v.valve_flow;
+		const VesselLid &l = v.lid;
+		vessel_local_to_world(v.shape, v.pose.x, v.pose.y, v.pose.a, l.x, l.y, gx, gy);
+		out.outlet_x = float(gx);
+		out.outlet_y = float(gy);
+		const double ca = std::cos(v.pose.a), sa = std::sin(v.pose.a);
+		out.outlet_dx = float(ca * l.nx - sa * l.ny);
+		out.outlet_dy = float(sa * l.nx + ca * l.ny);
+		out.valve_x = out.outlet_x + kValveStem * out.outlet_dx;
+		out.valve_y = out.outlet_y + kValveStem * out.outlet_dy;
 	}
 	out.pocket = int(v.pocket.size());
 	out.stopper_rating = v.stopper_rating;

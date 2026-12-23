@@ -84,7 +84,10 @@ game (not the editor) and build again.
 | P | Fold the palette away |
 | Ctrl+E | Open the body under the mouse (or the chunk being drawn with B) in the object editor as a new object |
 | Delete | Remove the body under the mouse (a vessel's contents spill) |
-| C / Shift+C | Cork the vessel under the mouse / stopper it with stone (only the glass can give) |
+| Click a cabinet door | Open it; click its knob to shut it. A shut door hides what is behind it: nothing can be grabbed there or put down there. It also opens while you hold something lifted |
+| Hold a tap or a valve and circle it | Turn it, like a real wheel: against the clock opens, one full turn is fully open. Farther from the knob is finer, Shift finer still, and the wheel nudges it. A plain click shuts it, or opens it again as far as it was |
+| Click the plug's ring in the sink | Pull or drop the plug. The drain swallows liquids and powders for good |
+| C over a vessel | Lid menu: cork (pops when the pressure gets too high), stopper (stays until the vessel itself gives), valve (a stopper you can open by turning), take off. Hold C, move towards one and let go, or tap C and click |
 | B | Draw a chunk: the brush paints a ghost with the selected solid or powder (switch substances mid-way to mix them, right mouse erases ghost cells); releasing the left mouse drops it as one rigid body. Hold Ctrl to keep adding over several strokes, then Enter |
 | L | Loosen: the solid under the mouse and all of the same substance touching it becomes a rigid body and falls |
 | Esc | Leave chunk drawing or placing |
@@ -102,9 +105,9 @@ game (not the editor) and build again.
 | O | Cycle overlay: none, temperature, chunk activity, air (pressure tint: red over, blue under; arrows for wind; hatched where air cannot flow) |
 | [bellows] tool | Press the left mouse where the nozzle goes and drag to aim it and set how hard it blows; right mouse lets off a puff of pressure |
 | R | Reload vessels.toml (substances and objects reload by themselves) |
-| V | Show or hide the front layer (cabinet doors) |
+| V | Show or hide the front layer (cabinet doors); while it is hidden you can reach behind the doors |
 | F1 / F2 / F3 / F4 | Switch between the sandbox, the substance designer, the object editor and the workshop editor |
-| X | Reset the world to the workshop's layout |
+| X | Reset the world to the workshop's layout (doors and taps go back too) |
 
 ## Making objects
 
@@ -132,9 +135,28 @@ a stopper closes it; the stopper underneath stays real and can still pop. On a
 fixture, **Clamps can be fixed to it** makes its Back layer hold clamps, like the
 retort stand's rod.
 
+Fixtures can have **fittings**, the parts the player works by hand. Add a door, a
+tap or a drain in the inspector, then place it with the Fittings tool (C): click
+its handle, and drag boxes around its moving part (on the Front layer) and, for
+a tap or a drain, its port (the cells it fills or empties). A door swings to its
+hinge, a tap's part turns with it and a drain's part lifts out. A tap gives any
+liquid, powder or gas; its flow is in cells per tick when fully open. In the file
+each is a `[[fitting]]` table:
+
+```toml
+[[fitting]]
+kind = "tap"
+handle = [8, 48]          # column, row
+part = [3, 43, 11, 11]    # column, row, width, height
+port = [35, 29, 3, 1]
+substance = "water"
+id = 9
+flow = 3.0
+```
+
 | Input | Action |
 | --- | --- |
-| Left / right mouse | Paint / erase with the tool: Brush (B), Line (L), Rect (R), Fill (F) or, on objects that can be clamped, Points (C) |
+| Left / right mouse | Paint / erase with the tool: Brush (B), Line (L), Rect (R), Fill (F) or, on objects that can be clamped, Points (C); on fixtures, Fittings (C) |
 | Shift | Brush: stay on one row or column. Line: snap to 0, 45 or 90 degrees. Rect: square |
 | Ctrl | Rect: outline only |
 | Mouse wheel / Ctrl+wheel | Brush size / zoom at the mouse |
@@ -354,7 +376,7 @@ slosh. Tune it all in the `[feel]` section of `vessels.toml`.
 ### Pressure
 
 A vessel is sealed when part of its inside can only reach the outside air
-through solids: a cork in its neck (C in the sandbox), a stone stopper, or a
+through solids: a cork in its neck, a stopper or a shut valve (C in the sandbox), or a
 closed shape. The sealed part's pressure is its gas over its room: an air cell
 counts 1 and a gas cell its `gas_expansion` (steam 10), each times its
 absolute temperature over the room's. So heating a corked vial raises its
@@ -365,6 +387,12 @@ body and the contents spray after it; if the walls are weaker (glass 3 atm,
 less when hot) the vessel bursts, and its `shatter_into` (glass shards) flies
 out. A sandbox gauge over each sealed vessel shows how close it is. The
 Pressure bench scenario shows all three cases side by side.
+
+A valve lets gas, liquid and air through by the difference in pressure and by
+gravity, up to what its setting allows, so an open one can save a vessel that
+would have burst. `get_vessel_info` gives its setting (`valve`), what goes through
+it (`valve_flow`) and where it comes out (`outlet`, `outlet_dir`), which is where
+fluid and gas lines will connect.
 
 ### Air
 

@@ -10,6 +10,7 @@
 #include <godot_cpp/variant/packed_byte_array.hpp>
 #include <godot_cpp/variant/packed_string_array.hpp>
 #include <godot_cpp/variant/packed_int32_array.hpp>
+#include <godot_cpp/variant/rect2i.hpp>
 #include <godot_cpp/variant/packed_vector2_array.hpp>
 #include <godot_cpp/variant/array.hpp>
 
@@ -136,6 +137,25 @@ public:
 	// Plugs the vessel's mouth with `thickness` rows of material (a cork).
 	// Returns the cells placed.
 	int stopper_vessel(int id, int material, int thickness);
+	// ---- fittings (see the notes on lids, ports and covers in world.h)
+	// Puts a lid on the vessel in place of the one it has: kind 1 cork, 2
+	// stopper, 3 valve; 0 takes it off. False if that cannot be done.
+	// get_vessel_info has lid and, for a valve, valve (0..1), valve_flow,
+	// valve_pos (its handle), outlet and outlet_dir.
+	bool set_lid(int id, int kind, int material);
+	void set_valve(int id, float setting);
+	// Taps (material > 0) fill the cells of rect, drains (material 0) empty
+	// them of liquid and powder, `rate` cells per tick. Returns a handle.
+	// create() and clear() forget them.
+	int add_port(const Rect2i &rect, int material, float rate);
+	void set_port_rate(int port, float rate);
+	void remove_port(int port);
+	// {rate, moved (cells last tick), total}, empty if there is no such port.
+	Dictionary get_port_info(int port) const;
+	// Where shut doors hide the simulation (Array of Rect2i): nothing lifted
+	// can be put down there.
+	void set_covers(const Array &rects);
+	bool is_covered(int x, int y) const;
 	// A pressure blast: throws loose cells outwards and kicks bodies.
 	void blast(float x, float y, float strength, float radius);
 	// Rigid chunks. cells holds (x, y, material) triples in world cells; the
