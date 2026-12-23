@@ -95,11 +95,14 @@ void World::update_pressures() {
 		if (over < 0.0f) {
 			// Crushed from outside. Only the walls give (a stopper is pushed in
 			// tighter); they hold a little more this way round.
-			if (-over > kImplodeMargin * wall) implode_vessel(int(k), vessels_[k], -over);
+			if (-over <= kImplodeMargin * wall) continue;
+			if (aloft_) giving_way_ = int(k);
+			else implode_vessel(int(k), vessels_[k], -over);
 			continue;
 		}
 		if (over <= std::min(stop, wall)) continue;
 		if (stop <= wall) pop_stopper(int(k), vessels_[k]);
+		else if (aloft_) giving_way_ = int(k);
 		else burst_vessel(int(k), vessels_[k]);
 	}
 }
@@ -496,6 +499,7 @@ void World::blast(float x, float y, float strength, float radius) {
 // behind have room to follow); rigid bodies get a kick away from the centre.
 void World::blast_impl(double x, double y, double strength, double radius) {
 	if (strength <= 0.0 || radius < 1.0) return;
+	if (aloft_) blows_.push_back({ x, y, strength, 0.0, 0.0, radius, false, AirPuffCause::Blast });
 	SimEvent e;
 	e.tick = tick_;
 	e.type = SimEventType::Blast;
@@ -734,6 +738,21 @@ int World::stopper_vessel(int id, MatId m, int thickness) {
 	}
 	place_displaced(id, displaced, origins);
 	fuse_solids(id, v); // the stopper turns with the vessel from now on
+	// A vessel standing between two cells is drawn with fatter walls, which
+	// hide a column of its mouth. The stopper covers that too, or it would
+	// leak as soon as the vessel moves.
+	VesselShape &f = v.shape;
+	bool more = false;
+	for (size_t q = 0; q < f.px.size() && !f.fused.empty(); q++) {
+		if (depth[q] < 0 || f.px[q] != kVesselInside) continue;
+		f.px[q] = kVesselWall;
+		f.fused[q] = 1;
+		f.mat[q] = m;
+		f.inside_count--;
+		v.wall_temp[q] = m == kEmpty ? ambient_temp : mats_[m].spawn_temp;
+		more = true;
+	}
+	if (more) wall_shape_changed(id, v);
 	v.pressure_tick = 0;
 	b2Body_SetAwake(b2LoadBodyId(v.body), true);
 	return placed;

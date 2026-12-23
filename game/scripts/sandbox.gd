@@ -434,6 +434,7 @@ func spawn_object(o: Dictionary, x: float, y: float, turns: int = 0) -> int:
 	chunk_note = "" if why.is_empty() else str(why[0])
 	if id >= 0:
 		body_names[id] = str(o.name)
+		sim.set_vessel_name(id, str(o.name))
 	return id
 
 
@@ -760,6 +761,12 @@ func _handle_vessel(delta: float) -> void:
 		hover_vessel = lid_menu.vessel
 		return
 	if lifted > 0:
+		_name_riders() # tubes that fell out of a lifted rack are bodies of the world again
+		if sim.get_lift_info(lifted).is_empty(): # it burst, broke up or melted away
+			chunk_note = "the %s came apart in your hand" % lifted_name
+			lifted = 0
+			held_sticky = false
+			return
 		if not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and not held_sticky:
 			var slot := hotbar.slot_at(hand.pos) if hotbar.visible else -1
 			# It trails the mouse a little: let it arrive where it was let go.
@@ -872,6 +879,7 @@ func _stow_held(slot: int) -> void:
 		return
 	body_names.erase(id)
 	body_names[out] = other_name
+	_name_riders()
 	_hold_sticky(out)
 
 
@@ -977,7 +985,8 @@ func _draw_clamp_hint() -> void:
 
 # ------------------------------------------------------------------ lifting
 # F brings a body in front of the world, where it touches nothing and its
-# contents keep still, and lowers it again. Letting go puts it down if there
+# contents live on, and lowers it again. What spills or falls out of it lands in the
+# world. Letting go puts it down if there
 # is room; if not, it stays in the hand until a click where it fits.
 
 func _carry(lift: int, name: String, angle: float, powder: bool = false) -> void:
@@ -1034,7 +1043,17 @@ func _put_down() -> int:
 	chunk_note = ""
 	if int(r.vessel) >= 0:
 		body_names[int(r.vessel)] = lifted_name
+		_name_riders()
 	return int(r.vessel)
+
+
+## Bodies that sat in something put back into the world have new ids: the sim
+## kept their names.
+func _name_riders() -> void:
+	for id in sim.get_vessel_ids():
+		var name := sim.get_vessel_name(id)
+		if name != "":
+			body_names[id] = name
 
 
 func _grab_diameter() -> float:
@@ -1086,6 +1105,7 @@ func _take_from_slot(slot: int) -> void:
 		held_sticky = true
 		return
 	body_names[id] = name
+	_name_riders()
 	_hold_sticky(id)
 
 
@@ -1416,8 +1436,12 @@ func _update_labels() -> void:
 	if lifted > 0:
 		var l := sim.get_lift_info(lifted)
 		if not l.is_empty():
-			lines.append("lifted: %s   %d cells%s   %s" % [lifted_name, int(l.contents), "" if lifted_powder else " inside, keeping still",
+			if l.get("sealed", false):
+				lines.append("sealed: %.2f atm inside, %.2f outside   %s" % [l.pressure, l.outside_pressure, _limits_text(l)])
+			lines.append("lifted: %s%s   %d cells%s   %s" % [lifted_name, " and %d in it" % int(l.riders) if int(l.riders) > 0 else "", int(l.contents), "" if lifted_powder else " inside",
 				"let go or click to put it down%s" % ("" if lifted_powder else ", F lowers it into the hand") if _lift_shown.get("fits", true) else "no room here"])
+			if int(l.get("lid", 0)) == FittingsScript.VALVE_LID:
+				lines.append("valve %d%% open   %.1f cells per tick   lower it to turn the valve" % [roundi(float(l.valve) * 100.0), l.valve_flow])
 	if hand.active:
 		lines.append("careful hand")
 	if not materials_error.is_empty():
@@ -1489,9 +1513,15 @@ func _poll_events(delta: float) -> void:
 
 ## A small gauge over each sealed vessel in view: how close it is to giving way.
 func _draw_pressure_gauges() -> void:
+	var shown: Array[Dictionary] = []
 	for id in sim.get_vessel_ids():
-		var v := sim.get_vessel_info(id)
-		if v.is_empty() or not v.sealed or fittings.covers(Vector2i(int(v.x), int(v.y))):
+		var info := sim.get_vessel_info(id)
+		if not info.is_empty() and not fittings.covers(Vector2i(int(info.x), int(info.y))):
+			shown.append(info)
+	if lifted > 0:
+		shown.append(sim.get_lift_info(lifted))
+	for v in shown:
+		if not v.get("sealed", false):
 			continue
 		var limit := INF
 		if float(v.stopper_rating) > 0.0:
@@ -1499,7 +1529,7 @@ func _draw_pressure_gauges() -> void:
 		if float(v.wall_rating) > 0.0:
 			limit = minf(limit, float(v.wall_rating))
 		var frac := 0.0 if limit == INF else clampf((float(v.pressure) - float(v.outside_pressure)) / limit, 0.0, 1.0)
-		var top := Vector2(_near_view(float(v.x)), float(v.y) - maxf(float(v.w), float(v.h)) * 0.5 - (12.0 if int(v.lid) == FittingsScript.VALVE_LID else 4.0))
+		var top := Vector2(_near_view(float(v.x)), float(v.y) - maxf(float(v.w), float(v.h)) * 0.5 - (12.0 if int(v.get("lid", 0)) == FittingsScript.VALVE_LID else 4.0))
 		var p := view_origin + (top - Vector2(cam_x, cam_y)) * pixel_scale
 		var size := Vector2(12, 2) * pixel_scale
 		var rect := Rect2(p - Vector2(size.x * 0.5, 0), size)

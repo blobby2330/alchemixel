@@ -114,8 +114,8 @@ std::vector<std::pair<float, float>> World::clamp_points(int id) const {
 
 std::vector<std::pair<float, float>> World::lift_clamp_points(int lift) const {
 	const auto it = lifts_.find(lift);
-	if (it == lifts_.end()) return {};
-	return points_at(it->second.body.shape, it->second.pose);
+	if (it == lifts_.end() || it->second.loose) return {};
+	return points_at(it->second.live->vessels_[size_t(it->second.id)].shape, lift_pose(it->second));
 }
 
 bool World::clamp_vessel(int id, int point) {
@@ -188,10 +188,7 @@ void World::draw_body_art(int x0, int y0, int w, int h, uint8_t *out) const {
 void World::lift_art(int lift, std::vector<LiftCell> &out) const {
 	out.clear();
 	const auto it = lifts_.find(lift);
-	if (it == lifts_.end()) return;
-	const StowedBody &b = it->second.body;
-	const VesselShape &s = it->second.body.shape;
-	const Pose &p = it->second.pose;
+	if (it == lifts_.end() || it->second.loose) return;
 	auto put = [&](int x, int y, MatId m, uint8_t seed) {
 		if (m >= mats_.size() || !mats_[m].present) return;
 		LiftCell c;
@@ -201,11 +198,18 @@ void World::lift_art(int lift, std::vector<LiftCell> &out) const {
 		c.seed = seed;
 		out.push_back(c);
 	};
-	if (b.lid.kind == LidKind::Valve) {
-		const MatId m = lid_material(s, b.lid);
-		if (m != kEmpty) scan_art(valve_art(b.lid, m), s, p.x, p.y, p.a, put);
+	const Lift &l = it->second;
+	if (!l.live) return;
+	const Pose &o = l.live->vessels_[size_t(l.id)].pose, p = lift_pose(l);
+	for (int id : lift_bodies(l)) {
+		const Vessel &v = l.live->vessels_[size_t(id)];
+		const double x = p.x + l.live->wrap_dx(v.pose.x - o.x), y = v.pose.y + l.oy;
+		if (v.lid.kind == LidKind::Valve) {
+			const MatId m = lid_material(v.shape, v.lid);
+			if (m != kEmpty) scan_art(valve_art(v.lid, m), v.shape, x, y, v.pose.a, put);
+		}
+		if (v.shape.extras && v.sealed && v.stopper_mat != kEmpty) scan_art(v.shape.extras->corked, v.shape, x, y, v.pose.a, put);
 	}
-	if (s.extras && b.corked) scan_art(s.extras->corked, s, p.x, p.y, p.a, put);
 }
 
 } // namespace alx
