@@ -54,6 +54,7 @@ careful = 0.25         # with Shift, how far the hand moves and turns for the sa
 handful = 8.0          # cells across: the powder a hand takes
 pinch = 4.0            # ... with Shift
 lift_snap = 3.0        # cells a lifted body may shift to fit into a gap (green outline)
+clamp_reach = 16.0     # cells a clamp can bridge between a stand and a connection point
 
 # Tools: anything held works what it rubs and presses against, if it is at
 # least as hard (substance fields on the Tools card: hardness, grinds into,

@@ -58,6 +58,7 @@ var wall := CellLayer.new()
 var back := CellLayer.new()
 var main := CellLayer.new() ## fixtures' solid cells, floor and ceiling: what the simulation starts with
 var front := CellLayer.new()
+var rails := CellLayer.new() ## the parts of the back layer that clamps can be fixed to (stand rods, lattices)
 var loose := CellLayer.new() ## loose objects where they start (for the editor; the sandbox spawns bodies)
 
 var _parser := SimWorld.new() ## only for parse_toml
@@ -415,7 +416,7 @@ func rebuild(hidden: Dictionary = {}) -> void:
 	_ids = _substance_ids()
 	var w := int(room.width)
 	var h := int(room.height)
-	for l: CellLayer in [wall, back, main, front, loose]:
+	for l: CellLayer in [wall, back, main, front, rails, loose]:
 		if l.get_width() != w or l.get_height() != h:
 			l.create(w, h)
 		else:
@@ -435,8 +436,40 @@ func rebuild(hidden: Dictionary = {}) -> void:
 			var r := rect_of(it)
 			for p in parts_of(it):
 				layer(p[0]).stamp(r.position.x, r.position.y, r.size.x, r.size.y, p[1])
+			var o := object_of(it)
+			if o.get("clamp", false) and o.kind == "fixture" and o.has("back"):
+				rails.stamp(r.position.x, r.position.y, r.size.x, r.size.y, cells_of(o, it.flip).back)
 	version += 1
 	layers_changed.emit()
+
+
+## Where a clamp would be fixed to hold something at the cell `at`: the nearest
+## rail straight left, right, above or below it, at most `reach` cells away.
+## {cell, rect}: the rail's cell, and the cells of the metal bar from there to
+## `at`; {} if there is none.
+func rail_near(at: Vector2i, reach: int) -> Dictionary:
+	for d in reach + 1:
+		for dir: Vector2i in [Vector2i.LEFT, Vector2i.RIGHT, Vector2i.UP, Vector2i.DOWN]:
+			var cell := at + dir * d
+			if rails.material_at(cell.x, cell.y) == 0:
+				continue
+			# The bar goes right across the rail and grips its far side.
+			var far := _across(cell, dir)
+			var near := at if d > 0 else _across(cell, -dir)
+			var thick := Vector2i(absi(dir.y), absi(dir.x))
+			var a := Vector2i(mini(far.x, near.x), mini(far.y, near.y)) - thick
+			var b := Vector2i(maxi(far.x, near.x), maxi(far.y, near.y)) + thick
+			return {cell = cell, rect = Rect2i(a, b - a + Vector2i.ONE)}
+	return {}
+
+
+## One cell past the rail's far side, going from `cell` (at most 4 cells on).
+func _across(cell: Vector2i, dir: Vector2i) -> Vector2i:
+	for k in 4:
+		if rails.material_at(cell.x, cell.y) == 0:
+			break
+		cell += dir
+	return cell
 
 
 ## A stretch of wall, with joints one cell wide (in ash, for mortar) if it has

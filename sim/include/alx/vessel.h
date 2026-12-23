@@ -20,14 +20,34 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace alx {
 
 // Pixel classes in a vessel mask.
 enum : uint8_t { kVesselNone = 0, kVesselWall = 1, kVesselInside = 2 };
+
+// Cells drawn over a body without being part of it: nothing touches them.
+struct BodyArt {
+	int x = 0, y = 0; // where its top-left cell is in the body's mask (may be outside it)
+	int w = 0, h = 0;
+	std::vector<MatId> mat; // w * h; 0 = nothing there
+};
+
+// What an object brings along besides its shape. It goes wherever the shape
+// goes (into the hand, the hotbar and back), but not to the pieces it breaks
+// into.
+struct BodyExtras {
+	// Where a clamp can take hold of it, in mask coordinates (pixel centres at
+	// +0.5). None = it cannot be clamped.
+	std::vector<std::pair<float, float>> points;
+	BodyArt clamped; // shown while a clamp holds it
+	BodyArt corked;  // shown while a stopper closes it
+};
 
 struct VesselShape {
 	int w = 0, h = 0;
@@ -46,6 +66,7 @@ struct VesselShape {
 	float cx = 0.0f, cy = 0.0f; // wall centroid, local pixel coords (pixel centers at +0.5)
 	float radius = 0.0f;        // furthest mask corner from the centroid
 	int inside_count = 0;
+	std::shared_ptr<const BodyExtras> extras; // may be null
 
 	bool is_fused(size_t p) const { return !fused.empty() && fused[p] != 0; }
 
@@ -116,6 +137,7 @@ struct VesselFeel {
 	float handful = 8.0f;  // diameter in cells of the powder a hand takes
 	float pinch = 4.0f;    // ... with the careful key held
 	float lift_snap = 3.0f; // cells a lifted body may shift to fit where it is put down
+	float clamp_reach = 16.0f; // cells between a connection point and a stand for a clamp to bridge
 	// Rigid body contact feel (Box2D).
 	float friction = 0.6f;            // against the bench and other vessels
 	float restitution = 0.05f;        // bounce, 0..1
@@ -218,6 +240,9 @@ struct VesselInfo {
 	float wall_rating = 0;     // overpressure the weakest wall around the pocket holds (0 = never bursts)
 	int stopper_material = 0;  // what the weakest stopper is made of (0 = none)
 	int parent = -1;        // a stopper that popped out of this vessel (or -1)
+	// Clamp (World::clamp_vessel).
+	bool clamped = false;
+	float clamp_x = 0, clamp_y = 0; // world position of the connection point the clamp holds
 	// Hand.
 	float agitation = 0;    // how hard it is being shaken (0 still, ~1 brisk, up to 4)
 	float swing = 0;        // radians the hand's jerks swing it off the target angle
@@ -244,6 +269,7 @@ struct StowedBody {
 	float mass = 0;               // walls + contents when stowed, water cells
 	float max_impact = 0;
 	float fizz = 0;               // gas shaken loose in it (sealed vessels)
+	bool corked = false;          // a stopper closed it (for its corked art)
 	std::vector<StowedCell> contents;
 };
 

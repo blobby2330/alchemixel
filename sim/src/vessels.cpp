@@ -168,6 +168,7 @@ bool parse_vessel_config(std::string_view toml_text, VesselFeel &feel, std::vect
 		get("handful", f.handful);
 		get("pinch", f.pinch);
 		get("lift_snap", f.lift_snap);
+		get("clamp_reach", f.clamp_reach);
 	}
 	if (const toml::table *t = root["tools"].as_table()) {
 		auto get = [&](const char *key, float &out) {
@@ -207,6 +208,7 @@ bool parse_vessel_config(std::string_view toml_text, VesselFeel &feel, std::vect
 	f.handful = std::clamp(f.handful, 1.0f, 64.0f);
 	f.pinch = std::clamp(f.pinch, 1.0f, 64.0f);
 	f.lift_snap = std::clamp(f.lift_snap, 0.0f, 8.0f);
+	f.clamp_reach = std::clamp(f.clamp_reach, 0.0f, 64.0f);
 	f.slosh_freq = std::clamp(f.slosh_freq, 0.05f, 5.0f);
 	f.friction = std::clamp(f.friction, 0.0f, 2.0f);
 	f.restitution = std::clamp(f.restitution, 0.0f, 1.0f);
@@ -564,6 +566,7 @@ int World::vessel_at(int x, int y) const {
 
 void World::grab_vessel(int id, float wx, float wy) {
 	if (id < 0 || size_t(id) >= vessels_.size() || !vessels_[size_t(id)].alive) return;
+	unclamp_vessel(id);
 	Vessel &v = vessels_[size_t(id)];
 	const double dx = wrap_dx(wx - v.pose.x), dy = wy - v.pose.y;
 	const double ca = std::cos(v.pose.a), sa = std::sin(v.pose.a);
@@ -645,6 +648,7 @@ bool World::stow_vessel(int id, StowedBody &out) {
 	out.mass = float(v.mass);
 	out.max_impact = v.max_impact;
 	out.fizz = v.fizz;
+	out.corked = v.sealed && v.stopper_mat != kEmpty;
 	remove_vessel(id);
 	return true;
 }
@@ -752,6 +756,12 @@ bool World::vessel_info(int id, VesselInfo &out) const {
 	out.sealed = v.sealed;
 	out.pressure = v.pressure;
 	out.outside_pressure = v.outside;
+	out.clamped = v.clamped;
+	if (v.clamped) {
+		vessel_local_to_world(v.shape, v.pose.x, v.pose.y, v.pose.a, v.clamp_lx, v.clamp_ly, gx, gy);
+		out.clamp_x = float(gx);
+		out.clamp_y = float(gy);
+	}
 	out.pocket = int(v.pocket.size());
 	out.stopper_rating = v.stopper_rating;
 	out.wall_rating = v.wall_rating;
@@ -886,6 +896,7 @@ void World::process_wall_losses() {
 			}
 		} else {
 			wall_shape_changed(int(id), v);
+			if (v.clamped && !clamp_grips(v)) unclamp_vessel(int(id));
 		}
 	}
 	for (const WallLoss &wl : reports) {

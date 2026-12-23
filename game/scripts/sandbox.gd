@@ -87,6 +87,8 @@ var lifted := 0 ## handle of what the hand carries in front of the world (0 = no
 var lifted_name := ""
 var lifted_powder := false ## it is a handful of powder, not a body
 var lift_drop := Vector2.INF ## where the lifted thing was let go, while it gets there
+var clamps := {} ## body id -> {rect, cell} for bodies clamped to a stand (see Workshop.rail_near)
+var clamp_ghost := {} ## the same plus {point} where letting go would clamp what the hand holds, or {}
 var lift_view: LiftViewScript
 var hand := CarefulHandScript.new()
 var _lift_shown := {} ## the lifted thing as last drawn (SimWorld.get_lift_view)
@@ -148,6 +150,7 @@ func _ready() -> void:
 	_fill_palette()
 	_build_workbench()
 	Workshop.changed.connect(_follow_workshop)
+	Workshop.changed.connect(_drop_loose_clamps)
 	cam_y = WORLD_H - VIEW_H
 	get_viewport().size_changed.connect(_layout)
 	_layout()
@@ -277,6 +280,7 @@ func _build_ui() -> void:
 		+ "H hand tool: LMB takes a handful of powder (Shift a pinch)   RMB erase   MMB pick   wheel brush size   Shift+drag straight   T round/square   N only empty   M magnifier (Ctrl+wheel)\n" \
 		+ "Hotbar (top): 1-8 stow the held body or the one under the mouse (or drop it on a slot); 1-8 or a click on a slot takes it out into the hand, click to set it down\n" \
 		+ "Palette: click an object, click to place (Q/E turn, wheel next, Esc stop)   Shift+1-9 place at mouse   P fold palette   Ctrl+E open the body under the mouse in the editor\n" \
+		+ "Stands: bring a flask's neck near a rod and let go to clamp it (Ctrl: do not); grab it to take it off\n" \
 		+ "B draw a chunk (release LMB drops it; Ctrl keeps adding)   L loosen a solid   C cork (Shift+C stone stopper)   Del remove body\n" \
 		+ "[bellows] tool: press LMB at the nozzle and drag to aim and blow, RMB a puff of pressure   O cycles overlays (temperature, chunks, air)\n" \
 		+ "A/D/W/S pan   Space pause   . step   O overlay   R reload vessels.toml   X reset   V doors on/off   F2 substances   F3 objects   F4 workshop   F9 record GIF"
@@ -510,6 +514,7 @@ func _resize_world() -> void:
 	event_cursor = 0
 	flashes.clear()
 	body_names.clear()
+	clamps.clear()
 	ghost.clear()
 	sim.create(WORLD_W, WORLD_H, 0)
 	Substances.apply_to(sim)
@@ -533,6 +538,7 @@ func _process(delta: float) -> void:
 	_handle_pan(delta)
 	hand.update(get_viewport(), Input.is_key_pressed(KEY_SHIFT) and _hand_full(), _careful_scale())
 	_handle_vessel(delta)
+	_update_clamps()
 	_handle_bellows()
 	_handle_painting()
 
@@ -733,7 +739,9 @@ func _handle_vessel(delta: float) -> void:
 			elif gap.length() > 0.75 and not paused:
 				sim.set_lift_target(lifted, lift_drop.x, lift_drop.y, held_angle)
 			else:
-				_put_down()
+				var id := _put_down()
+				if id >= 0:
+					_clamp(id)
 		else:
 			lift_drop = Vector2.INF
 			_turn_held(delta)
@@ -752,7 +760,8 @@ func _handle_vessel(delta: float) -> void:
 			if slot >= 0:
 				_stow_held(slot)
 			else:
-				sim.release_vessel(held_vessel)
+				if not _clamp(held_vessel):
+					sim.release_vessel(held_vessel)
 				held_vessel = -1
 		else:
 			_turn_held(delta)
@@ -853,6 +862,83 @@ func _stow_lifted(slot: int) -> void:
 	else:
 		lifted = 0
 		held_sticky = false
+
+
+# ------------------------------------------------------------------ clamps
+# A body with connection points (object editor, F3) that comes near a stand's
+# rod or the ceiling lattice shows a ghost clamp; letting go there makes it
+# solid and the body hangs where it is, at the tilt it has. Taking it in the
+# hand again takes it off. Ctrl keeps clamps away.
+
+const CLAMP_MAX_SPEED := 1.5 ## cells per tick: anything faster is being thrown past
+
+
+## The clamp for the nearest of these connection points to a rail, or {}.
+func _find_clamp(points: PackedVector2Array) -> Dictionary:
+	var best := {}
+	var reach := int(sim.get_hand().clamp_reach)
+	for i in points.size():
+		var at := Vector2i(points[i].floor())
+		var c := Workshop.rail_near(at, reach)
+		if c.is_empty():
+			continue
+		c.gap = (Vector2(c.cell - at)).length()
+		c.point = i
+		if best.is_empty() or c.gap < best.gap:
+			best = c
+	return best
+
+
+## Clamps a body where it is, if a stand is near enough.
+func _clamp(id: int) -> bool:
+	if Input.is_key_pressed(KEY_CTRL):
+		return false
+	var v := sim.get_vessel_info(id)
+	if v.is_empty() or v.velocity.length() > CLAMP_MAX_SPEED:
+		return false
+	var c := _find_clamp(sim.get_clamp_points(id))
+	if c.is_empty() or not sim.clamp_vessel(id, c.point):
+		return false
+	clamps[id] = c
+	return true
+
+
+## Forgets clamps whose body was taken or whose grip broke, and looks for a
+## place to clamp what the hand holds.
+func _update_clamps() -> void:
+	for id: int in clamps.keys():
+		if not sim.get_vessel_info(id).get("clamped", false):
+			clamps.erase(id)
+	clamp_ghost = {}
+	if not Input.is_key_pressed(KEY_CTRL):
+		if lifted > 0 and not lifted_powder and _lift_shown.get("fits", true):
+			clamp_ghost = _find_clamp(sim.get_lift_clamp_points(lifted))
+		elif held_vessel >= 0 and sim.get_vessel_info(held_vessel).get("velocity", Vector2.INF).length() <= CLAMP_MAX_SPEED:
+			clamp_ghost = _find_clamp(sim.get_clamp_points(held_vessel))
+	var solid: Array = clamps.values().map(func(c: Dictionary) -> Rect2i: return c.rect)
+	layers.show_clamps(solid, [clamp_ghost.rect] if not clamp_ghost.is_empty() else [])
+
+
+## The workshop changed: what hung on a stand that is gone falls.
+func _drop_loose_clamps() -> void:
+	for id: int in clamps:
+		var cell: Vector2i = clamps[id].cell
+		if Workshop.rails.material_at(cell.x, cell.y) == 0:
+			sim.unclamp_vessel(id)
+
+
+## A word at the ghost clamp on what letting go does.
+func _draw_clamp_hint() -> void:
+	if clamp_ghost.is_empty():
+		return
+	var r: Rect2i = clamp_ghost.rect
+	var at := Vector2(_near_view(r.position.x + r.size.x * 0.5) - cam_x, r.position.y - cam_y - 4.0) * pixel_scale + view_origin
+	var text := "click to clamp" if held_sticky else "let go to clamp"
+	var font := ThemeDB.fallback_font
+	var size := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13)
+	at.x -= size.x * 0.5
+	overlay_layer.draw_rect(Rect2(at + Vector2(-5, -size.y), size + Vector2(10, 5)), Color(0, 0, 0, 0.6), true)
+	overlay_layer.draw_string(font, at, text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(1, 0.9, 0.5))
 
 
 # ------------------------------------------------------------------ lifting
@@ -1221,7 +1307,7 @@ func _update_labels() -> void:
 		if not v.is_empty():
 			var g: Vector2 = v.gravity
 			lines.append("vessel %d  angle %.0f deg  contents %d cells  %s%s" % [hover_vessel, rad_to_deg(v.angle), v.contents,
-				"held" if v.held else ("resting" if v.resting else "moving"),
+				"held" if v.held else "clamped" if v.clamped else ("resting" if v.resting else "moving"),
 				("  sloshing (gravity tipped %.0f deg)" % rad_to_deg(atan2(g.x, g.y))) if v.sloshing else ""])
 			lines.append("mass %.0f   %s" % [v.mass, ("shaking %.1f   swing %.0f deg   push %.1f%s%s" % [v.agitation, rad_to_deg(v.swing),
 				v.push, ("   grinding %d" % int(v.grinding)) if float(v.grinding) > 0.0 else "",
@@ -1335,6 +1421,7 @@ func _near_view(x: float) -> float:
 func _draw_overlay() -> void:
 	_draw_pressure_gauges()
 	_draw_chunk_ghosts()
+	_draw_clamp_hint()
 	for f in flashes:
 		var k: float = f.age / 0.35
 		var fp: Vector2 = f.pos

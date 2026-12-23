@@ -13,10 +13,14 @@ signal changed
 const DIR := "res://data/objects"
 const INSIDE := 255 ## grid value of a vessel's inside cell; 0 is nothing, 1..n the legend
 const KINDS := ["vessel", "chunk", "fixture"]
-## The other layers an object can have cells on, next to `grid` (the one in the
-## simulation). Only fixtures draw on them so far. Each is a grid of the same
-## size, under that key in the object and under [layers] in its file.
-const EXTRA_LAYERS := ["back", "front"]
+## The other layers an object of each kind can have cells on, next to `grid` (the
+## one in the simulation). Each is a grid of the same size, under that key in
+## the object and under [layers] in its file. A fixture's are drawn behind and
+## in front of the simulation; a body's are drawn over it, "clamped" while a
+## clamp holds it and "corked" while a stopper closes it.
+const KIND_LAYERS := {vessel = ["clamped", "corked"], chunk = ["clamped"], fixture = ["back", "front"]}
+const EXTRA_LAYERS := ["back", "front", "clamped", "corked"]
+const CLAMP_GRIP := 12 ## cells between a connection point and the object that a clamp still holds (kMaxGrip in sim/src/clamp.cpp)
 const EMPTY_CHAR := "."
 const INSIDE_CHAR := "~"
 const CHARS := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
@@ -25,7 +29,9 @@ const THUMB := 48 ## palette thumbnails are at most this many pixels a side
 enum Level { OK, WARN, ERROR }
 
 ## [{name, category, kind, w, h, grid: PackedByteArray, legend: [{substance, id}], path, error}]
-## plus back and / or front (PackedByteArray like grid) when it has cells there.
+## plus any of EXTRA_LAYERS (PackedByteArray like grid) it has cells on,
+## clamp: true if a clamp can hold it (a fixture: if clamps can be fixed to its
+## back layer), and points: Array[Vector2i], the cells a clamp can take it by.
 var objects: Array = []
 var error := "" ## the last load problem, "" if all is well
 
@@ -98,7 +104,8 @@ func _dir_signature() -> String:
 ## Reads one object file. On a problem, error is set (and w is 0 if nothing usable was read).
 func parse(text: String, path: String = "") -> Dictionary:
 	var o := {name = path.get_file().get_basename().replace("_", " "), category = path.get_base_dir().get_file(),
-		kind = "chunk", w = 0, h = 0, grid = PackedByteArray(), legend = [], path = path, error = ""}
+		kind = "chunk", w = 0, h = 0, grid = PackedByteArray(), legend = [],
+		clamp = false, points = [] as Array[Vector2i], path = path, error = ""}
 	var parsed := _parser.parse_toml(text)
 	if not parsed.ok:
 		o.error = str(parsed.error)
@@ -109,6 +116,10 @@ func parse(text: String, path: String = "") -> Dictionary:
 	if not o.kind in KINDS:
 		o.error = "kind must be vessel, chunk or fixture, not " + o.kind
 		o.kind = "chunk"
+	o.clamp = bool(data.get("clamp", false))
+	for p in data.get("points", []):
+		if p is Array and p.size() == 2:
+			o.points.append(Vector2i(int(p[0]), int(p[1])))
 	var chars := {}
 	var leg: Dictionary = data.get("legend", {})
 	for ch in leg:
@@ -202,12 +213,20 @@ func to_toml(o: Dictionary) -> String:
 		"name = %s" % _q(t.name),
 		"kind = %s" % _q(t.kind),
 	]
+	if t.get("clamp", false):
+		lines.append("clamp = true # %s" % ("clamps can be fixed to its back layer" if t.kind == "fixture" else "a clamp can hold it by its points"))
+	if not t.get("points", []).is_empty() and t.kind != "fixture":
+		lines.append("points = [%s] # column and row in rows, from 0" % ", ".join(t.points.map(func(p: Vector2i) -> String: return "[%d, %d]" % [p.x, p.y])))
 	_append_rows(lines, "rows", t, "grid", char_of)
 	var extra := EXTRA_LAYERS.filter(func(k: String) -> bool: return t.has(k) and t[k].count(0) < t[k].size())
 	if not extra.is_empty():
 		lines.append("")
-		lines.append("# Drawn behind and in front of the simulation, over the same cells; nothing")
-		lines.append("# collides with these.")
+		if t.kind == "fixture":
+			lines.append("# Drawn behind and in front of the simulation, over the same cells; nothing")
+			lines.append("# collides with these.")
+		else:
+			lines.append("# Drawn over it only while a clamp holds it (clamped) or a stopper closes it")
+			lines.append("# (corked); nothing collides with these.")
 		lines.append("[layers]")
 		for k in extra:
 			_append_rows(lines, k, t, k, char_of)
@@ -353,25 +372,40 @@ static func trimmed(o: Dictionary) -> Dictionary:
 			var from: int = (y + y0) * o.w + x0
 			g.append_array(o[k].slice(from, from + t.w))
 		t[k] = g
+	var pts: Array[Vector2i] = []
+	for p: Vector2i in o.get("points", []):
+		pts.append(p - Vector2i(x0, y0))
+	t.points = pts
 	return t
 
 
-## The grid turned by quarter turns clockwise: {w, h, grid}.
+## The grids and points turned by quarter turns clockwise: {w, h, grid, points,
+## and the extra layers it has}.
 static func rotated(o: Dictionary, turns: int) -> Dictionary:
-	var w: int = o.w
-	var h: int = o.h
-	var g: PackedByteArray = o.grid
+	var out := {points = o.get("points", []).duplicate()}
+	for k in layer_keys(o):
+		var w: int = o.w
+		var h: int = o.h
+		var g: PackedByteArray = o[k]
+		for t in posmod(turns, 4):
+			var n := PackedByteArray()
+			n.resize(w * h)
+			for y in h:
+				for x in w:
+					n[x * h + (h - 1 - y)] = g[y * w + x] # (x, y) -> (h-1-y, x) in a h-wide grid
+			g = n
+			var was := w
+			w = h
+			h = was
+		out[k] = g
+		out.w = w
+		out.h = h
 	for t in posmod(turns, 4):
-		var n := PackedByteArray()
-		n.resize(w * h)
-		for y in h:
-			for x in w:
-				n[x * h + (h - 1 - y)] = g[y * w + x] # (x, y) -> (h-1-y, x) in a h-wide grid
-		g = n
-		var k := w
-		w = h
-		h = k
-	return {w = w, h = h, grid = g}
+		var rows: int = o.h if t % 2 == 0 else o.w
+		for i in out.points.size():
+			var p: Vector2i = out.points[i]
+			out.points[i] = Vector2i(rows - 1 - p.y, p.x)
+	return out
 
 
 # ------------------------------------------------------------------ substances
@@ -429,9 +463,31 @@ func check(o: Dictionary) -> Dictionary:
 			if phase != "solid" and phase != "powder":
 				r.problems.append("%s is a %s now: it will be held rigid as part of the %s" % [res.name, phase, o.kind])
 				r.level = maxi(r.level, Level.WARN)
+	var clamp_problem := _clamp_problem(o)
+	if not clamp_problem.is_empty():
+		r.problems.append(clamp_problem)
+		r.level = maxi(r.level, Level.WARN)
 	if o.path != "":
 		_checks[o.path] = r
 	return r
+
+
+func _clamp_problem(o: Dictionary) -> String:
+	if not o.get("clamp", false) or o.w == 0:
+		return ""
+	if o.kind == "fixture":
+		return "" if o.has("back") and o.back.count(0) < o.back.size() else "clamps are fixed to its back layer, which is empty"
+	if o.get("points", []).is_empty():
+		return "it can be clamped but has no connection points"
+	for p: Vector2i in o.points:
+		var near := false
+		for y in range(maxi(0, p.y - CLAMP_GRIP), mini(o.h, p.y + CLAMP_GRIP + 1)):
+			for x in range(maxi(0, p.x - CLAMP_GRIP), mini(o.w, p.x + CLAMP_GRIP + 1)):
+				var v: int = o.grid[y * o.w + x]
+				near = near or (v != 0 and v != INSIDE and Vector2(p.x - x, p.y - y).length() <= CLAMP_GRIP)
+		if not near:
+			return "a connection point is too far from it to hold anything (over %d cells)" % CLAMP_GRIP
+	return ""
 
 
 func _invalidate() -> void:
@@ -473,6 +529,8 @@ func spawn(sim: SimWorld, o: Dictionary, x: float, y: float, turns: int = 0, why
 		var id := sim.add_body(w, h, classes, cm, x, y)
 		if id < 0:
 			why.append("%s could not be placed there" % o.name)
+		else:
+			_give_extras(sim, id, o, r, mats, Vector2i.ZERO)
 		return id
 	var cells := PackedInt32Array()
 	var x0 := int(floor(x)) - w / 2
@@ -488,7 +546,32 @@ func spawn(sim: SimWorld, o: Dictionary, x: float, y: float, turns: int = 0, why
 	var cid := sim.add_chunk(cells)
 	if cid < 0:
 		why.append("no room for %s there" % o.name)
+	else: # its mask is cropped to the cells that found room
+		var v := sim.get_vessel_info(cid)
+		var width := sim.get_width()
+		_give_extras(sim, cid, o, r, mats, Vector2i(
+			wrapi(x0 - roundi(float(v.x) - float(v.cx)), -width / 2, width / 2), y0 - roundi(float(v.y) - float(v.cy))))
 	return cid
+
+
+## Connection points and conditional art, for a body just placed.
+func _give_extras(sim: SimWorld, id: int, o: Dictionary, r: Dictionary, mats: PackedInt32Array, offset: Vector2i) -> void:
+	var points := PackedVector2Array()
+	if o.get("clamp", false):
+		for p: Vector2i in r.points:
+			points.append(Vector2(p) + Vector2(0.5, 0.5))
+	var art := {clamped = {}, corked = {}}
+	var any := not points.is_empty()
+	for k: String in art:
+		if not r.has(k) or not k in KIND_LAYERS[o.kind]:
+			continue
+		var cells := PackedInt32Array()
+		for v in r[k]:
+			cells.append(maxi(0, mats[v - 1]) if v != 0 and v != INSIDE else 0)
+		art[k] = {w = r.w, h = r.h, mats = cells}
+		any = true
+	if any:
+		sim.set_body_extras(id, points, art.clamped, art.corked, offset)
 
 
 ## Cells relative to the center for a ghost preview: [Vector3i(dx, dy, legend value)].

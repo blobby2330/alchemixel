@@ -210,6 +210,48 @@ int SimWorld::add_body(int w, int h, const PackedByteArray &classes, const Packe
 	return world_->add_vessel(shape, main, x, y);
 }
 
+static alx::BodyArt read_art(const Dictionary &d, const Vector2i &offset) {
+	alx::BodyArt art;
+	const PackedInt32Array mats = d.get("mats", PackedInt32Array());
+	const int w = d.get("w", 0), h = d.get("h", 0);
+	if (w <= 0 || h <= 0 || mats.size() != int64_t(w) * h) return art;
+	art.x = offset.x;
+	art.y = offset.y;
+	art.w = w;
+	art.h = h;
+	for (int64_t i = 0; i < mats.size(); i++) art.mat.push_back(alx::MatId(std::max(0, int(mats[i]))));
+	return art;
+}
+
+void SimWorld::set_body_extras(int id, const PackedVector2Array &points, const Dictionary &clamped, const Dictionary &corked, const Vector2i &offset) {
+	if (!world_) return;
+	auto e = std::make_shared<alx::BodyExtras>();
+	for (int64_t i = 0; i < points.size(); i++) e->points.push_back({ float(points[i].x + offset.x), float(points[i].y + offset.y) });
+	e->clamped = read_art(clamped, offset);
+	e->corked = read_art(corked, offset);
+	world_->set_body_extras(id, std::move(e));
+}
+
+static PackedVector2Array to_points(const std::vector<std::pair<float, float>> &pts) {
+	PackedVector2Array out;
+	for (const auto &p : pts) out.push_back(Vector2(p.first, p.second));
+	return out;
+}
+
+PackedVector2Array SimWorld::get_clamp_points(int id) const {
+	return world_ ? to_points(world_->clamp_points(id)) : PackedVector2Array();
+}
+
+PackedVector2Array SimWorld::get_lift_clamp_points(int lift) const {
+	return world_ ? to_points(world_->lift_clamp_points(lift)) : PackedVector2Array();
+}
+
+bool SimWorld::clamp_vessel(int id, int point) { return world_ && world_->clamp_vessel(id, point); }
+
+void SimWorld::unclamp_vessel(int id) {
+	if (world_) world_->unclamp_vessel(id);
+}
+
 void SimWorld::remove_vessel(int id) {
 	if (world_) world_->remove_vessel(id);
 }
@@ -264,6 +306,8 @@ Dictionary SimWorld::get_vessel_info(int id) const {
 	d["wall_rating"] = v.wall_rating;
 	d["stopper_material"] = v.stopper_material;
 	d["parent"] = v.parent;
+	d["clamped"] = v.clamped;
+	d["clamp"] = Vector2(v.clamp_x, v.clamp_y);
 	d["agitation"] = v.agitation;
 	d["swing"] = v.swing;
 	d["fizz"] = v.fizz;
@@ -406,6 +450,17 @@ Dictionary SimWorld::get_lift_view(int lift) const {
 			if (q >= 0) landing[size_t(q / 4)] = 1;
 		}
 	}
+	std::vector<alx::LiftCell> art;
+	world_->lift_art(lift, art);
+	for (const alx::LiftCell &c : art) {
+		const int64_t p = at(c.x, c.y);
+		if (p < 0) continue;
+		cell[p] = uint8_t(c.mat & 0xFF);
+		cell[p + 1] = uint8_t(c.mat >> 8);
+		cell[p + 2] = c.seed;
+		if (mask[p + 3] == 0) cell[p + 3] = uint8_t((c.temp + 50.0f) * (255.0f / 1550.0f));
+		std::memset(mask + p, 255, 4);
+	}
 	if (shifted) {
 		for (int y = 1; y < n - 1; y++)
 			for (int x = 1; x < n - 1; x++) {
@@ -446,6 +501,7 @@ Dictionary SimWorld::get_hand() const {
 	Dictionary d;
 	d["careful"] = feel_.careful;
 	d["handful"] = feel_.handful;
+	d["clamp_reach"] = feel_.clamp_reach;
 	d["pinch"] = feel_.pinch;
 	return d;
 }
@@ -682,6 +738,11 @@ void SimWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_vessel_types"), &SimWorld::get_vessel_types);
 	ClassDB::bind_method(D_METHOD("add_vessel", "mask", "material", "x", "y"), &SimWorld::add_vessel);
 	ClassDB::bind_method(D_METHOD("add_body", "w", "h", "classes", "mats", "x", "y"), &SimWorld::add_body);
+	ClassDB::bind_method(D_METHOD("set_body_extras", "id", "points", "clamped", "corked", "offset"), &SimWorld::set_body_extras, DEFVAL(Vector2i()));
+	ClassDB::bind_method(D_METHOD("get_clamp_points", "id"), &SimWorld::get_clamp_points);
+	ClassDB::bind_method(D_METHOD("get_lift_clamp_points", "lift"), &SimWorld::get_lift_clamp_points);
+	ClassDB::bind_method(D_METHOD("clamp_vessel", "id", "point"), &SimWorld::clamp_vessel);
+	ClassDB::bind_method(D_METHOD("unclamp_vessel", "id"), &SimWorld::unclamp_vessel);
 	ClassDB::bind_method(D_METHOD("remove_vessel", "id"), &SimWorld::remove_vessel);
 	ClassDB::bind_method(D_METHOD("vessel_at", "x", "y"), &SimWorld::vessel_at);
 	ClassDB::bind_method(D_METHOD("grab_vessel", "id", "x", "y"), &SimWorld::grab_vessel);

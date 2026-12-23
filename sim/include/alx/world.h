@@ -152,6 +152,27 @@ public:
 	int unstow_vessel(const StowedBody &b, float x, float y);
 	bool vessel_info(int id, VesselInfo &out) const;
 
+	// ---------------------------------------------------------- clamps
+	// A clamp holds a body still where it is, tilt and all, by one of its
+	// connection points (BodyExtras). What the clamp is fixed to is up to the
+	// game layer: the World only keeps the body from moving. Grabbing, lifting
+	// or stowing the body takes it out of the clamp, and the clamp loses its
+	// grip when the walls it holds at the point are gone.
+
+	// Connection points and art for a body, e.g. right after it was added.
+	// Mask coordinates.
+	void set_body_extras(int id, std::shared_ptr<const BodyExtras> extras);
+	// World positions (x wrapped) of a body's or a lifted thing's connection points.
+	std::vector<std::pair<float, float>> clamp_points(int id) const;
+	std::vector<std::pair<float, float>> lift_clamp_points(int lift) const;
+	// Clamps the body by that connection point. False if there is no such point
+	// or nothing solid near it to hold.
+	bool clamp_vessel(int id, int point);
+	void unclamp_vessel(int id);
+	// The conditional art (clamped, corked) that shows on a lifted thing.
+	// Cells may lie over those of lift_raster.
+	void lift_art(int lift, std::vector<LiftCell> &out) const;
+
 	// ---------------------------------------------------------- lifting
 	// A held body can be lifted out of the grid, towards the player: it
 	// follows the hand like any held body but touches nothing, so it passes
@@ -357,6 +378,9 @@ private:
 		uint64_t ignore_until = 0;
 		uint64_t sag_tick = 0;     // last tick hot walls were let sag
 		float hit_x = 0, hit_y = 0; // where the hardest hit of the last tick landed
+		bool clamped = false;
+		float clamp_lx = 0, clamp_ly = 0; // the connection point, mask coords
+		float clamp_grip = 0;             // walls this near the point hold the clamp
 	};
 
 	// Something lifted out of the grid (lift.cpp).
@@ -547,6 +571,9 @@ private:
 	static constexpr uint32_t kNoCell = 0xFFFFFFFFu;
 	void unfuse_pixel(int id, Vessel &v, uint32_t local, uint32_t keep);
 	bool fused_cell(const Vessel &v, uint32_t cell) const; // a world cell stamped from a fused pixel
+	std::vector<std::pair<float, float>> points_at(const VesselShape &s, const Pose &p) const;
+	bool clamp_grips(const Vessel &v) const; // there is still wall where the clamp holds it
+	void draw_body_art(int x0, int y0, int w, int h, uint8_t *out) const; // over write_render_data
 	bool gap_freed(const Vessel &v) const; // a cell in gap_cells is free to claim now
 	void unstamp_vessel(int id, Vessel &v);
 	void place_displaced(int id, std::vector<CellData> &cells, std::vector<uint32_t> &origins);

@@ -1052,6 +1052,7 @@ void World::write_render_data(int x0, int y0, int w, int h, uint8_t *out) const 
 			row[vx * 4 + 3] = uint8_t(t);
 		}
 	}
+	draw_body_art(x0, y0, w, h, out);
 }
 
 void World::write_render_essences(int x0, int y0, int w, int h, uint8_t *out) const {

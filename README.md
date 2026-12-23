@@ -72,6 +72,7 @@ game (not the editor) and build again.
 | Left mouse on a body | Grab it where you clicked: drag to carry or swirl, release to drop. Heavy things lag behind the hand, things held off-centre swing, and letting go mid-swing throws |
 | Mouse wheel / Q, E / right drag while holding | Tilt the held body (pour) |
 | F while holding or pointing at a body | Lift it in front of the world: it touches nothing (so it passes over jars, walls and shelves) and its contents keep still. Red marks what is in its way; a green outline shows the gap it will snap into. Let go (or click) to put it down; with no room it stays in the hand. F again lowers it but keeps hold, to pour |
+| Bring a flask's neck near a retort stand or the ceiling lattice | A ghost clamp shows where it would be held; let go and it is clamped there, at the tilt it has. Only the object's connection points count (object editor), within `clamp_reach` cells (`[hand]` in vessels.toml). Grab it to take it off. Hold Ctrl to put it down without a clamp. If the glass at the clamp breaks, it falls |
 | Shift while holding | Careful hand: moves and turns at a quarter of the speed (`careful` under `[hand]` in vessels.toml), for slow pours and tight spots |
 | H, or the [hand] tool | A hand that never paints: the left mouse takes a handful of loose powder (8 cells across; 4 with Shift, a pinch) and lets it fall where you let go. Over a jar of powder, click the powder for a handful or the glass for the jar |
 | Jiggle the mouse while holding | Shake it: loosens clumped powders and sticky liquids inside, and fizzy liquids (`fizz`) build pressure in a corked vessel |
@@ -122,9 +123,18 @@ category, chooses its kind and lists what it is made of.
   Sim becomes real cells that hold things up, burn and melt. Liquids and
   powders on the Sim layer are real too: that is how the basin gets its water.
 
+Vessels and chunks can hang from stands. Tick **Can be clamped** and mark where a
+clamp can take hold with the Points tool (C): the points are invisible in the
+shop, and only they count when the object is brought to a stand. Draw on the
+**Clamped** layer (key 2) what shows only while it hangs there, such as a band
+around the neck, and on a vessel's **Corked** layer (key 3) what shows only while
+a stopper closes it; the stopper underneath stays real and can still pop. On a
+fixture, **Clamps can be fixed to it** makes its Back layer hold clamps, like the
+retort stand's rod.
+
 | Input | Action |
 | --- | --- |
-| Left / right mouse | Paint / erase with the tool: Brush (B), Line (L), Rect (R) or Fill (F) |
+| Left / right mouse | Paint / erase with the tool: Brush (B), Line (L), Rect (R), Fill (F) or, on objects that can be clamped, Points (C) |
 | Shift | Brush: stay on one row or column. Line: snap to 0, 45 or 90 degrees. Rect: square |
 | Ctrl | Rect: outline only |
 | Mouse wheel / Ctrl+wheel | Brush size / zoom at the mouse |

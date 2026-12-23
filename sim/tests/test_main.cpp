@@ -2053,6 +2053,88 @@ int main(int argc, char **argv) {
 			 CHECK(parse_vessel_config("[feel]\nfriction = 0.9\nbuoyancy = 2.0\n[hand]\ncareful = 0.1\npinch = 3\n", f, types, err));
 			 CHECK(f.friction == 0.9f && f.buoyancy == 2.0f && f.careful == 0.1f && f.pinch == 3.0f);
 		 } },
+		{ "a clamp holds a body at a tilt until it is grabbed or the glass there breaks", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), water = id(*w, "water"), iron = id(*w, "iron");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 const int v = w->add_vessel(box_shape(16, 22, 2, 2), glass, 100.0f, 60.0f);
+			 CHECK(!w->clamp_vessel(v, 0)); // it has no connection points
+			 auto e = std::make_shared<BodyExtras>();
+			 e->points.push_back({ 1.0f, 4.0f });  // the left wall, near the top
+			 e->points.push_back({ 60.0f, 4.0f }); // nowhere near the glass
+			 e->clamped.x = -1; // a band sticking out a cell on the left
+			 e->clamped.y = 3;
+			 e->clamped.w = 4;
+			 e->clamped.h = 2;
+			 e->clamped.mat.assign(8, iron);
+			 w->set_body_extras(v, e);
+			 auto iron_drawn = [&] {
+				 std::vector<uint8_t> img(256 * 128 * 4);
+				 w->write_render_data(0, 0, 256, 128, img.data());
+				 int n = 0;
+				 for (size_t i = 0; i < img.size(); i += 4) n += (img[i] | (img[i + 1] << 8)) == iron;
+				 return n;
+			 };
+			 w->grab_vessel(v, 100.0f, 60.0f);
+			 for (int t = 0; t < 60; t++) { w->set_vessel_target(v, 100.0f, 60.0f, 0.4f); w->step(); }
+			 fill_inside(*w, v, water, 60);
+			 CHECK(iron_drawn() == 0);
+			 CHECK(!w->clamp_vessel(v, 1));
+			 CHECK(w->clamp_vessel(v, 0));
+			 const int band = iron_drawn();
+			 CHECK(band >= 6 && band <= 10);
+			 CHECK(w->count(iron) == 0); // only drawn
+			 VesselInfo a, b;
+			 w->vessel_info(v, a);
+			 CHECK(a.clamped && !a.held);
+			 const int rock = w->add_vessel(box_shape(8, 8, 4, 4), stone, 100.0f, 20.0f); // falls on it
+			 run(*w, 200);
+			 w->vessel_info(v, b);
+			 CHECK(b.clamped && b.x == a.x && b.y == a.y && b.angle == a.angle);
+			 CHECK(b.angle > 0.3f);
+			 w->remove_vessel(rock);
+			 // Through the hand and back: free, points and art still there.
+			 const int l = w->lift_vessel(v, b.x, b.y);
+			 CHECK(w->lift_clamp_points(l).size() == 2);
+			 int u = -1;
+			 CHECK(w->lower_lift(l, 3, u));
+			 w->vessel_info(u, b);
+			 CHECK(!b.clamped && w->clamp_points(u).size() == 2 && iron_drawn() == 0);
+			 CHECK(w->clamp_vessel(u, 0));
+			 // Breaking glass away from the point changes nothing; at the point it lets go.
+			 run(*w, 5);
+			 w->vessel_info(u, a);
+			 std::vector<VesselRasterCell> cells;
+			 auto erase = [&](int lx0, int ly0, int lx1, int ly1) {
+				 w->vessel_raster(u, cells);
+				 for (const auto &c : cells) {
+					 const int lx = c.local % a.w, ly = c.local / a.w;
+					 if (c.cls == kVesselWall && lx >= lx0 && lx < lx1 && ly >= ly0 && ly < ly1) w->set_cell(int(w->wrap_x(c.x)), c.y, kEmpty);
+				 }
+			 };
+			 erase(13, 0, 16, 5);
+			 run(*w, 30);
+			 w->vessel_info(u, b);
+			 CHECK(b.clamped && b.x == a.x && b.y == a.y);
+			 erase(0, 0, 3, 9);
+			 run(*w, 60);
+			 w->vessel_info(u, b);
+			 CHECK(!b.clamped && b.y > a.y + 5.0f);
+			 // Grabbing takes it out too.
+			 w->set_body_extras(u, e);
+			 const int c = w->add_vessel(box_shape(16, 22, 2, 2), glass, 200.0f, 60.0f);
+			 w->set_body_extras(c, e);
+			 CHECK(w->clamp_vessel(c, 0));
+			 run(*w, 10);
+			 w->grab_vessel(c, 200.0f, 60.0f);
+			 for (int t = 0; t < 40; t++) { w->set_vessel_target(c, 210.0f, 60.0f, 0.0f); w->step(); }
+			 w->vessel_info(c, b);
+			 CHECK(!b.clamped && b.x > 205.0f);
+			 w->release_vessel(c);
+			 run(*w, 100);
+			 w->vessel_info(c, b);
+			 CHECK(b.y > 90.0f);
+		 } },
 	};
 
 	for (auto &t : tests) {

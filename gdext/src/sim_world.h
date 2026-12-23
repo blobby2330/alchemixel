@@ -10,6 +10,7 @@
 #include <godot_cpp/variant/packed_byte_array.hpp>
 #include <godot_cpp/variant/packed_string_array.hpp>
 #include <godot_cpp/variant/packed_int32_array.hpp>
+#include <godot_cpp/variant/packed_vector2_array.hpp>
 #include <godot_cpp/variant/array.hpp>
 
 #include <map>
@@ -61,6 +62,19 @@ public:
 	// 2 inside; mats = w * h material ids (only wall pixels are read). With no
 	// inside pixels the inside is found as for masks.
 	int add_body(int w, int h, const PackedByteArray &classes, const PackedInt32Array &mats, float x, float y);
+	// What an object has besides its shape (see BodyExtras in vessel.h), for a
+	// body that was just added: points where a clamp can hold it, and the art
+	// that shows only while it is clamped or corked ({w, h, mats}, or {}). All
+	// in the coordinates of the cells given to add_body; offset shifts them
+	// for a body whose mask starts elsewhere (chunks).
+	void set_body_extras(int id, const PackedVector2Array &points, const Dictionary &clamped, const Dictionary &corked, const Vector2i &offset);
+	// World positions of a body's or a lifted thing's connection points.
+	PackedVector2Array get_clamp_points(int id) const;
+	PackedVector2Array get_lift_clamp_points(int lift) const;
+	// Fixes a body where it is by one of those points, until it is grabbed,
+	// lifted, stowed or unclamped, or the wall there breaks.
+	bool clamp_vessel(int id, int point);
+	void unclamp_vessel(int id);
 	void remove_vessel(int id);
 	int vessel_at(int x, int y) const;
 	void grab_vessel(int id, float x, float y);
@@ -117,7 +131,7 @@ public:
 	// From the hand into the hotbar: a token, or 0 (powder, unknown handle).
 	int stow_lift(int lift);
 	void forget_lift(int lift);
-	// {careful, handful, pinch} from [hand] in vessels.toml.
+	// {careful, handful, pinch, clamp_reach} from [hand] in vessels.toml.
 	Dictionary get_hand() const;
 	// Plugs the vessel's mouth with `thickness` rows of material (a cork).
 	// Returns the cells placed.
