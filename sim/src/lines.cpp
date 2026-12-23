@@ -679,7 +679,7 @@ bool World::emit_at(int x, int y, const CellData &d) {
 	CellData o = d;
 	o.fx = o.fy = 0;
 	write_cell(idx(c, y), o);
-	stamp_[idx(c, y)] = uint8_t((tick_ & 0x7F) | 0x80);
+	stamp_[idx(c, y)] = uint8_t((tick_ - 1) & 0x7F); // it has its turn this tick (see throw_cell)
 	if (std::fabs(d.temp - ambient_temp) > 0.5f) chunk_at(c, y).hot_next = true;
 	return true;
 }

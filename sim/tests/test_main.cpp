@@ -3001,6 +3001,39 @@ int main(int argc, char **argv) {
 			 CHECK(w->vessel_contents(v, water) == 0 && w->vessel_contents(jar, water) > n / 3); // the rest lies in the sag
 			 CHECK(w->count(water) + w->line_contents(l, water) == n);
 		 } },
+		{ "an end worked loose leaks until it is pushed on again", [] {
+			 auto w = make_world();
+			 MatId water = id(*w, "water"), stone = id(*w, "stone");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 w->vessel_feel.lines.hold = 1.1f; // the tap's own pressure is nearly too much
+			 World::Port tap;
+			 tap.x = 40; tap.y = 40; tap.mat = water; tap.rate = 1.0f;
+			 LineEnd a, b;
+			 a.kind = LineEndKind::Tap;
+			 a.id = w->add_port(tap);
+			 b.x = 120; b.y = 90;
+			 const int l = w->add_line(a, b);
+			 LineInfo i;
+			 int t = 0;
+			 auto near_tap = [&] {
+				 int n = 0;
+				 for (int x = 25; x < 56; x++) for (int y = 20; y < 60; y++) n += w->material_at(x, y) == water;
+				 return n;
+			 };
+			 for (; t < 1000; t++) {
+				 w->step();
+				 CHECK(w->line_info(l, i));
+				 if (i.end[0].leaking) break;
+			 }
+			 CHECK(i.end[0].leaking && i.end[0].at.kind == LineEndKind::Tap && near_tap() == 0);
+			 int wet = 0;
+			 for (int k = 0; k < 60; k++) { w->step(); wet += near_tap(); }
+			 std::printf("  leaks after %d ticks, seat %.2f, %d drops seen\n", t, i.end[0].seat, wet);
+			 CHECK(wet > 0);
+			 w->seat_line_end(l, 0);
+			 run(*w, 60);
+			 CHECK(w->line_info(l, i) && !i.end[0].leaking && i.end[0].at.kind == LineEndKind::Tap && near_tap() == 0); // nor does a drop hang in the air
+		 } },
 	};
 
 	for (auto &t : tests) {
