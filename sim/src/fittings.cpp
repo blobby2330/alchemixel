@@ -109,21 +109,10 @@ void World::set_valve(int id, float setting) {
 	v.pressure_tick = 0; // measure it again, even at rest
 }
 
-// One tick of an open valve. Gas and liquid touching the plug inside go out
-// through it as cells; the air in there is not made of cells, so what goes
-// out is kept as `vented`, and comes back in when the pressure falls.
-void World::run_valve(int id, Vessel &v) {
-	if (v.lid.kind != LidKind::Valve || v.lid.setting <= 0.0f || v.pocket.empty()) return;
+void World::plug_cells(int id, const Vessel &v, std::vector<uint32_t> &liquid, std::vector<uint32_t> &gas,
+		std::vector<uint32_t> &powder, std::vector<uint32_t> &air) {
 	const uint8_t me = uint8_t(id + 1);
 	const VesselLid &l = v.lid;
-	double ox, oy;
-	vessel_local_to_world(v.shape, v.stamped_pose.x, v.stamped_pose.y, v.stamped_pose.a, l.x, l.y, ox, oy);
-	const double ca = std::cos(v.stamped_pose.a), sa = std::sin(v.stamped_pose.a);
-	const double dx = ca * l.nx - sa * l.ny, dy = sa * l.nx + ca * l.ny;
-
-	// What is at the plug, on the inside.
-	std::vector<uint32_t> liquid, gas;
-	bool air = false;
 	const int mark = new_bfs_mark();
 	for (size_t k = 0; k < v.wall_cells.size(); k++) {
 		if (!v.shape.is_fused(v.wall_local[k]) ||
@@ -135,11 +124,30 @@ void World::run_valve(int id, Vessel &v) {
 				const size_t c = idx(wrap_x(x + i), y + j);
 				if (bfs_seen_[c] == mark || region_[c] != me || owner_[c] != 0) continue;
 				bfs_seen_[c] = mark;
-				if (mat_[c] == kEmpty) air = true;
+				if (mat_[c] == kEmpty) air.push_back(uint32_t(c));
 				else if (mats_[mat_[c]].phase == Phase::Gas) gas.push_back(uint32_t(c));
 				else if (mats_[mat_[c]].phase == Phase::Liquid) liquid.push_back(uint32_t(c));
+				else if (mats_[mat_[c]].phase == Phase::Powder) powder.push_back(uint32_t(c));
 			}
 	}
+}
+
+// One tick of an open valve. Gas and liquid touching the plug inside go out
+// through it as cells; the air in there is not made of cells, so what goes
+// out is kept as `vented`, and comes back in when the pressure falls.
+void World::run_valve(int id, Vessel &v) {
+	if (v.lid.kind != LidKind::Valve || v.lid.setting <= 0.0f || v.pocket.empty()) return;
+	if (line_on(LineEndKind::Valve, id)) return; // it goes into the line (lines.cpp)
+	const uint8_t me = uint8_t(id + 1);
+	const VesselLid &l = v.lid;
+	double ox, oy;
+	vessel_local_to_world(v.shape, v.stamped_pose.x, v.stamped_pose.y, v.stamped_pose.a, l.x, l.y, ox, oy);
+	const double ca = std::cos(v.stamped_pose.a), sa = std::sin(v.stamped_pose.a);
+	const double dx = ca * l.nx - sa * l.ny, dy = sa * l.nx + ca * l.ny;
+
+	std::vector<uint32_t> liquid, gas, powder, air_cells;
+	plug_cells(id, v, liquid, gas, powder, air_cells);
+	const bool air = !air_cells.empty();
 	// Whether the outside end is free.
 	const int ex = int(std::floor(ox + dx * 0.6)), ey = int(std::floor(oy + dy * 0.6));
 	if (ey < 0 || ey >= h_) return;
@@ -227,6 +235,7 @@ void World::update_ports() {
 	for (auto &e : ports_) {
 		PortState &s = e.second;
 		const Port &p = s.info.port;
+		if (line_on(LineEndKind::Tap, e.first)) continue; // it runs into the line (lines.cpp)
 		s.info.moved = 0;
 		if (p.rate <= 0.0f) {
 			s.acc = 0.0f;

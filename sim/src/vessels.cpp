@@ -187,6 +187,22 @@ bool parse_vessel_config(std::string_view toml_text, VesselFeel &feel, std::vect
 		get("pop_speed", f.pop_speed);
 		get("blast", f.blast);
 	}
+	if (const toml::table *t = root["lines"].as_table()) {
+		LineFeel &l = f.lines;
+		auto get = [&](const char *key, float &out, float lo, float hi) {
+			if (auto v = (*t)[key].value<double>()) out = std::clamp(float(*v), lo, hi);
+		};
+		get("head", l.head, 0.0f, 1.0f);
+		get("speed", l.speed, 0.0f, 100.0f);
+		get("max_speed", l.max_speed, 0.01f, 0.99f);
+		get("tap_pressure", l.tap_pressure, 0.0f, 100.0f);
+		get("hold", l.hold, 0.05f, 100.0f);
+		get("blow", l.blow, 0.05f, 100.0f);
+		get("slip", l.slip, 0.0f, 1.0f);
+		get("cooling", l.cooling, 0.0f, 1.0f);
+		get("slack", l.slack, 1.0f, 3.0f);
+		get("max_length", l.max_length, 32.0f, 2000.0f);
+	}
 	f.gravity = std::max(0.001f, f.gravity);
 	f.follow = std::clamp(f.follow, 0.01f, 1.0f);
 	f.max_speed = std::clamp(f.max_speed, 0.1f, float(kMaxReach) * 0.5f);
@@ -307,6 +323,13 @@ const char *sim_event_type_name(SimEventType t) {
 		case SimEventType::Grind: return "grind";
 		case SimEventType::Squeeze: return "squeeze";
 		case SimEventType::Lid: return "lid";
+		case SimEventType::LineClog: return "line_clog";
+		case SimEventType::LineClear: return "line_clear";
+		case SimEventType::LineRattle: return "line_rattle";
+		case SimEventType::LinePop: return "line_pop";
+		case SimEventType::LineLeak: return "line_leak";
+		case SimEventType::LineOn: return "line_on";
+		case SimEventType::LineOff: return "line_off";
 		default: return "none";
 	}
 }

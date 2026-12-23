@@ -2296,6 +2296,286 @@ int main(int argc, char **argv) {
 			 CHECK(left < n - 10 && left > n / 4);
 			 CHECK(w->count(water) == n);
 		 } },
+		{ "a line carries water from a tap to a beaker, and nothing gets lost", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), water = id(*w, "water");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 const int v = w->add_vessel(box_shape(40, 30, 2, 2), glass, 150.0f, 100.0f);
+			 run(*w, 60);
+			 World::Port tap;
+			 tap.x = 40; tap.y = 40; tap.w = 3; tap.mat = water; tap.rate = 3.0f;
+			 const int t = w->add_port(tap);
+			 LineEnd a, b;
+			 CHECK(w->line_port_near(44.0f, 43.0f, 8.0f, a) && a.kind == LineEndKind::Tap && a.id == t);
+			 b.x = 150.0f; b.y = 95.0f;
+			 const int l = w->add_line(a, b);
+			 CHECK(l > 0 && !w->line_port_near(44.0f, 43.0f, 8.0f, a)); // taken
+			 run(*w, 700);
+			 World::PortInfo p;
+			 LineInfo i;
+			 CHECK(w->port_info(t, p) && w->line_info(l, i));
+			 std::printf("  %d in, %d in the beaker, %d in %d slots, flow %.2f\n", int(p.total), w->vessel_contents(v, water), w->line_contents(l), i.length, i.flow);
+			 CHECK(p.total > 300 && w->count(water) + w->line_contents(l, water) == int(p.total));
+			 CHECK(w->vessel_contents(v, water) == w->count(water) && w->count(water) > 100);
+			 CHECK(i.flow > 0.3f && i.clog < 0);
+			 // The workshop swaps the port for a new one: the line stays on. Shut, it stops.
+			 const int u = w->add_port(tap);
+			 w->move_line_port(t, u);
+			 w->remove_port(t);
+			 w->set_port_rate(u, 0.0f);
+			 run(*w, 900);
+			 const int n = w->count(water);
+			 run(*w, 100);
+			 CHECK(w->line_info(l, i) && i.end[0].at.kind == LineEndKind::Tap && i.end[0].shut && w->count(water) <= n + 2);
+			 // Taken away, what is in it spills.
+			 const int all = w->count(water) + w->line_contents(l);
+			 w->remove_line(l);
+			 CHECK(w->line_ids().empty() && w->count(water) == all);
+			 w->add_line(b, a);
+			 w->clear();
+			 CHECK(w->line_ids().empty());
+		 } },
+		{ "a line siphons over a rim until the levels are even", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), water = id(*w, "water");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 const int a = w->add_vessel(box_shape(30, 60, 2, 2), glass, 70.0f, 85.0f);
+			 const int b = w->add_vessel(box_shape(30, 60, 2, 2), glass, 150.0f, 85.0f);
+			 run(*w, 80);
+			 const int all = fill_inside(*w, a, water, 70);
+			 LineEnd p, q;
+			 p.x = 70.0f; p.y = 114.0f;
+			 q.x = 150.0f; q.y = 114.0f;
+			 const int l = w->add_line(p, q);
+			 LineInfo i;
+			 CHECK(w->line_info(l, i) && i.end[0].at.id == a && i.end[1].at.id == b);
+			 run(*w, 2500);
+			 const int na = w->vessel_contents(a, water), nb = w->vessel_contents(b, water);
+			 std::printf("  %d of %d and %d, %d in the line\n", na, all, nb, w->line_contents(l));
+			 CHECK(na + nb + w->line_contents(l) == all);
+			 CHECK(std::abs(na - nb) < all / 5);
+			 // The end goes along with its beaker; a beaker taken away lets go of it.
+			 w->remove_vessel(b);
+			 run(*w, 2);
+			 CHECK(w->line_info(l, i) && i.end[1].at.kind == LineEndKind::Loose);
+		 } },
+		{ "steam goes through a line, condenses on the way and saves the flask", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), iron = id(*w, "iron"), water = id(*w, "water");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 const int v = w->add_vessel(box_shape(16, 22, 2, 2), glass, 60.0f, 105.0f);
+			 const int u = w->add_vessel(box_shape(24, 22, 2, 2), glass, 150.0f, 105.0f);
+			 run(*w, 60);
+			 fill_inside(*w, v, water, 108);
+			 CHECK(w->set_lid(v, LidKind::Valve, iron));
+			 w->set_valve(v, 1.0f);
+			 LineEnd a, b;
+			 CHECK(w->line_port_near(60.0f, 90.0f, 12.0f, a) && a.kind == LineEndKind::Valve && a.id == v);
+			 b.x = 150.0f; b.y = 100.0f;
+			 const int l = w->add_line(a, b);
+			 CHECK(l > 0);
+			 w->set_line_slack(l, 1.0f); // straight and sloping, or all of it would stay in the sag
+			 VesselInfo i;
+			 float most = 0.0f;
+			 for (int t = 0; t < 1500; t++) {
+				 for (const auto &c : { 56, 60, 64 }) w->heat_circle(c, 116, 2, 5.0f);
+				 w->step();
+				 if (!w->vessel_info(v, i) || i.lid != LidKind::Valve) break;
+				 most = std::max(most, i.pressure);
+			 }
+			 LineInfo n;
+			 w->line_info(l, n);
+			 std::printf("  at most %.2f atm, %d water in the other, line end %d\n", most, w->vessel_contents(u, water), int(n.end[0].at.kind));
+			 CHECK(i.lid == LidKind::Valve && n.end[0].at.kind == LineEndKind::Valve);
+			 CHECK(w->vessel_contents(u, water) > 10);
+		 } },
+		{ "sand clogs a line, which swells and runs dry past it until it is shaken loose", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), water = id(*w, "water"), sand = id(*w, "sand");
+			 for (int x = 0; x < 256; x++) for (int y = 0; y < 128; y++)
+				 if (y >= 120 || (y > 20 && y < 56 && (x == 20 || x == 70 || (x > 20 && x < 70 && y > 52)))) w->set_cell(x, y, stone);
+			 for (int x = 21; x < 70; x++) for (int y = 30; y < 53; y++) w->set_cell(x, y, y > 46 ? sand : water);
+			 run(*w, 30);
+			 LineEnd a, b;
+			 a.x = 45.0f; a.y = 50.0f; // down in the sand
+			 b.x = 120.0f; b.y = 100.0f;
+			 const int l = w->add_line(a, b);
+			 LineInfo i;
+			 int at = -1;
+			 for (int t = 0; t < 3000 && at < 0; t++) {
+				 w->step();
+				 w->line_info(l, i);
+				 if (i.clog >= 0) at = t;
+			 }
+			 CHECK(at >= 0 && i.clog_mat == sand && !i.clog_frozen);
+			 run(*w, 600);
+			 w->line_info(l, i);
+			 int before = 0, past = 0;
+			 for (int s = 0; s < i.length; s++) for (int k = 0; k < kLineBore; k++) {
+				 if (w->line_cell(l, s, k) == kEmpty) continue;
+				 if (s < i.clog) before++;
+				 else if (s > i.clog + i.clog_length) past++;
+			 }
+			 std::printf("  clogged after %d ticks at slot %d of %d (%d long), %d cells before it, %d past it\n", at, i.clog, i.length, i.clog_length, before, past);
+			 CHECK(i.clog >= 0 && past <= 4 && std::fabs(i.flow) < 0.01f);
+			 // It is drawn: the tube is in the picture, and wider at the clog than at the dry end.
+			 std::vector<uint8_t> c(256 * 128 * 4), e(c.size()), t(c.size());
+			 CHECK(w->write_line_data(0, 0, 256, 128, c.data(), e.data(), t.data()));
+			 int grains = 0;
+			 for (size_t q = 0; q < c.size(); q += 4) grains += (c[q] | (c[q + 1] << 8)) == sand;
+			 CHECK(grains >= 4);
+			 CHECK(!w->write_line_data(0, 0, 8, 8, c.data(), e.data(), t.data()));
+			 // Shaken wherever it sticks, it runs again.
+			 const int out = w->count(water);
+			 int slot = 0;
+			 CHECK(w->line_at(i.clog_x, i.clog_y, 4.0f, slot) == l);
+			 int freed = 0;
+			 float flow = 0.0f;
+			 for (int q = 0; q < 900; q++) {
+				 w->line_info(l, i);
+				 if (i.clog >= 0) freed += w->work_line(l, i.clog_x, i.clog_y, 0.05f);
+				 w->step();
+				 flow = std::max(flow, i.flow);
+			 }
+			 std::printf("  shaken for %d ticks, flow up to %.2f\n", freed, flow);
+			 CHECK(freed > 15 && flow > 0.2f && w->count(water) != out - 1000);
+			 CHECK(!w->work_line(l, 200.0f, 10.0f, 1.0f) || i.clog >= 0);
+		 } },
+		{ "water dissolves a salt clog, and ice in a line melts in the warmth", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), water = id(*w, "water"), salt = id(*w, "salt"), ice = id(*w, "ice");
+			 for (int x = 21; x < 70; x++) w->set_cell(x, 41, stone);
+			 for (int y = 20; y < 42; y++) { w->set_cell(20, y, stone); w->set_cell(70, y, stone); }
+			 for (int x = 21; x < 70; x++) for (int y = 35; y < 41; y++) w->set_cell(x, y, salt);
+			 LineEnd a, b;
+			 a.x = 45.0f; a.y = 39.0f;
+			 b.x = 45.0f; b.y = 90.0f;
+			 const int l = w->add_line(a, b);
+			 LineInfo i;
+			 w->add_air_pressure(45.0f, 30.0f, 10.0f, 3.0f); // presses some in
+			 for (int t = 0; t < 400; t++) {
+				 w->push_air(45.0f, 38.0f, 8.0f, 0.0f, 3.0f, 0.5f);
+				 w->step();
+			 }
+			 w->line_info(l, i);
+			 std::printf("  %d salt in the line, clog %d\n", w->line_contents(l, salt), i.clog);
+			 // The other way: a basin of water over a line, chilled until it freezes.
+			 auto x = make_world();
+			 for (int q = 21; q < 70; q++) x->set_cell(q, 41, stone);
+			 for (int y = 20; y < 42; y++) { x->set_cell(20, y, stone); x->set_cell(70, y, stone); }
+			 for (int q = 21; q < 70; q++) for (int y = 25; y < 41; y++) x->set_cell(q, y, water);
+			 a.y = 39.0f;
+			 b.x = 100.0f; b.y = 80.0f;
+			 const int m = x->add_line(a, b);
+			 run(*x, 200);
+			 CHECK(x->line_info(m, i) && i.flow > 0.2f);
+			 int t = 0;
+			 for (; t < 1500 && i.clog < 0; t++) { x->heat_circle(90, 62, 6, -8.0f); x->step(); x->line_info(m, i); }
+			 std::printf("  frozen after %d ticks\n", t);
+			 CHECK(i.clog >= 0 && i.clog_frozen && i.clog_mat == ice);
+			 for (t = 0; t < 1500 && i.clog >= 0; t++) { x->heat_circle(90, 62, 6, 8.0f); x->step(); x->line_info(m, i); }
+			 std::printf("  thawed after %d ticks\n", t);
+			 CHECK(i.clog < 0);
+		 } },
+		{ "too much pressure rattles a line's end, works it loose and pops it off", [] {
+			 for (const bool vent : { false, true }) {
+				 auto w = make_world();
+				 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), iron = id(*w, "iron"), water = id(*w, "water");
+				 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+				 const int v = w->add_vessel(box_shape(26, 30, 2, 2), glass, 60.0f, 100.0f);
+				 const int u = w->add_vessel(box_shape(16, 22, 2, 2), glass, 100.0f, 105.0f);
+				 run(*w, 60);
+				 fill_inside(*w, v, water, 102);
+				 CHECK(w->set_lid(v, LidKind::Valve, iron) && w->set_lid(u, LidKind::Valve, iron));
+				 w->set_valve(v, 1.0f); // and the other one stays shut
+				 LineEnd a, b;
+				 a.kind = b.kind = LineEndKind::Valve;
+				 a.id = v;
+				 b.id = u;
+				 const int l = w->add_line(a, b);
+				 CHECK(l > 0);
+				 uint64_t cursor = 0;
+				 int rattles = 0, pops = 0, leaks = 0;
+				 LineInfo i;
+				 float seat = 1.0f;
+				 for (int t = 0; t < 2500 && pops == 0; t++) {
+					 if (!vent || rattles == 0) for (const auto &c : { 52, 56, 60, 64, 68 }) w->heat_circle(c, 116, 2, 4.0f);
+					 if (vent && rattles >= 3) w->set_lid(u, LidKind::None);
+					 w->step();
+					 std::vector<SimEvent> ev;
+					 w->events().read(cursor, ev);
+					 for (const SimEvent &e : ev) {
+						 rattles += e.type == SimEventType::LineRattle;
+						 pops += e.type == SimEventType::LinePop;
+						 leaks += e.type == SimEventType::LineLeak;
+					 }
+					 w->line_info(l, i);
+					 if (i.end[0].at.kind == LineEndKind::Valve) seat = std::min(seat, i.end[0].seat);
+				 }
+				 VesselInfo f;
+				 const bool whole = w->vessel_info(v, f) && f.lid == LidKind::Valve;
+				 std::printf("  %s: %d rattles, %d pops, %d leaks, seat %.2f, flask %s\n", vent ? "vented" : "left", rattles, pops, leaks, seat, whole ? "whole" : "gone");
+				 CHECK(rattles > 1 && whole);
+				 CHECK((pops > 0) == !vent);
+				 CHECK(seat < 1.0f);
+				 if (vent) {
+					 w->seat_line_end(l, 0);
+					 w->line_info(l, i);
+					 CHECK(i.end[0].seat == 1.0f && i.end[0].strain == 0.0f);
+				 }
+			 }
+		 } },
+		{ "a one-way valve stops a line running backwards", [] {
+			 for (const int dir : { 0, 1, -1 }) {
+				 auto w = make_world();
+				 MatId stone = id(*w, "stone"), water = id(*w, "water");
+				 for (int x = 21; x < 70; x++) w->set_cell(x, 41, stone);
+				 for (int y = 20; y < 42; y++) { w->set_cell(20, y, stone); w->set_cell(70, y, stone); }
+				 for (int x = 21; x < 70; x++) for (int y = 25; y < 41; y++) w->set_cell(x, y, water);
+				 LineEnd a, b;
+				 a.x = 100.0f; a.y = 80.0f; // the low end is end 0
+				 b.x = 45.0f; b.y = 39.0f;
+				 const int l = w->add_line(a, b);
+				 w->set_line_one_way(l, dir);
+				 run(*w, 400);
+				 LineInfo i;
+				 CHECK(w->line_info(l, i) && i.one_way == dir);
+				 CHECK(dir == 1 ? i.flow == 0.0f : i.flow < -0.2f);
+			 }
+		 } },
+		{ "a pulled line comes off, and lines are the same on any number of threads", [] {
+			 std::vector<int> sums;
+			 for (const unsigned threads : { 1u, 4u }) {
+				 auto w = make_world(256, 128, threads);
+				 MatId glass = id(*w, "glass"), iron = id(*w, "iron"), water = id(*w, "water");
+				 const int v = w->add_vessel(box_shape(16, 22, 2, 2), glass, 100.0f, 60.0f);
+				 w->grab_vessel(v, 100.0f, 60.0f);
+				 hold_move(*w, v, 100.0f, 60.0f, 0.0f, 20);
+				 CHECK(w->set_lid(v, LidKind::Valve, iron));
+				 World::Port tap;
+				 tap.x = 40; tap.y = 40; tap.mat = water; tap.rate = 1.0f;
+				 LineEnd a, b;
+				 a.kind = LineEndKind::Tap;
+				 a.id = w->add_port(tap);
+				 b.kind = LineEndKind::Valve;
+				 b.id = v;
+				 w->set_valve(v, 1.0f);
+				 const int l = w->add_line(a, b);
+				 hold_move(*w, v, 100.0f, 60.0f, 0.0f, 400);
+				 LineInfo i;
+				 VesselInfo f;
+				 w->vessel_info(v, f);
+				 CHECK(w->line_info(l, i) && i.end[1].at.kind == LineEndKind::Valve && w->vessel_contents(v, water) > 10);
+				 CHECK(f.pressure > 1.1f); // water pressed in with nowhere for the air to go
+				 int sum = 0;
+				 for (int s = 0; s < i.length; s++) sum = sum * 31 + w->line_cell(l, s, 0) + 7 * w->line_cell(l, s, 1);
+				 for (int x = 0; x < 256; x++) for (int y = 0; y < 128; y++) sum = sum * 31 + w->material_at(x, y);
+				 sums.push_back(sum);
+				 hold_move(*w, v, 180.0f, 100.0f, 0.0f, 120);
+				 CHECK(w->line_info(l, i) && (i.end[1].at.kind == LineEndKind::Loose || i.end[0].at.kind == LineEndKind::Loose));
+			 }
+			 CHECK(sums[0] == sums[1]);
+		 } },
 	};
 
 	for (auto &t : tests) {

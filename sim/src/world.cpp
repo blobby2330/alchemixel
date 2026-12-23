@@ -233,6 +233,7 @@ void World::clear() {
 	vessels_.clear();
 	lifts_.clear();
 	ports_.clear();
+	lines_.clear();
 	covers_.clear();
 	physics_clear_terrain();
 	{
@@ -296,6 +297,7 @@ void World::step() {
 	auto tv = Clock::now();
 	update_vessels();
 	update_lifts();
+	update_lines();
 	update_ports();
 	stats_.vessel_ms = ms_since(tv);
 

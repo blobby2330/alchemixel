@@ -637,6 +637,123 @@ Dictionary SimWorld::poll_events(int64_t cursor, int max_events) const {
 	return d;
 }
 
+static alx::LineEnd to_line_end(int kind, int id, const Vector2 &p) {
+	alx::LineEnd e;
+	e.kind = alx::LineEndKind(std::clamp(kind, 0, int(alx::LineEndKind::Tap)));
+	e.id = id;
+	e.x = float(p.x);
+	e.y = float(p.y);
+	return e;
+}
+
+int SimWorld::add_line(int kind_a, int id_a, const Vector2 &a, int kind_b, int id_b, const Vector2 &b) {
+	return world_ ? world_->add_line(to_line_end(kind_a, id_a, a), to_line_end(kind_b, id_b, b)) : 0;
+}
+
+void SimWorld::remove_line(int line) {
+	if (world_) world_->remove_line(line);
+}
+
+bool SimWorld::set_line_end(int line, int end, int kind, int id, const Vector2 &pos) {
+	return world_ && world_->set_line_end(line, end, to_line_end(kind, id, pos));
+}
+
+void SimWorld::seat_line_end(int line, int end) {
+	if (world_) world_->seat_line_end(line, end);
+}
+
+void SimWorld::set_line_one_way(int line, int dir) {
+	if (world_) world_->set_line_one_way(line, dir);
+}
+
+void SimWorld::set_line_slack(int line, float slack) {
+	if (world_) world_->set_line_slack(line, slack);
+}
+
+bool SimWorld::work_line(int line, const Vector2 &pos, float amount) {
+	return world_ && world_->work_line(line, float(pos.x), float(pos.y), amount);
+}
+
+void SimWorld::move_line_port(int from, int to) {
+	if (world_) world_->move_line_port(from, to);
+}
+
+PackedInt32Array SimWorld::get_line_ids() const {
+	PackedInt32Array out;
+	if (!world_) return out;
+	for (int id : world_->line_ids()) out.push_back(id);
+	return out;
+}
+
+Dictionary SimWorld::get_line_info(int line) const {
+	Dictionary d;
+	alx::LineInfo l;
+	if (!world_ || !world_->line_info(line, l)) return d;
+	Array ends;
+	for (const alx::LineEndInfo &e : l.end) {
+		Dictionary o;
+		o["kind"] = int(e.at.kind);
+		o["id"] = e.at.id;
+		o["pos"] = Vector2(e.at.x, e.at.y);
+		o["dir"] = Vector2(e.dx, e.dy);
+		o["over"] = e.over;
+		o["seat"] = e.seat;
+		o["strain"] = e.strain;
+		o["leaking"] = e.leaking;
+		o["shut"] = e.shut;
+		ends.push_back(o);
+	}
+	d["ends"] = ends;
+	d["length"] = l.length;
+	d["flow"] = l.flow;
+	d["one_way"] = l.one_way;
+	d["slack"] = l.slack;
+	d["filled"] = l.filled;
+	d["clog"] = l.clog;
+	d["clog_length"] = l.clog_length;
+	d["clog_material"] = int(l.clog_mat);
+	d["clog_frozen"] = l.clog_frozen;
+	d["clog_pos"] = Vector2(l.clog_x, l.clog_y);
+	d["clog_over"] = l.clog_over;
+	return d;
+}
+
+Dictionary SimWorld::line_port_near(const Vector2 &pos, float reach) const {
+	Dictionary d;
+	alx::LineEnd e;
+	if (!world_ || !world_->line_port_near(float(pos.x), float(pos.y), reach, e)) return d;
+	d["kind"] = int(e.kind);
+	d["id"] = e.id;
+	d["pos"] = Vector2(e.x, e.y);
+	return d;
+}
+
+Dictionary SimWorld::line_at(const Vector2 &pos, float reach) const {
+	Dictionary d;
+	int slot = 0;
+	const int line = world_ ? world_->line_at(float(pos.x), float(pos.y), reach, slot) : 0;
+	if (line <= 0) return d;
+	d["line"] = line;
+	d["slot"] = slot;
+	const alx::MatId a = world_->line_cell(line, slot, 0);
+	d["material"] = int(a != alx::kEmpty ? a : world_->line_cell(line, slot, 1));
+	return d;
+}
+
+Dictionary SimWorld::get_line_view(int x0, int y0, int w, int h, int only) const {
+	Dictionary d;
+	if (!world_ || w <= 0 || h <= 0 || world_->line_ids().empty()) return d;
+	PackedByteArray img[3];
+	for (PackedByteArray &a : img) {
+		a.resize(int64_t(w) * h * 4);
+		a.fill(0);
+	}
+	if (!world_->write_line_data(x0, y0, w, h, img[0].ptrw(), img[1].ptrw(), img[2].ptrw(), only)) return d;
+	const char *names[3] = { "cells", "essences", "tubes" };
+	for (int k = 0; k < 3; k++) d[names[k]] = Image::create_from_data(w, h, false, Image::FORMAT_RGBA8, img[k]);
+	return d;
+}
+
 PackedInt32Array SimWorld::get_vessel_ids() const {
 	PackedInt32Array out;
 	if (!world_) return out;
@@ -831,6 +948,19 @@ void SimWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_port_info", "port"), &SimWorld::get_port_info);
 	ClassDB::bind_method(D_METHOD("set_covers", "rects"), &SimWorld::set_covers);
 	ClassDB::bind_method(D_METHOD("is_covered", "x", "y"), &SimWorld::is_covered);
+	ClassDB::bind_method(D_METHOD("add_line", "kind_a", "id_a", "a", "kind_b", "id_b", "b"), &SimWorld::add_line);
+	ClassDB::bind_method(D_METHOD("remove_line", "line"), &SimWorld::remove_line);
+	ClassDB::bind_method(D_METHOD("set_line_end", "line", "end", "kind", "id", "pos"), &SimWorld::set_line_end);
+	ClassDB::bind_method(D_METHOD("seat_line_end", "line", "end"), &SimWorld::seat_line_end);
+	ClassDB::bind_method(D_METHOD("set_line_one_way", "line", "dir"), &SimWorld::set_line_one_way);
+	ClassDB::bind_method(D_METHOD("set_line_slack", "line", "slack"), &SimWorld::set_line_slack);
+	ClassDB::bind_method(D_METHOD("work_line", "line", "pos", "amount"), &SimWorld::work_line);
+	ClassDB::bind_method(D_METHOD("move_line_port", "from", "to"), &SimWorld::move_line_port);
+	ClassDB::bind_method(D_METHOD("get_line_ids"), &SimWorld::get_line_ids);
+	ClassDB::bind_method(D_METHOD("get_line_info", "line"), &SimWorld::get_line_info);
+	ClassDB::bind_method(D_METHOD("line_port_near", "pos", "reach"), &SimWorld::line_port_near);
+	ClassDB::bind_method(D_METHOD("line_at", "pos", "reach"), &SimWorld::line_at);
+	ClassDB::bind_method(D_METHOD("get_line_view", "x0", "y0", "w", "h", "only"), &SimWorld::get_line_view, DEFVAL(0));
 	ClassDB::bind_method(D_METHOD("blast", "x", "y", "strength", "radius"), &SimWorld::blast);
 	ClassDB::bind_method(D_METHOD("add_chunk", "cells", "vx", "vy"), &SimWorld::add_chunk, DEFVAL(0.0f), DEFVAL(0.0f));
 	ClassDB::bind_method(D_METHOD("loosen", "x", "y", "max_cells"), &SimWorld::loosen, DEFVAL(4096));

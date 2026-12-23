@@ -15,6 +15,7 @@
 // walls, and a pose that would overlap something solid is refused.
 #pragma once
 
+#include "alx/line.h"
 #include "alx/material.h"
 
 #include <array>
@@ -170,6 +171,7 @@ struct VesselFeel {
 	float boil_shift = 15.0f;   // degrees C a liquid's boiling point (and a gas's condensing point) rises per atm of overpressure
 	float pop_speed = 2.5f;     // cells per tick a popped stopper leaves with at 1 atm of overpressure (grows with its square root)
 	float blast = 1.0f;         // scales how hard a pop or burst throws contents and nearby things
+	LineFeel lines;             // fluid and gas lines ([lines] in vessels.toml)
 };
 
 // Tuning of the open air (World's air grid, see world.h). [air] in vessels.toml.

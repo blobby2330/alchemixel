@@ -3,6 +3,7 @@
 #pragma once
 
 #include "alx/events.h"
+#include "alx/line.h"
 #include "alx/material.h"
 #include "alx/thread_pool.h"
 #include "alx/vessel.h"
@@ -277,6 +278,64 @@ public:
 	void remove_port(int port) { ports_.erase(port); }
 	bool port_info(int port, PortInfo &out) const;
 
+	// ---------------------------------------------------------- lines
+	// A line joins two ends: valve lids, taps, or just somewhere in the room
+	// (over a beaker, down in a basin). It hangs behind the simulation like a
+	// rope and touches nothing. Inside is no simulation of its own but a queue
+	// of real cells, kLineBore side by side: they keep their mixture, heat and
+	// essences, cool towards the air the tube hangs in (so steam condenses on
+	// the way), freeze, melt and react with their neighbours.
+	//
+	// The contents move by the pressure at both ends (a sealed vessel's, the
+	// open air's, the depth of the liquid the end is in) and by their own
+	// weight, so a line siphons; valves, taps and thick liquids slow them
+	// down. What does not fit out at the far end waits.
+	//
+	// What goes wrong shows, and can be put right by hand:
+	// - Grains fall behind at bends and on the way up. Where they fill the tube
+	//   they jam: the tube swells behind the clog and runs dry past it.
+	//   Squeezing and shaking the spot (work_line) loosens it, a solvent eats
+	//   it, enough pressure (`blow`) pushes it through. Contents that froze
+	//   solid have to be warmed.
+	// - An end under too much pressure rattles, then pops off and whips about,
+	//   spraying. Rattling and pulling work it loose, and a loose end leaks
+	//   until it is pushed back on (seat_line_end).
+	// - Flow the wrong way: raise the source, or fit a one-way valve.
+	// Line* events tell of each.
+	//
+	// Lines are named by handles (>= 1); clear() removes them. An end is 0 or 1.
+	int add_line(const LineEnd &a, const LineEnd &b); // 0 if an end cannot go there
+	// Takes the line away; what was in it spills where it hung.
+	void remove_line(int line);
+	// Puts an end somewhere else. For the Hand kind call it every tick with
+	// where the hand is: the tube gets as long as it needs to. False (and it
+	// stays as it was) if there is no such valve or tap, or it is taken.
+	bool set_line_end(int line, int end, const LineEnd &to);
+	void seat_line_end(int line, int end); // pushes it back on
+	void set_line_one_way(int line, int dir);
+	// How much longer than the way between its ends the line is, 1 (pulled
+	// straight, so that nothing stays behind in a sag) to 2.
+	void set_line_slack(int line, float slack);
+	// Squeezes and shakes the tube near (x, y); amounts add up, and at 1 the
+	// grains there come loose. True if there was a clog to work on.
+	bool work_line(int line, float x, float y, float amount);
+	// The nearest free valve or tap within reach. False if there is none.
+	bool line_port_near(float x, float y, float reach, LineEnd &out) const;
+	// Everything on tap `from` goes over to tap `to` (the workshop was edited).
+	void move_line_port(int from, int to);
+	std::vector<int> line_ids() const;
+	bool line_info(int line, LineInfo &out) const;
+	// The nearest line whose tube passes within reach of (x, y), or 0, and the slot there.
+	int line_at(float x, float y, float reach, int &slot) const;
+	// The material in a slot (kEmpty = air), for tests and probes.
+	MatId line_cell(int line, int slot, int lane) const;
+	int line_contents(int line, MatId m = kNoMat) const; // kNoMat = anything but air
+	// Draws the lines over a window: contents as write_render_data does (0
+	// where there is none) and their essences, and the tubes as RGBA (not
+	// premultiplied) to go over them. only > 0: just that line. False (and
+	// nothing is written) if there is none in the window.
+	bool write_line_data(int x0, int y0, int w, int h, uint8_t *cells, uint8_t *essences, uint8_t *tubes, int only = 0) const;
+
 	// ---------------------------------------------------------- covers
 	// Places something in front of the simulation hides, such as a cabinet
 	// with its doors shut: nothing lifted can be put down there. What is
@@ -454,6 +513,38 @@ private:
 		int8_t fx, fy;
 	};
 
+	// Lines (lines.cpp).
+	struct LineEndState {
+		LineEndKind kind = LineEndKind::Open;
+		int id = -1;           // vessel or port
+		uint64_t body = 0;     // the vessel's, to notice when another took over its id
+		float lx = 0, ly = 0;  // Open in a vessel: where, in mask coordinates
+		float side = 1;        // Valve: which side of it the tube leaves
+		double x = 0, y = 0;   // x unwrapped, near the rest of the tube
+		double dx = 0, dy = 1; // out of the tube
+		float seat = 1, strain = 0, over = 0, leak = 0;
+		bool shut = false;
+	};
+	struct Line {
+		LineEndState end[2];
+		std::vector<CellData> cells;  // kLineBore per slot
+		std::vector<uint8_t> jam;     // per slot: grains stuck fast
+		std::vector<uint16_t> loose;  // per slot: ticks its grains do not jam
+		std::vector<float> over;      // per slot: atm over the room
+		std::vector<double> x, y, px, py; // rope nodes, now and a tick ago
+		std::vector<float> sx, sy, bend;  // per slot: where it is, and how sharply it turns there
+		int still = 0;                // ticks the rope has hung still
+		float acc[2] = { 0, 0 };      // steps not yet taken: at each end (0 also when nothing is in the way)
+		float flow = 0;               // slots per tick, smoothed
+		int64_t travel = 0;           // slots moved so far, for drawing
+		int one_way = 0;
+		float slack = 0;              // 0: as LineFeel has it
+		float work = 0;               // squeezing done
+		float blow = 0;
+		bool clogged = false;
+		int slots() const { return int(jam.size()); }
+	};
+
 	// A wall cell that changed material (melted, burnt, ...), queued by
 	// whichever thread changed it and handled on the stepping thread.
 	struct PendingLoss {
@@ -528,6 +619,30 @@ private:
 	// Lifting (lift.cpp)
 	void update_lifts();
 	void update_ports(); // fittings.cpp
+	// What touches the inside of the lid's plug (fittings.cpp).
+	void plug_cells(int id, const Vessel &v, std::vector<uint32_t> &liquid, std::vector<uint32_t> &gas,
+			std::vector<uint32_t> &powder, std::vector<uint32_t> &air);
+
+	// Lines (lines.cpp)
+	void update_lines();
+	void update_line(int id, Line &l);
+	bool line_on(LineEndKind kind, int id) const; // a line is on that valve or tap
+	bool place_line_end(Line &l, int e); // finds where it is now; false if what it was on is gone
+	void loosen_line_end(int id, Line &l, int e, SimEventType why);
+	void fit_line_length(Line &l, int e);
+	void move_rope(Line &l);
+	void line_slots(Line &l) const;
+	void line_chemistry(Line &l, uint32_t &rng);
+	void line_settle(Line &l, uint32_t &rng);
+	void line_jams(int id, Line &l);
+	void line_flow(int id, Line &l, uint32_t &rng);
+	void line_strain(int id, Line &l, uint32_t &rng);
+	bool line_blocked(const Line &l, int slot) const;
+	bool line_take(Line &l, int e, bool only_matter, CellData &out, uint32_t &rng);
+	bool line_give(Line &l, int e, const CellData &d, float speed, uint32_t &rng);
+	bool emit_at(int x, int y, const CellData &d);
+	void line_event(SimEventType t, double x, double y, float value, uint32_t data);
+
 	bool lift_cell_blocked(int x, int y, bool wall) const;
 	bool powder_can_go(int x, int y) const;
 	bool drop_powder(const Lift &l);
@@ -664,6 +779,8 @@ private:
 	};
 	std::map<int, PortState> ports_;
 	int next_port_ = 1;
+	std::map<int, Line> lines_;
+	int next_line_ = 1;
 	std::vector<Cover> covers_;
 	std::unique_ptr<Physics, PhysicsDeleter> phys_;
 	VesselFeel applied_feel_;          // feel the Box2D world was last set up with

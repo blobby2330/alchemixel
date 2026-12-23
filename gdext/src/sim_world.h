@@ -156,6 +156,30 @@ public:
 	// can be put down there.
 	void set_covers(const Array &rects);
 	bool is_covered(int x, int y) const;
+	// ---- fluid and gas lines (see the notes on lines in world.h). Handles are
+	// >= 1. An end is 0 or 1; its kind is 0 open (fixed at pos), 1 in the hand,
+	// 2 loose, 3 on a valve lid (id = vessel), 4 on a tap (id = port).
+	int add_line(int kind_a, int id_a, const Vector2 &a, int kind_b, int id_b, const Vector2 &b); // 0 if it cannot be
+	void remove_line(int line); // what was in it spills
+	bool set_line_end(int line, int end, int kind, int id, const Vector2 &pos);
+	void seat_line_end(int line, int end); // pushes a loose end back on
+	void set_line_one_way(int line, int dir);
+	void set_line_slack(int line, float slack);
+	bool work_line(int line, const Vector2 &pos, float amount); // squeezes and shakes it: true if a clog is there
+	void move_line_port(int from, int to);
+	PackedInt32Array get_line_ids() const;
+	// {ends: [{kind, id, pos, dir, over (atm over the room), seat (1 tight .. 0),
+	// strain (0..1, pops off at 1), leaking, shut}, ...], length, flow (cells
+	// per tick, + from end 0 to 1), one_way, slack, filled, clog (slot, or -1),
+	// clog_length, clog_material, clog_frozen, clog_pos, clog_over}; {} if none.
+	Dictionary get_line_info(int line) const;
+	// The nearest free valve or tap: {kind, id, pos}, or {}.
+	Dictionary line_port_near(const Vector2 &pos, float reach) const;
+	// The nearest line there: {line, slot, material (0 = air)}, or {}.
+	Dictionary line_at(const Vector2 &pos, float reach) const;
+	// The lines over a window: {cells, essences (as get_view_image), tubes
+	// (RGBA, drawn over them)}, or {} if there are none in it. only > 0: that one.
+	Dictionary get_line_view(int x0, int y0, int w, int h, int only) const;
 	// A pressure blast: throws loose cells outwards and kicks bodies.
 	void blast(float x, float y, float strength, float radius);
 	// Rigid chunks. cells holds (x, y, material) triples in world cells; the
