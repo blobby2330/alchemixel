@@ -6,12 +6,12 @@
 [room]
 width = 3840
 height = 320
-floor = 8
+floor = 4
 floor_substance = "stone"
-ceiling = 0
+ceiling = 4
 ceiling_substance = "stone"
-wall_substance = "stone"
-wall_pattern = "blocks"
+wall_substance = "wood"
+wall_pattern = "planks"
 wall_shade = 0.4
 back_shade = 0.7
 
@@ -57,15 +57,7 @@ name = "observatory"
 w = 640
 
 [[opening]]
-x = 228
-up = 120
-w = 112
-h = 110
-shape = "arch"
-frame = "wood"
-
-[[opening]]
-x = 1180
+x = 1159
 name = "balcony window"
 w = 460
 h = 230
@@ -82,21 +74,27 @@ shape = "round"
 frame = "iron"
 frame_size = 3
 
+[[opening]]
+x = 60
+up = 221
+w = 360
+h = 45
+frame = "wood"
+frame_size = 12
+
 [[object]]
 x = 60
 name = "workbench"
 object = "furniture/workbench"
 
 [[object]]
-x = 72
+x = 3793
 name = "sink"
-up = 52
 object = "furniture/sink"
 
 [[object]]
-x = 80
+x = 3780
 name = "faucet"
-up = 94
 object = "furniture/faucet"
 
 [[object]]
@@ -109,7 +107,7 @@ name = "cabinet"
 object = "furniture/wooden_cabinet"
 
 [[object]]
-x = 362
+x = 380
 up = 52
 object = "furniture/retort_stand"
 
@@ -160,7 +158,19 @@ object = "glassware/test_tube"
 loose = true
 
 [[object]]
-x = 880
-up = 74
+x = 860
+up = 132
+object = "glassware/large_bottle"
+loose = true
+
+[[object]]
+x = 892
+up = 132
+object = "glassware/large_bottle"
+loose = true
+
+[[object]]
+x = 924
+up = 132
 object = "glassware/large_bottle"
 loose = true
