@@ -1,0 +1,9 @@
+name = "glass test"
+order = 60
+description = "Saved from the bench (glass with water)."
+image = "glass_test.png"
+slot_b = "water"
+
+[legend]
+"#6b6660" = "stone"
+"#9dd0dc" = "slot_a"

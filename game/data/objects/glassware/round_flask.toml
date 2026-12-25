@@ -5,7 +5,7 @@
 name = "round flask"
 kind = "vessel"
 clamp = true # a clamp can hold it by its points
-points = [[16, 8]] # column and row in rows, from 0
+points = [[20, 8], [11, 8]] # column and row in rows, from 0
 rows = [
 	"................................",
 	"................................",
