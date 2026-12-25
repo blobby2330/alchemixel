@@ -36,6 +36,10 @@ add_library(alx_sim STATIC
   sim/src/glass.cpp
   sim/src/air.cpp
   sim/src/tools.cpp
+  sim/src/lift.cpp
+  sim/src/clamp.cpp
+  sim/src/fittings.cpp
+  sim/src/lines.cpp
 )
 target_include_directories(alx_sim PUBLIC sim/include PRIVATE extern sim/src)
 find_package(Threads REQUIRED)
@@ -68,6 +72,7 @@ if(ALX_BUILD_GDEXTENSION)
     gdext/src/register_types.cpp
     gdext/src/sim_world.cpp
     gdext/src/gif_recorder.cpp
+    gdext/src/cell_layer.cpp
   )
   target_link_libraries(alchemixel PRIVATE alx_sim godot-cpp)
   target_include_directories(alchemixel PRIVATE extern)

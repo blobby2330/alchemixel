@@ -75,13 +75,22 @@ double ms_since(Clock::time_point t) {
 } // namespace
 
 World::World(int width, int height, unsigned threads) :
-		w_(width), h_(height) {
+		World(width, height, std::make_shared<ThreadPool>(threads)) {
+	// Seeds are smooth noise over the grid, not white noise: cells carry
+	// their seed when they move, so a painted block shows coherent blotches,
+	// veins or strata that travel with it. White-noise looks (speckle) hash
+	// the seed in the shader.
+	for (int y = 0; y < h_; y++)
+		for (int x = 0; x < w_; x++) seed_[idx(x, y)] = seed_noise(x, y, w_);
+}
+
+World::World(int width, int height, std::shared_ptr<ThreadPool> pool) :
+		w_(width), h_(height), pool_(std::move(pool)) {
 	if (w_ <= 0 || h_ <= 0 || w_ % (2 * kChunkSize) != 0 || h_ % kChunkSize != 0) {
 		throw std::invalid_argument("world width must be a multiple of 128 and height a multiple of 64");
 	}
 	cw_ = w_ / kChunkSize;
 	ch_ = h_ / kChunkSize;
-	pool_ = std::make_unique<ThreadPool>(threads);
 	chunks_ = std::make_unique<Chunk[]>(size_t(cw_) * size_t(ch_));
 	size_t n = size_t(w_) * size_t(h_);
 	mat_.assign(n, kEmpty);
@@ -95,12 +104,6 @@ World::World(int width, int height, unsigned threads) :
 	fy_.assign(n, 0);
 	owner_.assign(n, 0);
 	region_.assign(n, 0);
-	// Seeds are smooth noise over the grid, not white noise: cells carry
-	// their seed when they move, so a painted block shows coherent blotches,
-	// veins or strata that travel with it. White-noise looks (speckle) hash
-	// the seed in the shader.
-	for (int y = 0; y < h_; y++)
-		for (int x = 0; x < w_; x++) seed_[idx(x, y)] = seed_noise(x, y, w_);
 	std::fill(std::begin(region_pressure_), std::end(region_pressure_), 1.0f);
 	init_air();
 	init_physics();
@@ -134,6 +137,11 @@ void World::on_materials_changed() {
 			m = kEmpty;
 			life_[i] = 0;
 		}
+	}
+	for (auto &e : lifts_) {
+		if (!e.second.live) continue;
+		e.second.live->mats_ = mats_;
+		e.second.live->on_materials_changed();
 	}
 	// Wake everything once so new rules apply.
 	for (int cy = 0; cy < ch_; cy++) {
@@ -231,6 +239,10 @@ void World::heat_circle(int cx, int cy, int radius, float delta) {
 void World::clear() {
 	for (Vessel &v : vessels_) physics_destroy_body(v);
 	vessels_.clear();
+	lifts_.clear();
+	ports_.clear();
+	lines_.clear();
+	covers_.clear();
 	physics_clear_terrain();
 	{
 		std::lock_guard<std::mutex> lock(loss_mu_);
@@ -292,6 +304,9 @@ void World::step() {
 	// are in place before cells update, and the cells they touch wake up.
 	auto tv = Clock::now();
 	update_vessels();
+	update_lifts();
+	update_lines();
+	update_ports();
 	stats_.vessel_ms = ms_since(tv);
 
 	// The open air (single pass over its awake chunks): explosions from the
@@ -1050,6 +1065,7 @@ void World::write_render_data(int x0, int y0, int w, int h, uint8_t *out) const 
 			row[vx * 4 + 3] = uint8_t(t);
 		}
 	}
+	draw_body_art(x0, y0, w, h, out);
 }
 
 void World::write_render_essences(int x0, int y0, int w, int h, uint8_t *out) const {

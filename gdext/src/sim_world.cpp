@@ -4,6 +4,7 @@
 #include <godot_cpp/variant/utility_functions.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <string>
 
@@ -209,6 +210,48 @@ int SimWorld::add_body(int w, int h, const PackedByteArray &classes, const Packe
 	return world_->add_vessel(shape, main, x, y);
 }
 
+static alx::BodyArt read_art(const Dictionary &d, const Vector2i &offset) {
+	alx::BodyArt art;
+	const PackedInt32Array mats = d.get("mats", PackedInt32Array());
+	const int w = d.get("w", 0), h = d.get("h", 0);
+	if (w <= 0 || h <= 0 || mats.size() != int64_t(w) * h) return art;
+	art.x = offset.x;
+	art.y = offset.y;
+	art.w = w;
+	art.h = h;
+	for (int64_t i = 0; i < mats.size(); i++) art.mat.push_back(alx::MatId(std::max(0, int(mats[i]))));
+	return art;
+}
+
+void SimWorld::set_body_extras(int id, const PackedVector2Array &points, const Dictionary &clamped, const Dictionary &corked, const Vector2i &offset) {
+	if (!world_) return;
+	auto e = std::make_shared<alx::BodyExtras>();
+	for (int64_t i = 0; i < points.size(); i++) e->points.push_back({ float(points[i].x + offset.x), float(points[i].y + offset.y) });
+	e->clamped = read_art(clamped, offset);
+	e->corked = read_art(corked, offset);
+	world_->set_body_extras(id, std::move(e));
+}
+
+static PackedVector2Array to_points(const std::vector<std::pair<float, float>> &pts) {
+	PackedVector2Array out;
+	for (const auto &p : pts) out.push_back(Vector2(p.first, p.second));
+	return out;
+}
+
+PackedVector2Array SimWorld::get_clamp_points(int id) const {
+	return world_ ? to_points(world_->clamp_points(id)) : PackedVector2Array();
+}
+
+PackedVector2Array SimWorld::get_lift_clamp_points(int lift) const {
+	return world_ ? to_points(world_->lift_clamp_points(lift)) : PackedVector2Array();
+}
+
+bool SimWorld::clamp_vessel(int id, int point) { return world_ && world_->clamp_vessel(id, point); }
+
+void SimWorld::unclamp_vessel(int id) {
+	if (world_) world_->unclamp_vessel(id);
+}
+
 void SimWorld::remove_vessel(int id) {
 	if (world_) world_->remove_vessel(id);
 }
@@ -219,8 +262,8 @@ void SimWorld::grab_vessel(int id, float x, float y) {
 	if (world_) world_->grab_vessel(id, x, y);
 }
 
-void SimWorld::set_vessel_target(int id, float x, float y, float angle) {
-	if (world_) world_->set_vessel_target(id, x, y, angle);
+void SimWorld::set_vessel_target(int id, float x, float y, float angle, float pace) {
+	if (world_) world_->set_vessel_target(id, x, y, angle, pace);
 }
 
 void SimWorld::release_vessel(int id) {
@@ -263,6 +306,14 @@ Dictionary SimWorld::get_vessel_info(int id) const {
 	d["wall_rating"] = v.wall_rating;
 	d["stopper_material"] = v.stopper_material;
 	d["parent"] = v.parent;
+	d["clamped"] = v.clamped;
+	d["clamp"] = Vector2(v.clamp_x, v.clamp_y);
+	d["lid"] = int(v.lid);
+	d["valve"] = v.valve;
+	d["valve_flow"] = v.valve_flow;
+	d["valve_pos"] = Vector2(v.valve_x, v.valve_y);
+	d["outlet"] = Vector2(v.outlet_x, v.outlet_y);
+	d["outlet_dir"] = Vector2(v.outlet_dx, v.outlet_dy);
 	d["agitation"] = v.agitation;
 	d["swing"] = v.swing;
 	d["fizz"] = v.fizz;
@@ -280,6 +331,14 @@ int SimWorld::stow_vessel(int id) {
 	return token;
 }
 
+void SimWorld::set_vessel_name(int id, const String &name) {
+	if (world_) world_->set_vessel_name(id, name.utf8().get_data());
+}
+
+String SimWorld::get_vessel_name(int id) const {
+	return world_ ? String::utf8(world_->vessel_name(id).c_str()) : String();
+}
+
 int SimWorld::unstow_vessel(int token, float x, float y) {
 	auto it = stowed_.find(token);
 	if (!world_ || it == stowed_.end()) return -1;
@@ -294,18 +353,38 @@ Dictionary SimWorld::get_stowed_info(int token) const {
 	if (it == stowed_.end()) return d;
 	const alx::StowedBody &b = it->second;
 	const alx::VesselShape &s = b.shape;
+	int w = s.w, h = s.h;
 	PackedInt32Array px;
-	px.resize(int64_t(s.w) * s.h);
-	for (int i = 0; i < s.w * s.h; i++) px.set(i, s.px[size_t(i)] == alx::kVesselWall ? int(s.mat.empty() ? b.wall_mat : s.mat[size_t(i)]) : 0);
-	for (const alx::StowedCell &c : b.contents) {
-		const int x = int(c.lx), y = int(c.ly);
-		if (x >= 0 && y >= 0 && x < s.w && y < s.h && px[int64_t(y) * s.w + x] == 0) px.set(int64_t(y) * s.w + x, c.mat);
+	if (b.riders.empty() || !world_) {
+		px.resize(int64_t(s.w) * s.h);
+		for (int i = 0; i < s.w * s.h; i++) px.set(i, s.px[size_t(i)] == alx::kVesselWall ? int(s.mat.empty() ? b.wall_mat : s.mat[size_t(i)]) : 0);
+		for (const alx::StowedCell &c : b.contents) {
+			const int x = int(c.lx), y = int(c.ly);
+			if (x >= 0 && y >= 0 && x < s.w && y < s.h && px[int64_t(y) * s.w + x] == 0) px.set(int64_t(y) * s.w + x, c.mat);
+		}
+	} else { // what sits in it may stick out of its mask
+		std::vector<alx::LiftCell> cells;
+		world_->stowed_raster(b, s.cx, s.cy, cells);
+		int x0 = 0, y0 = 0, x1 = w - 1, y1 = h - 1;
+		for (const auto &c : cells) {
+			if (c.mat == 0) continue;
+			x0 = std::min(x0, c.x);
+			x1 = std::max(x1, c.x);
+			y0 = std::min(y0, c.y);
+			y1 = std::max(y1, c.y);
+		}
+		w = x1 - x0 + 1;
+		h = y1 - y0 + 1;
+		px.resize(int64_t(w) * h);
+		px.fill(0);
+		for (const auto &c : cells)
+			if (c.mat != 0) px.set(int64_t(c.y - y0) * w + (c.x - x0), c.mat);
 	}
-	d["w"] = s.w;
-	d["h"] = s.h;
+	d["w"] = w;
+	d["h"] = h;
 	d["pixels"] = px;
-	d["mass"] = b.mass;
-	d["contents"] = int(b.contents.size());
+	d["mass"] = b.total_mass();
+	d["contents"] = b.total_contents();
 	d["material"] = int(b.wall_mat);
 	d["damage"] = b.wall_pixels > 0 ? float(b.wall_lost) / float(b.wall_pixels) : 0.0f;
 	return d;
@@ -315,10 +394,221 @@ void SimWorld::forget_stowed(int token) {
 	stowed_.erase(token);
 }
 
+int SimWorld::lift_vessel(int id, float x, float y) { return world_ ? world_->lift_vessel(id, x, y) : 0; }
+
+int SimWorld::lift_stowed(int token, float x, float y) {
+	auto it = stowed_.find(token);
+	if (!world_ || it == stowed_.end()) return 0;
+	const int lift = world_->lift_stowed(it->second, x, y);
+	if (lift > 0) stowed_.erase(it);
+	return lift;
+}
+
+int SimWorld::lift_powder(float x, float y, float diameter) { return world_ ? world_->lift_powder(x, y, diameter) : 0; }
+
+PackedInt32Array SimWorld::get_powder_in_reach(float x, float y, float diameter) const {
+	PackedInt32Array out;
+	if (!world_) return out;
+	for (const auto &c : world_->powder_in_reach(x, y, diameter)) {
+		out.push_back(c.first);
+		out.push_back(c.second);
+	}
+	return out;
+}
+
+void SimWorld::set_lift_target(int lift, float x, float y, float angle, float pace) {
+	if (world_) world_->set_lift_target(lift, x, y, angle, pace);
+}
+
+Dictionary SimWorld::get_lift_info(int lift) const {
+	Dictionary d;
+	alx::LiftInfo l;
+	if (!world_ || !world_->lift_info(lift, l)) return d;
+	d["loose"] = l.loose;
+	d["x"] = l.x;
+	d["y"] = l.y;
+	d["angle"] = l.angle;
+	d["grab_x"] = l.grab_x;
+	d["grab_y"] = l.grab_y;
+	d["w"] = l.w;
+	d["h"] = l.h;
+	d["radius"] = l.radius;
+	d["contents"] = l.contents;
+	d["riders"] = l.riders;
+	d["mass"] = l.mass;
+	d["sealed"] = l.sealed;
+	d["pressure"] = l.pressure;
+	d["outside_pressure"] = l.outside_pressure;
+	d["stopper_rating"] = l.stopper_rating;
+	d["stopper_material"] = l.stopper_material;
+	d["wall_rating"] = l.wall_rating;
+	d["lid"] = int(l.lid);
+	d["valve"] = l.valve;
+	d["valve_flow"] = l.valve_flow;
+	return d;
+}
+
+Dictionary SimWorld::get_lift_view(int lift) const {
+	Dictionary d;
+	alx::LiftInfo l;
+	std::vector<alx::LiftCell> cells;
+	if (!world_ || !world_->lift_info(lift, l) || !world_->lift_raster(lift, cells)) return d;
+	const alx::LiftFit fit = world_->lift_fit(lift, feel_.lift_snap);
+	// Room all around for a shifted outline.
+	int r = int(std::ceil(l.radius)) + 3 + int(std::ceil(feel_.lift_snap));
+	// ... and for what runs out of it and falls on in front of something solid.
+	for (const alx::LiftCell &c : cells)
+		if (c.stray) r = std::max({ r, std::abs(c.x - int(std::floor(l.x))), std::abs(c.y - int(std::floor(l.y))) });
+	const int n = 2 * r + 1;
+	const int x0 = int(std::floor(l.x)) - r, y0 = int(std::floor(l.y)) - r;
+	PackedByteArray img[4]; // cells, essences, mask, marks
+	for (PackedByteArray &a : img) {
+		a.resize(int64_t(n) * n * 4);
+		a.fill(0);
+	}
+	uint8_t *cell = img[0].ptrw(), *ess = img[1].ptrw(), *mask = img[2].ptrw(), *marks = img[3].ptrw();
+	auto at = [&](int x, int y) -> int64_t {
+		x -= x0;
+		y -= y0;
+		return x < 0 || y < 0 || x >= n || y >= n ? -1 : (int64_t(y) * n + x) * 4;
+	};
+	auto mark = [&](int64_t p, uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha) {
+		marks[p] = red;
+		marks[p + 1] = green;
+		marks[p + 2] = blue;
+		marks[p + 3] = alpha;
+	};
+	std::vector<uint8_t> landing(size_t(n) * size_t(n), 0);
+	const bool shifted = fit.fits && (fit.dx != 0 || fit.dy != 0);
+	for (const alx::LiftCell &c : cells) {
+		const int64_t p = at(c.x, c.y);
+		if (p < 0) continue;
+		if (c.mat != 0) {
+			cell[p] = uint8_t(c.mat & 0xFF);
+			cell[p + 1] = uint8_t(c.mat >> 8);
+			cell[p + 2] = c.seed;
+			cell[p + 3] = uint8_t(std::clamp((c.temp + 50.0f) * (255.0f / 1550.0f), 0.0f, 255.0f));
+			for (int k = 0; k < 4; k++) ess[p + k] = c.ess[size_t(k)];
+			std::memset(mask + p, 255, 4);
+		}
+		if (c.blocked && !fit.fits) mark(p, 255, 40, 30, 165);
+		if (shifted && !c.stray) {
+			const int64_t q = at(c.x + fit.dx, c.y + fit.dy);
+			if (q >= 0) landing[size_t(q / 4)] = 1;
+		}
+	}
+	std::vector<alx::LiftCell> art;
+	world_->lift_art(lift, art);
+	for (const alx::LiftCell &c : art) {
+		const int64_t p = at(c.x, c.y);
+		if (p < 0) continue;
+		cell[p] = uint8_t(c.mat & 0xFF);
+		cell[p + 1] = uint8_t(c.mat >> 8);
+		cell[p + 2] = c.seed;
+		if (mask[p + 3] == 0) cell[p + 3] = uint8_t((c.temp + 50.0f) * (255.0f / 1550.0f));
+		std::memset(mask + p, 255, 4);
+	}
+	if (shifted) {
+		for (int y = 1; y < n - 1; y++)
+			for (int x = 1; x < n - 1; x++) {
+				const size_t q = size_t(y) * size_t(n) + size_t(x);
+				if (landing[q] || !(landing[q - 1] || landing[q + 1] || landing[q - size_t(n)] || landing[q + size_t(n)])) continue;
+				mark(int64_t(q) * 4, 130, 255, 150, 190);
+			}
+	}
+	d["x"] = x0;
+	d["y"] = y0;
+	d["fits"] = fit.fits;
+	const char *names[4] = { "cells", "essences", "mask", "marks" };
+	for (int k = 0; k < 4; k++) d[names[k]] = Image::create_from_data(n, n, false, Image::FORMAT_RGBA8, img[k]);
+	return d;
+}
+
+Dictionary SimWorld::lower_lift(int lift) {
+	Dictionary d;
+	int vessel = -1;
+	d["ok"] = world_ && world_->lower_lift(lift, feel_.lift_snap, vessel);
+	d["vessel"] = vessel;
+	return d;
+}
+
+int SimWorld::stow_lift(int lift) {
+	alx::StowedBody b;
+	if (!world_ || !world_->stow_lift(lift, b)) return 0;
+	const int token = next_stow_++;
+	stowed_[token] = std::move(b);
+	return token;
+}
+
+void SimWorld::forget_lift(int lift) {
+	if (world_) world_->forget_lift(lift);
+}
+
+Dictionary SimWorld::get_hand() const {
+	Dictionary d;
+	d["careful"] = feel_.careful;
+	d["handful"] = feel_.handful;
+	d["clamp_reach"] = feel_.clamp_reach;
+	d["pinch"] = feel_.pinch;
+	return d;
+}
+
 int SimWorld::stopper_vessel(int id, int material, int thickness) {
 	if (!world_ || material < 0) return 0;
 	return world_->stopper_vessel(id, alx::MatId(material), thickness);
 }
+
+bool SimWorld::set_lid(int id, int kind, int material) {
+	if (!world_ || kind < 0 || kind > int(alx::LidKind::Valve) || material < 0) return false;
+	return world_->set_lid(id, alx::LidKind(kind), alx::MatId(material));
+}
+
+void SimWorld::set_valve(int id, float setting) {
+	if (world_) world_->set_valve(id, setting);
+}
+
+int SimWorld::add_port(const Rect2i &rect, int material, float rate) {
+	if (!world_ || material < 0) return 0;
+	alx::World::Port p;
+	p.drain = material == 0;
+	p.x = rect.position.x;
+	p.y = rect.position.y;
+	p.w = rect.size.x;
+	p.h = rect.size.y;
+	p.mat = alx::MatId(material);
+	p.rate = rate;
+	return world_->add_port(p);
+}
+
+void SimWorld::set_port_rate(int port, float rate) {
+	if (world_) world_->set_port_rate(port, rate);
+}
+
+void SimWorld::remove_port(int port) {
+	if (world_) world_->remove_port(port);
+}
+
+Dictionary SimWorld::get_port_info(int port) const {
+	Dictionary d;
+	alx::World::PortInfo i;
+	if (!world_ || !world_->port_info(port, i)) return d;
+	d["rate"] = i.port.rate;
+	d["moved"] = i.moved;
+	d["total"] = i.total;
+	return d;
+}
+
+void SimWorld::set_covers(const Array &rects) {
+	if (!world_) return;
+	std::vector<alx::World::Cover> list;
+	for (int64_t k = 0; k < rects.size(); k++) {
+		const Rect2i r = rects[k];
+		list.push_back({ r.position.x, r.position.y, r.size.x, r.size.y });
+	}
+	world_->set_covers(std::move(list));
+}
+
+bool SimWorld::is_covered(int x, int y) const { return world_ && world_->covered(x, y); }
 
 void SimWorld::blast(float x, float y, float strength, float radius) {
 	if (world_) world_->blast(x, y, strength, radius);
@@ -385,6 +675,123 @@ Dictionary SimWorld::poll_events(int64_t cursor, int max_events) const {
 	d["cursor"] = int64_t(cur);
 	d["dropped"] = int64_t(dropped);
 	d["events"] = list;
+	return d;
+}
+
+static alx::LineEnd to_line_end(int kind, int id, const Vector2 &p) {
+	alx::LineEnd e;
+	e.kind = alx::LineEndKind(std::clamp(kind, 0, int(alx::LineEndKind::Tap)));
+	e.id = id;
+	e.x = float(p.x);
+	e.y = float(p.y);
+	return e;
+}
+
+int SimWorld::add_line(int kind_a, int id_a, const Vector2 &a, int kind_b, int id_b, const Vector2 &b) {
+	return world_ ? world_->add_line(to_line_end(kind_a, id_a, a), to_line_end(kind_b, id_b, b)) : 0;
+}
+
+void SimWorld::remove_line(int line) {
+	if (world_) world_->remove_line(line);
+}
+
+bool SimWorld::set_line_end(int line, int end, int kind, int id, const Vector2 &pos) {
+	return world_ && world_->set_line_end(line, end, to_line_end(kind, id, pos));
+}
+
+void SimWorld::seat_line_end(int line, int end) {
+	if (world_) world_->seat_line_end(line, end);
+}
+
+void SimWorld::set_line_one_way(int line, int dir) {
+	if (world_) world_->set_line_one_way(line, dir);
+}
+
+void SimWorld::set_line_slack(int line, float slack) {
+	if (world_) world_->set_line_slack(line, slack);
+}
+
+bool SimWorld::work_line(int line, const Vector2 &pos, float amount) {
+	return world_ && world_->work_line(line, float(pos.x), float(pos.y), amount);
+}
+
+void SimWorld::move_line_port(int from, int to) {
+	if (world_) world_->move_line_port(from, to);
+}
+
+PackedInt32Array SimWorld::get_line_ids() const {
+	PackedInt32Array out;
+	if (!world_) return out;
+	for (int id : world_->line_ids()) out.push_back(id);
+	return out;
+}
+
+Dictionary SimWorld::get_line_info(int line) const {
+	Dictionary d;
+	alx::LineInfo l;
+	if (!world_ || !world_->line_info(line, l)) return d;
+	Array ends;
+	for (const alx::LineEndInfo &e : l.end) {
+		Dictionary o;
+		o["kind"] = int(e.at.kind);
+		o["id"] = e.at.id;
+		o["pos"] = Vector2(e.at.x, e.at.y);
+		o["dir"] = Vector2(e.dx, e.dy);
+		o["over"] = e.over;
+		o["seat"] = e.seat;
+		o["strain"] = e.strain;
+		o["leaking"] = e.leaking;
+		o["shut"] = e.shut;
+		ends.push_back(o);
+	}
+	d["ends"] = ends;
+	d["length"] = l.length;
+	d["flow"] = l.flow;
+	d["one_way"] = l.one_way;
+	d["slack"] = l.slack;
+	d["filled"] = l.filled;
+	d["clog"] = l.clog;
+	d["clog_length"] = l.clog_length;
+	d["clog_material"] = int(l.clog_mat);
+	d["clog_frozen"] = l.clog_frozen;
+	d["clog_pos"] = Vector2(l.clog_x, l.clog_y);
+	d["clog_over"] = l.clog_over;
+	return d;
+}
+
+Dictionary SimWorld::line_port_near(const Vector2 &pos, float reach) const {
+	Dictionary d;
+	alx::LineEnd e;
+	if (!world_ || !world_->line_port_near(float(pos.x), float(pos.y), reach, e)) return d;
+	d["kind"] = int(e.kind);
+	d["id"] = e.id;
+	d["pos"] = Vector2(e.x, e.y);
+	return d;
+}
+
+Dictionary SimWorld::line_at(const Vector2 &pos, float reach) const {
+	Dictionary d;
+	int slot = 0;
+	const int line = world_ ? world_->line_at(float(pos.x), float(pos.y), reach, slot) : 0;
+	if (line <= 0) return d;
+	d["line"] = line;
+	d["slot"] = slot;
+	const alx::MatId a = world_->line_cell(line, slot, 0);
+	d["material"] = int(a != alx::kEmpty ? a : world_->line_cell(line, slot, 1));
+	return d;
+}
+
+Dictionary SimWorld::get_line_view(int x0, int y0, int w, int h, int only) const {
+	Dictionary d;
+	if (!world_ || w <= 0 || h <= 0 || world_->line_ids().empty()) return d;
+	PackedByteArray img[3];
+	for (PackedByteArray &a : img) {
+		a.resize(int64_t(w) * h * 4);
+		a.fill(0);
+	}
+	if (!world_->write_line_data(x0, y0, w, h, img[0].ptrw(), img[1].ptrw(), img[2].ptrw(), only)) return d;
+	const char *names[3] = { "cells", "essences", "tubes" };
+	for (int k = 0; k < 3; k++) d[names[k]] = Image::create_from_data(w, h, false, Image::FORMAT_RGBA8, img[k]);
 	return d;
 }
 
@@ -547,17 +954,56 @@ void SimWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_vessel_types"), &SimWorld::get_vessel_types);
 	ClassDB::bind_method(D_METHOD("add_vessel", "mask", "material", "x", "y"), &SimWorld::add_vessel);
 	ClassDB::bind_method(D_METHOD("add_body", "w", "h", "classes", "mats", "x", "y"), &SimWorld::add_body);
+	ClassDB::bind_method(D_METHOD("set_body_extras", "id", "points", "clamped", "corked", "offset"), &SimWorld::set_body_extras, DEFVAL(Vector2i()));
+	ClassDB::bind_method(D_METHOD("get_clamp_points", "id"), &SimWorld::get_clamp_points);
+	ClassDB::bind_method(D_METHOD("get_lift_clamp_points", "lift"), &SimWorld::get_lift_clamp_points);
+	ClassDB::bind_method(D_METHOD("clamp_vessel", "id", "point"), &SimWorld::clamp_vessel);
+	ClassDB::bind_method(D_METHOD("unclamp_vessel", "id"), &SimWorld::unclamp_vessel);
 	ClassDB::bind_method(D_METHOD("remove_vessel", "id"), &SimWorld::remove_vessel);
 	ClassDB::bind_method(D_METHOD("vessel_at", "x", "y"), &SimWorld::vessel_at);
 	ClassDB::bind_method(D_METHOD("grab_vessel", "id", "x", "y"), &SimWorld::grab_vessel);
-	ClassDB::bind_method(D_METHOD("set_vessel_target", "id", "x", "y", "angle"), &SimWorld::set_vessel_target);
+	ClassDB::bind_method(D_METHOD("set_vessel_target", "id", "x", "y", "angle", "pace"), &SimWorld::set_vessel_target, DEFVAL(1.0f));
 	ClassDB::bind_method(D_METHOD("release_vessel", "id"), &SimWorld::release_vessel);
 	ClassDB::bind_method(D_METHOD("get_vessel_info", "id"), &SimWorld::get_vessel_info);
+	ClassDB::bind_method(D_METHOD("set_vessel_name", "id", "name"), &SimWorld::set_vessel_name);
+	ClassDB::bind_method(D_METHOD("get_vessel_name", "id"), &SimWorld::get_vessel_name);
 	ClassDB::bind_method(D_METHOD("stow_vessel", "id"), &SimWorld::stow_vessel);
 	ClassDB::bind_method(D_METHOD("unstow_vessel", "token", "x", "y"), &SimWorld::unstow_vessel);
 	ClassDB::bind_method(D_METHOD("get_stowed_info", "token"), &SimWorld::get_stowed_info);
 	ClassDB::bind_method(D_METHOD("forget_stowed", "token"), &SimWorld::forget_stowed);
+	ClassDB::bind_method(D_METHOD("lift_vessel", "id", "x", "y"), &SimWorld::lift_vessel);
+	ClassDB::bind_method(D_METHOD("lift_stowed", "token", "x", "y"), &SimWorld::lift_stowed);
+	ClassDB::bind_method(D_METHOD("lift_powder", "x", "y", "diameter"), &SimWorld::lift_powder);
+	ClassDB::bind_method(D_METHOD("get_powder_in_reach", "x", "y", "diameter"), &SimWorld::get_powder_in_reach);
+	ClassDB::bind_method(D_METHOD("set_lift_target", "lift", "x", "y", "angle", "pace"), &SimWorld::set_lift_target, DEFVAL(1.0f));
+	ClassDB::bind_method(D_METHOD("get_lift_info", "lift"), &SimWorld::get_lift_info);
+	ClassDB::bind_method(D_METHOD("get_lift_view", "lift"), &SimWorld::get_lift_view);
+	ClassDB::bind_method(D_METHOD("lower_lift", "lift"), &SimWorld::lower_lift);
+	ClassDB::bind_method(D_METHOD("stow_lift", "lift"), &SimWorld::stow_lift);
+	ClassDB::bind_method(D_METHOD("forget_lift", "lift"), &SimWorld::forget_lift);
+	ClassDB::bind_method(D_METHOD("get_hand"), &SimWorld::get_hand);
 	ClassDB::bind_method(D_METHOD("stopper_vessel", "id", "material", "thickness"), &SimWorld::stopper_vessel, DEFVAL(3));
+	ClassDB::bind_method(D_METHOD("set_lid", "id", "kind", "material"), &SimWorld::set_lid);
+	ClassDB::bind_method(D_METHOD("set_valve", "id", "setting"), &SimWorld::set_valve);
+	ClassDB::bind_method(D_METHOD("add_port", "rect", "material", "rate"), &SimWorld::add_port);
+	ClassDB::bind_method(D_METHOD("set_port_rate", "port", "rate"), &SimWorld::set_port_rate);
+	ClassDB::bind_method(D_METHOD("remove_port", "port"), &SimWorld::remove_port);
+	ClassDB::bind_method(D_METHOD("get_port_info", "port"), &SimWorld::get_port_info);
+	ClassDB::bind_method(D_METHOD("set_covers", "rects"), &SimWorld::set_covers);
+	ClassDB::bind_method(D_METHOD("is_covered", "x", "y"), &SimWorld::is_covered);
+	ClassDB::bind_method(D_METHOD("add_line", "kind_a", "id_a", "a", "kind_b", "id_b", "b"), &SimWorld::add_line);
+	ClassDB::bind_method(D_METHOD("remove_line", "line"), &SimWorld::remove_line);
+	ClassDB::bind_method(D_METHOD("set_line_end", "line", "end", "kind", "id", "pos"), &SimWorld::set_line_end);
+	ClassDB::bind_method(D_METHOD("seat_line_end", "line", "end"), &SimWorld::seat_line_end);
+	ClassDB::bind_method(D_METHOD("set_line_one_way", "line", "dir"), &SimWorld::set_line_one_way);
+	ClassDB::bind_method(D_METHOD("set_line_slack", "line", "slack"), &SimWorld::set_line_slack);
+	ClassDB::bind_method(D_METHOD("work_line", "line", "pos", "amount"), &SimWorld::work_line);
+	ClassDB::bind_method(D_METHOD("move_line_port", "from", "to"), &SimWorld::move_line_port);
+	ClassDB::bind_method(D_METHOD("get_line_ids"), &SimWorld::get_line_ids);
+	ClassDB::bind_method(D_METHOD("get_line_info", "line"), &SimWorld::get_line_info);
+	ClassDB::bind_method(D_METHOD("line_port_near", "pos", "reach"), &SimWorld::line_port_near);
+	ClassDB::bind_method(D_METHOD("line_at", "pos", "reach"), &SimWorld::line_at);
+	ClassDB::bind_method(D_METHOD("get_line_view", "x0", "y0", "w", "h", "only"), &SimWorld::get_line_view, DEFVAL(0));
 	ClassDB::bind_method(D_METHOD("blast", "x", "y", "strength", "radius"), &SimWorld::blast);
 	ClassDB::bind_method(D_METHOD("add_chunk", "cells", "vx", "vy"), &SimWorld::add_chunk, DEFVAL(0.0f), DEFVAL(0.0f));
 	ClassDB::bind_method(D_METHOD("loosen", "x", "y", "max_cells"), &SimWorld::loosen, DEFVAL(4096));

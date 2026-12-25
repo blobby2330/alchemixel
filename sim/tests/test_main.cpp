@@ -149,6 +149,18 @@ static VesselShape ring_shape(int r, int thick) {
 }
 
 // Fills the vessel's empty inside cells at or below world row min_y.
+// A wooden rack: a base with three posts, 14 cells between them.
+static VesselShape rack_shape() {
+	VesselShape rack;
+	rack.w = 34;
+	rack.h = 20;
+	rack.px.assign(size_t(rack.w * rack.h), kVesselNone);
+	for (int y = 0; y < rack.h; y++)
+		for (int x = 0; x < rack.w; x++)
+			if (y >= 17 || x % 16 < 2) rack.px[size_t(y * rack.w + x)] = kVesselWall;
+	rack.finish(true);
+	return rack;
+}
 static int fill_inside(World &w, int id, MatId m, int min_y = 0) {
 	std::vector<VesselRasterCell> cells;
 	w.vessel_raster(id, cells);
@@ -1857,6 +1869,1170 @@ int main(int argc, char **argv) {
 			 std::printf("    sand moved %.1f cells along (%d -> %d cells)\n", x1 - x0, sand_before, w->count(sand));
 			 CHECK(w->count(sand) == sand_before);
 			 CHECK(x1 - x0 > 5.0);
+		 } },
+		// ------------------------------------------------------------ lifting
+		{ "a lifted beaker leaves the world, passes over a wall and comes back whole at its tilt", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), water = id(*w, "water");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 for (int x = 128; x < 134; x++) for (int y = 0; y < 120; y++) w->set_cell(x, y, stone); // to the ceiling
+			 int v = w->add_vessel(box_shape(16, 22, 2, 2), glass, 80.0f, 100.0f);
+			 run(*w, 40);
+			 fill_inside(*w, v, water, 112);
+			 run(*w, 20);
+			 const int water0 = w->count(water), stone0 = w->count(stone);
+			 VesselInfo b;
+			 w->vessel_info(v, b);
+			 w->grab_vessel(v, b.x, b.y - 6);
+			 hold_move(*w, v, b.x, b.y - 26, 0.3f, 60);
+			 w->vessel_info(v, b);
+			 const int h = w->lift_vessel(v, b.grab_x, b.grab_y);
+			 CHECK(h > 0);
+			 CHECK(w->vessel_ids().empty());
+			 CHECK(w->count(water) == 0 && w->count(glass) == 0);
+			 bool over_wall = false;
+			 for (int t = 0; t < 200; t++) {
+				 w->set_lift_target(h, 180.0f, 90.0f, 0.3f);
+				 w->step();
+				 LiftInfo l;
+				 w->lift_info(h, l);
+				 if (l.x > 126 && l.x < 136) {
+					 over_wall = true;
+					 CHECK(!w->lift_fit(h, 0).fits);
+				 }
+			 }
+			 CHECK(over_wall);
+			 LiftInfo l;
+			 w->lift_info(h, l);
+			 CHECK(std::hypot(l.grab_x - 180.0f, l.grab_y - 90.0f) < 0.5f);
+			 std::vector<LiftCell> cells;
+			 w->lift_raster(h, cells);
+			 int wet = 0;
+			 for (auto &c : cells) wet += c.mat == water;
+			 std::printf("    %d water cells inside, drawn as %d\n", water0, wet);
+			 CHECK(std::abs(wet - water0) < water0 / 6);
+			 int u = -1;
+			 CHECK(w->lower_lift(h, 0, u));
+			 CHECK(u >= 0 && w->lift_ids().empty());
+			 VesselInfo a;
+			 w->vessel_info(u, a);
+			 CHECK(std::fabs(a.angle - l.angle) < 0.01f && std::hypot(a.x - l.x, a.y - l.y) < 0.01f);
+			 CHECK(w->count(water) == water0 && w->vessel_contents(u, water) >= water0 - 4); // a drop may slop over
+			 CHECK(w->count(stone) == stone0);
+		 } },
+		{ "a lifted jar pops into a gap between jars, and nowhere it does not fit", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 const VesselShape jar = box_shape(16, 22, 2, 2);
+			 // A shelf row with an 18-cell gap for a 16-cell jar.
+			 const int left = w->add_vessel(jar, glass, 80.0f, 104.0f);
+			 const int right = w->add_vessel(jar, glass, 114.0f, 104.0f);
+			 const int mine = w->add_vessel(jar, glass, 180.0f, 104.0f);
+			 run(*w, 60);
+			 VesselInfo l0, r0, m0;
+			 w->vessel_info(left, l0);
+			 w->vessel_info(right, r0);
+			 w->vessel_info(mine, m0);
+			 const int h = w->lift_vessel(mine, m0.x, m0.y);
+			 auto carry = [&](float x, float y) {
+				 for (int t = 0; t < 120; t++) {
+					 w->set_lift_target(h, x, y, 0.0f);
+					 w->step();
+				 }
+			 };
+			 int u = -1;
+			 carry(l0.x + 3, m0.y);
+			 CHECK(!w->lift_fit(h, 3).fits);
+			 CHECK(!w->lower_lift(h, 3, u)); // stays in the hand
+			 CHECK(w->lift_ids().size() == 1);
+			 VesselInfo l1;
+			 w->vessel_info(left, l1);
+			 CHECK(std::hypot(l1.x - l0.x, l1.y - l0.y) < 0.1f); // it touched nothing
+			 carry(99.3f, m0.y + 1.5f); // a little off: into the right jar and the shelf
+			 CHECK(!w->lift_fit(h, 0).fits);
+			 const LiftFit fit = w->lift_fit(h, 3);
+			 CHECK(fit.fits);
+			 CHECK(w->lower_lift(h, 3, u));
+			 run(*w, 120);
+			 VesselInfo m1, r1;
+			 w->vessel_info(u, m1);
+			 w->vessel_info(left, l1);
+			 w->vessel_info(right, r1);
+			 std::printf("    shifted by %d, %d; neighbours moved %.2f and %.2f\n", fit.dx, fit.dy,
+					 std::hypot(l1.x - l0.x, l1.y - l0.y), std::hypot(r1.x - r0.x, r1.y - r0.y));
+			 CHECK(std::fabs(m1.x - 97.0f) < 2.0f && std::fabs(m1.y - m0.y) < 1.0f && std::fabs(m1.angle) < 0.1f);
+			 CHECK(std::hypot(l1.x - l0.x, l1.y - l0.y) < 1.5f && std::hypot(r1.x - r0.x, r1.y - r0.y) < 1.5f);
+			 CHECK(m1.damage == 0.0f && l1.damage == 0.0f && r1.damage == 0.0f);
+		 } },
+		{ "nothing can be lowered into a corked vessel; a shaken one keeps its fizz when lifted", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), cork = id(*w, "cork"), sand = id(*w, "sand");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 int v = w->add_vessel(box_shape(30, 40, 2, 2), glass, 80.0f, 95.0f);
+			 const int pebble = w->add_chunk(rect_cells(150, 114, 5, 5, stone));
+			 run(*w, 60);
+			 VesselInfo b, p;
+			 w->vessel_info(v, b);
+			 w->vessel_info(pebble, p);
+			 const int h = w->lift_vessel(pebble, p.x, p.y);
+			 for (int t = 0; t < 120; t++) { w->set_lift_target(h, b.x, b.y - 4, 0.0f); w->step(); }
+			 CHECK(w->lift_fit(h, 0).fits); // open: may be dropped in
+			 CHECK(w->stopper_vessel(v, cork, 3) > 0);
+			 run(*w, 2);
+			 w->vessel_info(v, b);
+			 CHECK(b.sealed);
+			 CHECK(!w->lift_fit(h, 3).fits);
+			 for (int x = 150; x < 160; x++) for (int y = 110; y < 120; y++) w->set_cell(x, y, sand);
+			 run(*w, 30);
+			 const int s = w->lift_powder(155.0f, 117.0f, 8);
+			 CHECK(s > 0);
+			 for (int t = 0; t < 120; t++) { w->set_lift_target(s, b.x, b.y - 4, 0.0f); w->step(); }
+			 int u;
+			 CHECK(!w->lower_lift(s, 0, u));
+
+			 // Some fizz, by way of a stowed body.
+			 StowedBody body;
+			 CHECK(w->stow_vessel(v, body));
+			 body.fizz = 500.0f;
+			 u = w->unstow_vessel(body, 80.0f, 95.0f);
+			 run(*w, 1);
+			 w->vessel_info(u, b);
+			 CHECK(b.sealed && b.fizz > 400.0f && b.pressure > 1.2f);
+			 const int c = w->lift_vessel(u, b.x, b.y);
+			 CHECK(w->lower_lift(c, 3, u));
+			 run(*w, 1);
+			 w->vessel_info(u, b);
+			 std::printf("    fizz %.0f after lifting\n", b.fizz);
+			 CHECK(b.fizz > 400.0f);
+		 } },
+		{ "a hand takes a handful or a pinch of powder and puts every grain back", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), sand = id(*w, "sand"), water = id(*w, "water");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 for (int x = 40; x < 80; x++) for (int y = 100; y < 120; y++) w->set_cell(x, y, sand, 60.0f);
+			 const int v = w->add_vessel(box_shape(40, 30, 2, 2), glass, 170.0f, 100.0f);
+			 run(*w, 60);
+			 fill_inside(*w, v, water, 100);
+			 run(*w, 30);
+			 const int sand0 = w->count(sand), water0 = w->count(water);
+			 CHECK(w->lift_powder(100.0f, 60.0f, 8) == 0); // air
+			 LiftInfo big, small;
+			 const int p = w->lift_powder(60.0f, 112.0f, 4);
+			 w->lift_info(p, small);
+			 const int h = w->lift_powder(50.0f, 112.0f, 8);
+			 w->lift_info(h, big);
+			 std::printf("    handful %d grains, pinch %d\n", big.contents, small.contents);
+			 CHECK(big.loose && big.contents > 40 && big.contents < 60);
+			 CHECK(small.contents > 8 && small.contents < 16);
+			 CHECK(w->count(sand) == sand0 - big.contents - small.contents);
+			 auto carry = [&](int lift, float x, float y) {
+				 for (int t = 0; t < 150; t++) { w->set_lift_target(lift, x, y, 0.0f); w->step(); }
+			 };
+			 int u;
+			 carry(h, 100.0f, 125.0f); // in the floor
+			 CHECK(!w->lower_lift(h, 0, u));
+			 carry(h, 170.0f, 108.0f); // under water, in the beaker
+			 CHECK(w->lower_lift(h, 0, u));
+			 CHECK(u == -1);
+			 run(*w, 120);
+			 CHECK(w->vessel_contents(v, sand) == big.contents);
+			 carry(p, 110.0f, 80.0f);
+			 CHECK(w->lower_lift(p, 0, u));
+			 run(*w, 60);
+			 CHECK(w->count(sand) == sand0 && w->count(water) == water0);
+			 // From inside the beaker, only what is inside it.
+			 for (auto &c : w->powder_in_reach(170.0f, 112.0f, 60)) CHECK(w->vessel_at(c.first, c.second) == v);
+		 } },
+		{ "a careful hand is slower, and [feel] friction is read", [] {
+			 float moved[2], turned[2];
+			 for (int careful = 0; careful < 2; careful++) {
+				 auto w = make_world();
+				 int v = w->add_vessel(box_shape(16, 22, 2, 2), id(*w, "glass"), 60.0f, 60.0f);
+				 w->grab_vessel(v, 60.0f, 60.0f);
+				 for (int t = 0; t < 20; t++) { w->set_vessel_target(v, 150.0f, 60.0f, 1.5f, careful ? 0.25f : 1.0f); w->step(); }
+				 VesselInfo b;
+				 w->vessel_info(v, b);
+				 moved[careful] = b.grab_x - 60.0f;
+				 turned[careful] = b.angle;
+			 }
+			 std::printf("    moved %.1f / %.1f cells, turned %.2f / %.2f\n", moved[0], moved[1], turned[0], turned[1]);
+			 CHECK(moved[1] > 5.0f && moved[1] < moved[0] * 0.5f);
+			 CHECK(turned[1] > 0.1f && turned[1] < turned[0] * 0.5f);
+			 VesselFeel f;
+			 std::vector<VesselTypeDef> types;
+			 std::string err;
+			 CHECK(parse_vessel_config("[feel]\nfriction = 0.9\nbuoyancy = 2.0\n[hand]\ncareful = 0.1\npinch = 3\n", f, types, err));
+			 CHECK(f.friction == 0.9f && f.buoyancy == 2.0f && f.careful == 0.1f && f.pinch == 3.0f);
+		 } },
+		{ "a clamp holds a body at a tilt until it is grabbed or the glass there breaks", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), water = id(*w, "water"), iron = id(*w, "iron");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 const int v = w->add_vessel(box_shape(16, 22, 2, 2), glass, 100.0f, 60.0f);
+			 CHECK(!w->clamp_vessel(v, 0)); // it has no connection points
+			 auto e = std::make_shared<BodyExtras>();
+			 e->points.push_back({ 1.0f, 4.0f });  // the left wall, near the top
+			 e->points.push_back({ 60.0f, 4.0f }); // nowhere near the glass
+			 e->clamped.x = -1; // a band sticking out a cell on the left
+			 e->clamped.y = 3;
+			 e->clamped.w = 4;
+			 e->clamped.h = 2;
+			 e->clamped.mat.assign(8, iron);
+			 w->set_body_extras(v, e);
+			 auto iron_drawn = [&] {
+				 std::vector<uint8_t> img(256 * 128 * 4);
+				 w->write_render_data(0, 0, 256, 128, img.data());
+				 int n = 0;
+				 for (size_t i = 0; i < img.size(); i += 4) n += (img[i] | (img[i + 1] << 8)) == iron;
+				 return n;
+			 };
+			 w->grab_vessel(v, 100.0f, 60.0f);
+			 for (int t = 0; t < 60; t++) { w->set_vessel_target(v, 100.0f, 60.0f, 0.4f); w->step(); }
+			 fill_inside(*w, v, water, 60);
+			 CHECK(iron_drawn() == 0);
+			 CHECK(!w->clamp_vessel(v, 1));
+			 CHECK(w->clamp_vessel(v, 0));
+			 const int band = iron_drawn();
+			 CHECK(band >= 6 && band <= 10);
+			 CHECK(w->count(iron) == 0); // only drawn
+			 VesselInfo a, b;
+			 w->vessel_info(v, a);
+			 CHECK(a.clamped && !a.held);
+			 const int rock = w->add_vessel(box_shape(8, 8, 4, 4), stone, 100.0f, 20.0f); // falls on it
+			 run(*w, 200);
+			 w->vessel_info(v, b);
+			 CHECK(b.clamped && b.x == a.x && b.y == a.y && b.angle == a.angle);
+			 CHECK(b.angle > 0.3f);
+			 w->remove_vessel(rock);
+			 // Through the hand and back: free, points and art still there.
+			 const int l = w->lift_vessel(v, b.x, b.y);
+			 CHECK(w->lift_clamp_points(l).size() == 2);
+			 int u = -1;
+			 CHECK(w->lower_lift(l, 3, u));
+			 w->vessel_info(u, b);
+			 CHECK(!b.clamped && w->clamp_points(u).size() == 2 && iron_drawn() == 0);
+			 CHECK(w->clamp_vessel(u, 0));
+			 // Breaking glass away from the point changes nothing; at the point it lets go.
+			 run(*w, 5);
+			 w->vessel_info(u, a);
+			 std::vector<VesselRasterCell> cells;
+			 auto erase = [&](int lx0, int ly0, int lx1, int ly1) {
+				 w->vessel_raster(u, cells);
+				 for (const auto &c : cells) {
+					 const int lx = c.local % a.w, ly = c.local / a.w;
+					 if (c.cls == kVesselWall && lx >= lx0 && lx < lx1 && ly >= ly0 && ly < ly1) w->set_cell(int(w->wrap_x(c.x)), c.y, kEmpty);
+				 }
+			 };
+			 erase(13, 0, 16, 5);
+			 run(*w, 30);
+			 w->vessel_info(u, b);
+			 CHECK(b.clamped && b.x == a.x && b.y == a.y);
+			 erase(0, 0, 3, 9);
+			 run(*w, 60);
+			 w->vessel_info(u, b);
+			 CHECK(!b.clamped && b.y > a.y + 5.0f);
+			 // Grabbing takes it out too.
+			 w->set_body_extras(u, e);
+			 const int c = w->add_vessel(box_shape(16, 22, 2, 2), glass, 200.0f, 60.0f);
+			 w->set_body_extras(c, e);
+			 CHECK(w->clamp_vessel(c, 0));
+			 run(*w, 10);
+			 w->grab_vessel(c, 200.0f, 60.0f);
+			 for (int t = 0; t < 40; t++) { w->set_vessel_target(c, 210.0f, 60.0f, 0.0f); w->step(); }
+			 w->vessel_info(c, b);
+			 CHECK(!b.clamped && b.x > 205.0f);
+			 w->release_vessel(c);
+			 run(*w, 100);
+			 w->vessel_info(c, b);
+			 CHECK(b.y > 90.0f);
+		 } },
+		{ "taps pour at their rate and stop when shut or drowned, drains empty a basin", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), water = id(*w, "water"), sand = id(*w, "sand");
+			 for (int x = 80; x < 140; x++) for (int y = 100; y < 128; y++)
+				 if (x < 84 || x >= 136 || y >= 124) w->set_cell(x, y, stone);
+			 World::Port tap;
+			 tap.x = 110; tap.y = 60; tap.w = 2; tap.mat = water; tap.rate = 1.5f;
+			 const int t = w->add_port(tap);
+			 run(*w, 200);
+			 World::PortInfo i;
+			 CHECK(w->port_info(t, i) && i.total >= 295 && i.total <= 301 && w->count(water) == int(i.total));
+			 w->set_port_rate(t, 0.0f);
+			 run(*w, 60);
+			 CHECK(w->port_info(t, i) && i.moved == 0 && w->count(water) == int(i.total));
+			 for (int x = 90; x < 100; x++) for (int y = 104; y < 112; y++) w->set_cell(x, y, sand);
+			 World::Port drain;
+			 drain.drain = true;
+			 drain.x = 106; drain.y = 122; drain.w = 8; drain.h = 2; drain.rate = 3.0f;
+			 const int d = w->add_port(drain);
+			 run(*w, 600);
+			 std::printf("  left: %d water, %d sand\n", w->count(water), w->count(sand));
+			 CHECK(w->count(water) <= 20); // the sand stays wet
+			 CHECK(w->count(sand) < 80);
+			 CHECK(w->port_info(d, i) && i.total >= 280);
+			 CHECK(w->count(stone) == 28 * 60 - 24 * 52);
+			 // A tap under water has nowhere to put it.
+			 w->remove_port(d);
+			 tap.y = 121; tap.rate = 50.0f;
+			 w->add_port(tap);
+			 run(*w, 3);
+			 for (int x = 84; x < 136; x++) for (int y = 110; y < 124; y++) if (w->material_at(x, y) == kEmpty) w->set_cell(x, y, water);
+			 const int full = w->count(water);
+			 run(*w, 60);
+			 CHECK(w->count(water) <= full + 30);
+			 w->clear();
+			 CHECK(!w->port_info(t, i));
+		 } },
+		{ "nothing lifted can be put down behind a shut door", [] {
+			 auto w = make_world();
+			 MatId glass = id(*w, "glass"), sand = id(*w, "sand");
+			 const int v = w->add_vessel(box_shape(16, 22, 2, 2), glass, 100.0f, 60.0f);
+			 const int l = w->lift_vessel(v, 100.0f, 60.0f);
+			 w->set_covers({ { 250, 40, 20, 40 }, { 80, 40, 40, 40 } });
+			 CHECK(w->covered(3, 50) && w->covered(252, 50) && !w->covered(20, 50) && !w->covered(100, 80));
+			 int u = -1;
+			 CHECK(!w->lift_fit(l, 3).fits && !w->lower_lift(l, 3, u));
+			 w->set_covers({ { 106, 40, 40, 40 } }); // it only reaches in by three cells or so: it slips out sideways
+			 CHECK(w->lift_fit(l, 6).fits && w->lift_fit(l, 6).dx != 0);
+			 w->set_covers({ { 80, 40, 40, 40 } });
+			 for (int x = 60; x < 64; x++) w->set_cell(x, 50, sand);
+			 const int h = w->lift_powder(62.0f, 50.5f, 8.0f);
+			 CHECK(h > 0);
+			 for (int t = 0; t < 60; t++) { w->set_lift_target(h, 100.0f, 60.0f, 0.0f); w->step(); }
+			 CHECK(!w->lower_lift(h, 3, u));
+			 w->set_covers({});
+			 CHECK(w->lower_lift(h, 3, u) && w->lower_lift(l, 3, u));
+		 } },
+		{ "lids go on, swap and come off; a stopper outlasts the glass", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), cork = id(*w, "cork"), iron = id(*w, "iron"), water = id(*w, "water");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 const int v = w->add_vessel(box_shape(16, 22, 2, 2), glass, 100.0f, 105.0f);
+			 run(*w, 60);
+			 const int n = fill_inside(*w, v, water, 108);
+			 VesselInfo i;
+			 CHECK(!w->set_lid(v, LidKind::None)); // nothing on it
+			 CHECK(!w->set_lid(v, LidKind::Cork, water));
+			 CHECK(w->set_lid(v, LidKind::Cork, cork));
+			 run(*w, 5);
+			 CHECK(w->vessel_info(v, i) && i.lid == LidKind::Cork && i.sealed && i.stopper_rating > 0.0f && w->count(cork) == 36);
+			 CHECK(w->set_lid(v, LidKind::Stopper, stone)); // instead of the cork
+			 run(*w, 5);
+			 CHECK(w->vessel_info(v, i) && i.lid == LidKind::Stopper && i.sealed && i.stopper_rating == 0.0f && i.wall_rating > 0.0f);
+			 CHECK(w->count(cork) == 0);
+			 CHECK(w->set_lid(v, LidKind::Valve, iron));
+			 w->set_valve(v, 0.5f);
+			 run(*w, 5);
+			 CHECK(w->vessel_info(v, i) && i.lid == LidKind::Valve && i.valve == 0.5f && i.outlet_dy < -0.99f && i.valve_y < i.outlet_y);
+			 // Into the hotbar and back.
+			 StowedBody b;
+			 CHECK(w->stow_vessel(v, b));
+			 const int u = w->unstow_vessel(b, 100.0f, 100.0f);
+			 run(*w, 30);
+			 CHECK(w->vessel_info(u, i) && i.lid == LidKind::Valve && i.valve == 0.5f && i.sealed);
+			 CHECK(w->set_lid(u, LidKind::None));
+			 run(*w, 5);
+			 CHECK(w->vessel_info(u, i) && i.lid == LidKind::None && !i.sealed && w->count(iron) == 0);
+			 CHECK(w->vessel_contents(u, water) == n && w->vessel_lost_cells() == 0);
+			 // A cork pushed out by pressure is no lid any more.
+			 CHECK(w->set_lid(u, LidKind::Cork, cork));
+			 for (int t = 0; t < 900 && w->vessel_info(u, i) && i.lid == LidKind::Cork; t++) {
+				 for (const auto &c : { 96, 100, 104 }) w->heat_circle(c, 116, 2, 12.0f);
+				 w->step();
+			 }
+			 CHECK(w->vessel_info(u, i) && i.lid == LidKind::None && w->count(cork) > 0);
+		 } },
+		{ "an open valve lets steam out before the flask bursts, a shut one does not", [] {
+			 for (const float setting : { 0.0f, 0.5f, 1.0f }) {
+				 auto w = make_world();
+				 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), iron = id(*w, "iron"), water = id(*w, "water"), steam = id(*w, "steam");
+				 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+				 const int v = w->add_vessel(box_shape(16, 22, 2, 2), glass, 100.0f, 105.0f);
+				 run(*w, 60);
+				 fill_inside(*w, v, water, 108);
+				 CHECK(w->set_lid(v, LidKind::Valve, iron));
+				 w->set_valve(v, setting);
+				 VesselInfo i;
+				 float most = 0.0f;
+				 bool alive = true;
+				 int outside = 0;
+				 for (int t = 0; t < 900 && alive; t++) {
+					 for (const auto &c : { 96, 100, 104 }) w->heat_circle(c, 116, 2, 5.0f);
+					 w->step();
+					 alive = w->vessel_info(v, i) && i.lid == LidKind::Valve; // a shard may take over its id
+					 if (!alive) break;
+					 most = std::max(most, i.pressure);
+					 outside = std::max(outside, w->count(steam) - w->vessel_contents(v, steam));
+				 }
+				 std::printf("  valve %.1f: %s, at most %.2f atm, %d steam outside\n", setting, alive ? "whole" : "burst", most, outside);
+				 CHECK(alive == (setting > 0.0f));
+				 if (setting > 0.0f) CHECK(outside > 3);
+			 }
+		 } },
+		{ "a valve evens out the air and drips when tipped over", [] {
+			 auto w = make_world();
+			 MatId glass = id(*w, "glass"), iron = id(*w, "iron"), water = id(*w, "water");
+			 const int v = w->add_vessel(box_shape(16, 22, 2, 2), glass, 100.0f, 50.0f);
+			 w->grab_vessel(v, 100.0f, 50.0f);
+			 hold_move(*w, v, 100.0f, 50.0f, 0.0f, 20);
+			 CHECK(w->set_lid(v, LidKind::Valve, iron));
+			 VesselInfo i;
+			 w->heat_circle(100, 50, 5, 400.0f);
+			 hold_move(*w, v, 100.0f, 50.0f, 0.0f, 5);
+			 w->vessel_info(v, i);
+			 const float hot = i.pressure;
+			 CHECK(hot > 1.2f);
+			 w->set_valve(v, 1.0f);
+			 hold_move(*w, v, 100.0f, 50.0f, 0.0f, 60);
+			 w->vessel_info(v, i);
+			 CHECK(std::fabs(i.pressure - i.outside_pressure) < 0.05f);
+			 w->set_valve(v, 0.0f); // shut hot: it cools to less than the room
+			 hold_move(*w, v, 100.0f, 50.0f, 0.0f, 600);
+			 w->vessel_info(v, i);
+			 std::printf("  %.2f atm hot, %.2f shut and cooled\n", hot, i.pressure);
+			 CHECK(i.pressure < 0.95f);
+			 w->set_valve(v, 1.0f);
+			 hold_move(*w, v, 100.0f, 50.0f, 0.0f, 60);
+			 w->vessel_info(v, i);
+			 CHECK(std::fabs(i.pressure - 1.0f) < 0.03f);
+			 // Upside down it runs out, a little at a time; shut it holds.
+			 const int n = fill_inside(*w, v, water, 52);
+			 w->set_valve(v, 0.0f);
+			 hold_move(*w, v, 100.0f, 50.0f, 3.14159f, 150);
+			 CHECK(w->vessel_contents(v, water) == n);
+			 w->set_valve(v, 1.0f);
+			 hold_move(*w, v, 100.0f, 50.0f, 3.14159f, 60);
+			 const int left = w->vessel_contents(v, water);
+			 std::printf("  %d of %d left after a second\n", left, n);
+			 CHECK(left < n - 10 && left > n / 4);
+			 CHECK(w->count(water) == n);
+		 } },
+		{ "lifting or stowing a rack takes its test tubes, their contents and names along", [] {
+			 auto w = make_world(384, 128);
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), wood = id(*w, "wood"), water = id(*w, "water"), sand = id(*w, "sand");
+			 for (int x = 0; x < 384; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 const int r = w->add_vessel(rack_shape(), wood, 100.0f, 108.0f);
+			 const int apart = w->add_vessel(box_shape(12, 24, 2, 2), glass, 140.0f, 100.0f);
+			 run(*w, 60);
+			 VesselInfo i;
+			 w->vessel_info(r, i);
+			 const float left = i.x - i.cx;
+			 const int a = w->add_vessel(box_shape(12, 24, 2, 2), glass, left + 9.0f, 90.0f);
+			 const int b = w->add_vessel(box_shape(12, 24, 2, 2), glass, left + 25.0f, 90.0f);
+			 run(*w, 80);
+			 w->set_vessel_name(a, "left tube");
+			 fill_inside(*w, a, water, 104);
+			 fill_inside(*w, b, sand, 104);
+			 run(*w, 30);
+			 const int water0 = w->count(water), sand0 = w->count(sand);
+			 CHECK(water0 > 20 && sand0 > 20);
+			 CHECK(w->vessel_riders(r).size() == 2 && w->vessel_riders(a).empty() && w->vessel_riders(apart).empty());
+			 auto check = [&](int rack_id) {
+				 run(*w, 30);
+				 const std::vector<int> in = w->vessel_riders(rack_id);
+				 CHECK(in.size() == 2 && w->vessel_ids().size() == 4);
+				 int wet = 0, sandy = 0, named = 0;
+				 for (int t : in) {
+					 wet += w->vessel_name(t) == "left tube" ? w->vessel_contents(t, water) : 0;
+					 sandy += w->vessel_contents(t, sand);
+					 named += w->vessel_name(t) == "left tube";
+					 VesselInfo k;
+					 w->vessel_info(t, k);
+					 CHECK(k.damage == 0.0f && std::fabs(k.angle) < 0.3f);
+				 }
+				 std::printf("    water %d of %d, sand %d of %d still in their tubes\n", wet, water0, sandy, sand0);
+				 CHECK(named == 1);
+				 CHECK(w->count(water) == water0 && w->count(sand) == sand0);
+				 CHECK(wet >= water0 - 8 && sandy >= sand0 - 4); // carried at full speed: they slop a little
+			 };
+			 w->vessel_info(r, i);
+			 const int h = w->lift_vessel(r, i.x, i.y);
+			 LiftInfo l;
+			 w->lift_info(h, l);
+			 CHECK(l.riders == 2 && l.contents == water0 + sand0);
+			 CHECK(w->vessel_ids().size() == 1);
+			 // Far enough to go around the seam of the small ring it lives in.
+			 for (int t = 0; t < 200; t++) { w->set_lift_target(h, 250.0f, i.y - 1, 0.0f); w->step(); }
+			 w->lift_info(h, l);
+			 CHECK(l.riders == 2 && w->vessel_ids().size() == 1);
+			 int u;
+			 CHECK(w->lower_lift(h, 3, u));
+			 check(u);
+			 StowedBody s;
+			 CHECK(w->stow_vessel(u, s) && s.riders.size() == 2);
+			 u = w->unstow_vessel(s, 60.0f, 112.0f); // starts in the floor: moved up as a whole
+			 check(u);
+			 // Pulled out of the rack, a tube takes its water with it.
+			 for (int t : w->vessel_riders(u)) {
+				 if (w->vessel_name(t) != "left tube") continue;
+				 w->vessel_info(t, i);
+				 w->grab_vessel(t, i.x, i.y - 8);
+				 hold_glide(*w, t, i.x, i.y - 45, 90, 60);
+				 std::printf("    pulled out with %d of %d\n", w->vessel_contents(t, water), water0);
+				 CHECK(w->vessel_contents(t, water) >= water0 - 12);
+			 }
+			 CHECK(w->vessel_riders(u).size() == 1);
+			 // What a clamp holds stays in its clamp.
+			 const int kept = w->vessel_riders(u)[0];
+			 auto extras = std::make_shared<BodyExtras>();
+			 extras->points.push_back({ 1.0f, 4.0f });
+			 w->set_body_extras(kept, extras);
+			 CHECK(w->clamp_vessel(kept, 0) && w->vessel_riders(u).empty());
+		 } },
+		{ "a held rack rises with its full tubes in it", [] {
+			 auto w = make_world(384, 128);
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), wood = id(*w, "wood"), water = id(*w, "water");
+			 for (int x = 0; x < 384; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 const int r = w->add_vessel(rack_shape(), wood, 370.0f, 108.0f);
+			 run(*w, 60);
+			 VesselInfo i, k;
+			 w->vessel_info(r, i);
+			 const int a = w->add_vessel(box_shape(12, 24, 2, 2), glass, i.x - i.cx + 9.0f, 90.0f);
+			 const int b = w->add_vessel(box_shape(12, 24, 2, 2), glass, i.x - i.cx + 25.0f, 90.0f);
+			 run(*w, 80);
+			 fill_inside(*w, a, water, 104);
+			 fill_inside(*w, b, water, 104);
+			 run(*w, 30);
+			 const int water0 = w->count(water);
+			 w->grab_vessel(r, i.x, i.y);
+			 for (int t = 0; t < 120; t++) { w->set_vessel_target(r, i.x + t, i.y - 40, 0.0f); w->step(); } // over the seam
+			 w->vessel_info(r, i);
+			 CHECK(i.y < 80.0f && i.x > 90.0f && i.x < 120.0f);
+			 CHECK(w->vessel_riders(r).size() == 2);
+			 for (int t : { a, b }) {
+				 w->vessel_info(t, k);
+				 CHECK(std::fabs(k.angle) < 0.1f && k.y < i.y);
+			 }
+			 const int in = w->vessel_contents(a, water) + w->vessel_contents(b, water);
+			 std::printf("    %d of %d still in the tubes\n", in, water0);
+			 CHECK(in >= water0 - 16 && w->count(water) == water0);
+		 } },
+		{ "a lifted beaker pours into the world, over a wall too, and loses nothing", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), water = id(*w, "water");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 for (int x = 120; x < 150; x++) for (int y = 60; y < 80; y++) w->set_cell(x, y, stone); // a block of wall
+			 const int v = w->add_vessel(box_shape(16, 22, 2, 2), glass, 40.0f, 100.0f);
+			 run(*w, 40);
+			 fill_inside(*w, v, water, 106);
+			 run(*w, 20);
+			 const int water0 = w->count(water);
+			 VesselInfo b;
+			 w->vessel_info(v, b);
+			 const int h = w->lift_vessel(v, b.x, b.y);
+			 for (int t = 0; t < 200; t++) { w->set_lift_target(h, 135.0f, 50.0f, 0.0f); w->step(); }
+			 LiftInfo l;
+			 w->lift_info(h, l);
+			 CHECK(l.contents + w->count(water) == water0 && l.contents > water0 * 3 / 4);
+			 // Tipped with its mouth in front of the block: what runs out falls
+			 // on in front of it and comes out underneath.
+			 for (int t = 0; t < 300; t++) { w->set_lift_target(h, 135.0f, 65.0f, 2.4f); w->step(); }
+			 w->lift_info(h, l);
+			 int floor = 0, block = 0;
+			 for (int y = 80; y < 120; y++) for (int x = 0; x < 256; x++) floor += w->material_at(x, y) == water;
+			 for (int x = 120; x < 150; x++) for (int y = 60; y < 80; y++) block += w->material_at(x, y) == stone;
+			 std::printf("    %d of %d poured, %d under the block, %d left\n", w->count(water), water0, floor, l.contents);
+			 CHECK(l.contents <= 4 && floor > water0 * 3 / 4 && block == 600);
+			 CHECK(l.contents + w->count(water) == water0);
+			 CHECK(w->vessel_lost_cells() == 0);
+		 } },
+		{ "what is in a lifted beaker goes on dissolving and cooling", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), water = id(*w, "water"), salt = id(*w, "salt"), brine = id(*w, "brine");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 const int v = w->add_vessel(box_shape(16, 22, 2, 2), glass, 100.0f, 100.0f);
+			 run(*w, 40);
+			 fill_inside(*w, v, water, 108);
+			 StowedBody s;
+			 CHECK(w->stow_vessel(v, s));
+			 for (size_t k = 0; k < s.contents.size(); k++) {
+				 if (k % 6 == 0) s.contents[k].mat = salt;
+				 s.contents[k].temp = 80.0f;
+			 }
+			 const int h = w->lift_stowed(s, 100.0f, 60.0f);
+			 std::vector<LiftCell> cells;
+			 auto look = [&](MatId m, float &hot) {
+				 int n = 0;
+				 hot = -1e9f;
+				 w->lift_raster(h, cells);
+				 for (const LiftCell &c : cells) {
+					 n += c.mat == m;
+					 if (c.mat == m) hot = std::max(hot, c.temp);
+				 }
+				 return n;
+			 };
+			 float hot0, hot1;
+			 w->step();
+			 look(water, hot0);
+			 for (int t = 0; t < 900; t++) { w->set_lift_target(h, 100.0f, 60.0f, 0.0f); w->step(); }
+			 const int n = look(brine, hot1);
+			 std::printf("    %d brine, %.0f -> %.0f C\n", n, hot0, hot1);
+			 CHECK(n > 4 && hot1 < hot0 - 10.0f);
+			 int u;
+			 CHECK(w->lower_lift(h, 0, u) && w->vessel_contents(u, brine) >= n - 2);
+		 } },
+		{ "a vessel that cannot hold its pressure in the hand bursts in the world; a cork just pops", [] {
+			 for (const bool corked : { false, true }) {
+				 auto w = make_world(256, 256);
+				 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), water = id(*w, "water"), cork = id(*w, "cork");
+				 for (int x = 0; x < 256; x++) for (int y = 248; y < 256; y++) w->set_cell(x, y, stone);
+				 const int v = w->add_vessel(box_shape(10, 40, 2, 2), glass, 100.0f, 200.0f);
+				 run(*w, 60);
+				 fill_inside(*w, v, water, 232);
+				 w->stopper_vessel(v, corked ? cork : stone, 3);
+				 run(*w, 30);
+				 StowedBody s;
+				 CHECK(w->stow_vessel(v, s));
+				 for (StowedCell &c : s.contents) c.temp = 700.0f;
+				 const int h = w->lift_stowed(s, 100.0f, 100.0f);
+				 uint64_t cursor = w->events().head();
+				 bool burst = false, pop = false, puff = false;
+				 float at_y = 0;
+				 int t = 0;
+				 for (; t < 1500 && !burst && !pop; t++) {
+					 w->set_lift_target(h, 100.0f, 100.0f, 0.0f);
+					 w->step();
+					 std::vector<SimEvent> ev;
+					 w->events().read(cursor, ev);
+					 for (auto &e : ev) {
+						 if (e.type == SimEventType::VesselBurst) burst = true, at_y = e.y;
+						 if (e.type == SimEventType::VesselPop) pop = true, at_y = e.y;
+						 puff |= e.type == SimEventType::AirPuff;
+					 }
+				 }
+				 std::printf("    %s after %d ticks, %d bodies in the world\n", burst ? "burst" : pop ? "popped" : "held", t,
+						 int(w->vessel_ids().size()));
+				 CHECK(burst == !corked && pop == corked && puff);
+				 CHECK(at_y > 60.0f && at_y < 140.0f);
+				 run(*w, 3);
+				 LiftInfo l;
+				 CHECK(w->lift_info(h, l) == corked); // the vessel stays in the hand, or there is none
+				 CHECK(corked ? w->vessel_ids().size() == 1 : w->vessel_ids().size() >= 3);
+				 CHECK(w->air_at(100.0f, corked ? 75.0f : 100.0f).pressure > 1.001f);
+				 run(*w, 400);
+				 for (int o : w->vessel_ids()) {
+					 VesselInfo i;
+					 w->vessel_info(o, i);
+					 CHECK(i.y > 150.0f); // all came down
+				 }
+				 CHECK(w->vessel_lost_cells() == 0);
+			 }
+		 } },
+		{ "bursting in the hand with no room behind: the pieces come out in front", [] {
+			 auto w = make_world(256, 256);
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), water = id(*w, "water");
+			 for (int x = 0; x < 256; x++) for (int y = 0; y < 256; y++)
+				 if (y >= 248 || (y < 200 && std::abs(x - 100) < 60)) w->set_cell(x, y, stone);
+			 const int stone0 = w->count(stone);
+			 const int v = w->add_vessel(box_shape(10, 40, 2, 2), glass, 200.0f, 200.0f);
+			 run(*w, 60);
+			 fill_inside(*w, v, water, 232);
+			 w->stopper_vessel(v, stone, 3);
+			 run(*w, 30);
+			 StowedBody s;
+			 CHECK(w->stow_vessel(v, s));
+			 for (StowedCell &c : s.contents) c.temp = 700.0f;
+			 const int h = w->lift_stowed(s, 100.0f, 100.0f);
+			 LiftInfo l;
+			 int t = 0;
+			 for (; t < 1500 && w->lift_info(h, l); t++) { w->set_lift_target(h, 100.0f, 100.0f, 0.0f); w->step(); }
+			 CHECK(t < 1500);
+			 run(*w, 400);
+			 std::printf("    gone after %d ticks, %d bodies\n", t, int(w->vessel_ids().size()));
+			 CHECK(w->vessel_ids().size() >= 3);
+			 CHECK(w->count(stone) >= stone0);
+		 } },
+		{ "tubes fall out of a lifted rack turned over, into the world", [] {
+			 auto w = make_world(384, 256);
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), wood = id(*w, "wood"), sand = id(*w, "sand");
+			 for (int x = 0; x < 384; x++) for (int y = 248; y < 256; y++) w->set_cell(x, y, stone);
+			 const int r = w->add_vessel(rack_shape(), wood, 100.0f, 236.0f);
+			 run(*w, 60);
+			 VesselInfo i;
+			 w->vessel_info(r, i);
+			 const int a = w->add_vessel(box_shape(12, 24, 2, 2), glass, i.x - i.cx + 9.0f, 218.0f);
+			 w->add_vessel(box_shape(12, 24, 2, 2), glass, i.x - i.cx + 25.0f, 218.0f);
+			 run(*w, 80);
+			 fill_inside(*w, a, sand, 232);
+			 const int sand0 = w->count(sand);
+			 w->set_vessel_name(a, "tube");
+			 const int h = w->lift_vessel(r, i.x, i.y);
+			 for (int t = 0; t < 120; t++) { w->set_lift_target(h, 200.0f, 190.0f, 0.0f); w->step(); }
+			 LiftInfo l;
+			 w->lift_info(h, l);
+			 CHECK(l.riders == 2 && w->vessel_ids().empty());
+			 for (int t = 0; t < 300; t++) { w->set_lift_target(h, 200.0f, 190.0f, 3.1f); w->step(); }
+			 w->lift_info(h, l);
+			 bool named = false;
+			 for (int o : w->vessel_ids()) named |= w->vessel_name(o) == "tube";
+			 int held_sand = l.contents;
+			 std::printf("    %d left in it, %d in the world\n", l.riders, int(w->vessel_ids().size()));
+			 CHECK(l.riders == 0 && w->vessel_ids().size() >= 2 && named);
+			 CHECK(w->count(sand) + held_sand == sand0);
+		 } },
+		{ "a valve works on a lifted vessel, and what drips on a shut door stays in front", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), iron = id(*w, "iron"), water = id(*w, "water");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 const int v = w->add_vessel(box_shape(16, 22, 2, 2), glass, 100.0f, 40.0f);
+			 w->grab_vessel(v, 100.0f, 40.0f);
+			 hold_move(*w, v, 100.0f, 40.0f, 0.0f, 20);
+			 const int n = fill_inside(*w, v, water, 42);
+			 CHECK(w->set_lid(v, LidKind::Valve, iron));
+			 w->set_covers({ { 60, 60, 80, 40 } });
+			 // Shut, it holds upside down.
+			 int l = w->lift_vessel(v, 100.0f, 40.0f);
+			 auto carry = [&](float y, float a, int ticks) {
+				 for (int t = 0; t < ticks; t++) { w->set_lift_target(l, 100.0f, y, a); w->step(); }
+			 };
+			 carry(40.0f, 3.14159f, 120);
+			 LiftInfo i;
+			 std::vector<LiftCell> art;
+			 CHECK(w->lift_info(l, i) && i.lid == LidKind::Valve && i.valve == 0.0f && i.contents == n && w->count(water) == 0);
+			 w->lift_art(l, art);
+			 CHECK(!art.empty());
+			 int u = -1;
+			 CHECK(w->lower_lift(l, 3, u));
+			 VesselInfo o;
+			 w->step();
+			 CHECK(w->vessel_info(u, o) && o.lid == LidKind::Valve && o.sealed);
+			 // Open, it runs out: past the shut door, not behind it.
+			 w->set_valve(u, 1.0f);
+			 l = w->lift_vessel(u, 100.0f, 40.0f);
+			 carry(70.0f, 0.0f, 90);
+			 int behind = 0;
+			 for (int t = 0; t < 240; t++) {
+				 carry(70.0f, 3.14159f, 1);
+				 for (int x = 60; x < 140; x++) for (int y = 60; y < 100; y++) behind += w->material_at(x, y) == water;
+			 }
+			 CHECK(w->lift_info(l, i) && i.lid == LidKind::Valve && i.valve == 1.0f && i.contents < n / 2);
+			 std::printf("  %d of %d left, %d below the door, %d behind it\n", i.contents, n, w->count(water), behind);
+			 CHECK(w->count(water) > n / 2 && behind == 0 && w->vessel_lost_cells() == 0);
+			 // Not behind the door, but in front of nothing.
+			 carry(80.0f, 0.0f, 90);
+			 CHECK(!w->lower_lift(l, 3, u));
+			 carry(40.0f, 0.0f, 90);
+			 CHECK(w->lower_lift(l, 3, u) && w->vessel_info(u, o) && o.lid == LidKind::Valve && o.valve == 1.0f);
+			 run(*w, 120);
+			 CHECK(w->count(water) == n);
+		 } },
+		{ "an open valve on a lifted vessel lets the pressure out into the room", [] {
+			 for (const float setting : { 0.0f, 1.0f }) {
+				 auto w = make_world();
+				 MatId glass = id(*w, "glass"), iron = id(*w, "iron");
+				 const int v = w->add_vessel(box_shape(16, 22, 2, 2), glass, 100.0f, 60.0f);
+				 w->grab_vessel(v, 100.0f, 60.0f);
+				 hold_move(*w, v, 100.0f, 60.0f, 0.0f, 20);
+				 CHECK(w->set_lid(v, LidKind::Valve, iron));
+				 w->heat_circle(100, 60, 5, 400.0f);
+				 hold_move(*w, v, 100.0f, 60.0f, 0.0f, 2);
+				 w->set_valve(v, setting);
+				 const int l = w->lift_vessel(v, 100.0f, 60.0f);
+				 LiftInfo i;
+				 float wind = 0.0f, most = 0.0f;
+				 for (int t = 0; t < 60; t++) {
+					 w->set_lift_target(l, 100.0f, 60.0f, 0.0f);
+					 w->step();
+					 CHECK(w->lift_info(l, i));
+					 most = std::max(most, i.pressure);
+					 for (int y = 30; y < 50; y += 4) wind = std::max(wind, -w->air_at(100.0f, float(y)).vy);
+				 }
+				 std::printf("  valve %.0f: %.2f atm, then %.2f, wind %.2f\n", setting, most, i.pressure, wind);
+				 CHECK(i.sealed);
+				 CHECK((std::fabs(i.pressure - i.outside_pressure) < 0.05f) == (setting > 0.0f));
+				 CHECK((wind > 0.1f) == (setting > 0.0f));
+			 }
+		 } },
+		{ "a line carries water from a tap to a beaker, and nothing gets lost", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), water = id(*w, "water");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 const int v = w->add_vessel(box_shape(40, 30, 2, 2), glass, 150.0f, 100.0f);
+			 run(*w, 60);
+			 World::Port tap;
+			 tap.x = 40; tap.y = 40; tap.w = 3; tap.mat = water; tap.rate = 3.0f;
+			 const int t = w->add_port(tap);
+			 LineEnd a, b;
+			 CHECK(w->line_port_near(44.0f, 43.0f, 8.0f, a) && a.kind == LineEndKind::Tap && a.id == t);
+			 b.x = 150.0f; b.y = 95.0f;
+			 const int l = w->add_line(a, b);
+			 CHECK(l > 0 && !w->line_port_near(44.0f, 43.0f, 8.0f, a)); // taken
+			 run(*w, 700);
+			 World::PortInfo p;
+			 LineInfo i;
+			 CHECK(w->port_info(t, p) && w->line_info(l, i));
+			 std::printf("  %d in, %d in the beaker, %d in %d slots, flow %.2f\n", int(p.total), w->vessel_contents(v, water), w->line_contents(l), i.length, i.flow);
+			 CHECK(p.total > 300 && w->count(water) + w->line_contents(l, water) == int(p.total));
+			 CHECK(w->vessel_contents(v, water) == w->count(water) && w->count(water) > 100);
+			 CHECK(i.flow > 0.3f && i.clog < 0);
+			 // The workshop swaps the port for a new one: the line stays on. Shut, it stops.
+			 const int u = w->add_port(tap);
+			 w->move_line_port(t, u);
+			 w->remove_port(t);
+			 w->set_port_rate(u, 0.0f);
+			 run(*w, 900);
+			 const int n = w->count(water);
+			 run(*w, 100);
+			 CHECK(w->line_info(l, i) && i.end[0].at.kind == LineEndKind::Tap && i.end[0].shut && w->count(water) <= n + 2);
+			 // Taken away, what is in it spills.
+			 const int all = w->count(water) + w->line_contents(l);
+			 w->remove_line(l);
+			 CHECK(w->line_ids().empty() && w->count(water) == all);
+			 w->add_line(b, a);
+			 w->clear();
+			 CHECK(w->line_ids().empty());
+		 } },
+		{ "a line siphons over a rim until the levels are even", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), water = id(*w, "water");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 const int a = w->add_vessel(box_shape(30, 60, 2, 2), glass, 70.0f, 85.0f);
+			 const int b = w->add_vessel(box_shape(30, 60, 2, 2), glass, 150.0f, 85.0f);
+			 run(*w, 80);
+			 const int all = fill_inside(*w, a, water, 70);
+			 LineEnd p, q;
+			 p.x = 70.0f; p.y = 114.0f;
+			 q.x = 150.0f; q.y = 114.0f;
+			 const int l = w->add_line(p, q);
+			 LineInfo i;
+			 CHECK(w->line_info(l, i) && i.end[0].at.id == a && i.end[1].at.id == b);
+			 run(*w, 2500);
+			 const int na = w->vessel_contents(a, water), nb = w->vessel_contents(b, water);
+			 std::printf("  %d of %d and %d, %d in the line\n", na, all, nb, w->line_contents(l));
+			 CHECK(na + nb + w->line_contents(l) == all);
+			 CHECK(std::abs(na - nb) < all / 5);
+			 // The end goes along with its beaker; a beaker taken away lets go of it.
+			 w->remove_vessel(b);
+			 run(*w, 2);
+			 CHECK(w->line_info(l, i) && i.end[1].at.kind == LineEndKind::Loose);
+		 } },
+		{ "steam goes through a line, condenses on the way and saves the flask", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), iron = id(*w, "iron"), water = id(*w, "water");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 const int v = w->add_vessel(box_shape(16, 22, 2, 2), glass, 60.0f, 105.0f);
+			 const int u = w->add_vessel(box_shape(24, 22, 2, 2), glass, 150.0f, 105.0f);
+			 run(*w, 60);
+			 fill_inside(*w, v, water, 108);
+			 CHECK(w->set_lid(v, LidKind::Valve, iron));
+			 w->set_valve(v, 1.0f);
+			 LineEnd a, b;
+			 CHECK(w->line_port_near(60.0f, 90.0f, 12.0f, a) && a.kind == LineEndKind::Valve && a.id == v);
+			 b.x = 150.0f; b.y = 100.0f;
+			 const int l = w->add_line(a, b);
+			 CHECK(l > 0);
+			 w->set_line_slack(l, 1.0f); // straight and sloping, or all of it would stay in the sag
+			 VesselInfo i;
+			 float most = 0.0f;
+			 for (int t = 0; t < 1500; t++) {
+				 for (const auto &c : { 56, 60, 64 }) w->heat_circle(c, 116, 2, 5.0f);
+				 w->step();
+				 if (!w->vessel_info(v, i) || i.lid != LidKind::Valve) break;
+				 most = std::max(most, i.pressure);
+			 }
+			 LineInfo n;
+			 w->line_info(l, n);
+			 std::printf("  at most %.2f atm, %d water in the other, line end %d\n", most, w->vessel_contents(u, water), int(n.end[0].at.kind));
+			 CHECK(i.lid == LidKind::Valve && n.end[0].at.kind == LineEndKind::Valve);
+			 CHECK(w->vessel_contents(u, water) > 10);
+		 } },
+		{ "sand clogs a line, which swells and runs dry past it until it is shaken loose", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), water = id(*w, "water"), sand = id(*w, "sand");
+			 for (int x = 0; x < 256; x++) for (int y = 0; y < 128; y++)
+				 if (y >= 120 || (y > 20 && y < 56 && (x == 20 || x == 70 || (x > 20 && x < 70 && y > 52)))) w->set_cell(x, y, stone);
+			 for (int x = 21; x < 70; x++) for (int y = 30; y < 53; y++) w->set_cell(x, y, y > 46 ? sand : water);
+			 run(*w, 30);
+			 LineEnd a, b;
+			 a.x = 45.0f; a.y = 50.0f; // down in the sand
+			 b.x = 120.0f; b.y = 100.0f;
+			 const int l = w->add_line(a, b);
+			 LineInfo i;
+			 int at = -1;
+			 for (int t = 0; t < 3000 && at < 0; t++) {
+				 w->step();
+				 w->line_info(l, i);
+				 if (i.clog >= 0) at = t;
+			 }
+			 CHECK(at >= 0 && i.clog_mat == sand && !i.clog_frozen);
+			 run(*w, 600);
+			 w->line_info(l, i);
+			 int before = 0, past = 0;
+			 for (int s = 0; s < i.length; s++) for (int k = 0; k < kLineBore; k++) {
+				 if (w->line_cell(l, s, k) == kEmpty) continue;
+				 if (s < i.clog) before++;
+				 else if (s > i.clog + i.clog_length) past++;
+			 }
+			 std::printf("  clogged after %d ticks at slot %d of %d (%d long), %d cells before it, %d past it\n", at, i.clog, i.length, i.clog_length, before, past);
+			 CHECK(i.clog >= 0 && past <= 8 && std::fabs(i.flow) < 0.01f);
+			 // It is drawn: the tube is in the picture, and wider at the clog than at the dry end.
+			 std::vector<uint8_t> c(256 * 128 * 4), e(c.size()), t(c.size());
+			 CHECK(w->write_line_data(0, 0, 256, 128, c.data(), e.data(), t.data()));
+			 int grains = 0;
+			 for (size_t q = 0; q < c.size(); q += 4) grains += (c[q] | (c[q + 1] << 8)) == sand;
+			 CHECK(grains >= 4);
+			 CHECK(!w->write_line_data(0, 0, 8, 8, c.data(), e.data(), t.data()));
+			 // Shaken wherever it sticks, it runs again.
+			 const int out = w->count(water);
+			 int slot = 0;
+			 CHECK(w->line_at(i.clog_x, i.clog_y, 4.0f, slot) == l);
+			 int freed = 0;
+			 float flow = 0.0f;
+			 for (int q = 0; q < 900; q++) {
+				 w->line_info(l, i);
+				 if (i.clog >= 0) freed += w->work_line(l, i.clog_x, i.clog_y, 0.05f);
+				 w->step();
+				 flow = std::max(flow, i.flow);
+			 }
+			 std::printf("  shaken for %d ticks, flow up to %.2f\n", freed, flow);
+			 CHECK(freed > 15 && flow > 0.2f && w->count(water) != out - 1000);
+			 CHECK(!w->work_line(l, 200.0f, 10.0f, 1.0f) || i.clog >= 0);
+		 } },
+		{ "water dissolves a salt clog, and ice in a line melts in the warmth", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), water = id(*w, "water"), salt = id(*w, "salt"), ice = id(*w, "ice");
+			 for (int x = 21; x < 70; x++) w->set_cell(x, 41, stone);
+			 for (int y = 20; y < 42; y++) { w->set_cell(20, y, stone); w->set_cell(70, y, stone); }
+			 for (int x = 21; x < 70; x++) for (int y = 35; y < 41; y++) w->set_cell(x, y, salt);
+			 LineEnd a, b;
+			 a.x = 45.0f; a.y = 39.0f;
+			 b.x = 45.0f; b.y = 90.0f;
+			 const int l = w->add_line(a, b);
+			 LineInfo i;
+			 w->add_air_pressure(45.0f, 30.0f, 10.0f, 3.0f); // presses some in
+			 for (int t = 0; t < 400; t++) {
+				 w->push_air(45.0f, 38.0f, 8.0f, 0.0f, 3.0f, 0.5f);
+				 w->step();
+			 }
+			 w->line_info(l, i);
+			 std::printf("  %d salt in the line, clog %d\n", w->line_contents(l, salt), i.clog);
+			 // The other way: a basin of water over a line, chilled until it freezes.
+			 auto x = make_world();
+			 for (int q = 21; q < 70; q++) x->set_cell(q, 41, stone);
+			 for (int y = 20; y < 42; y++) { x->set_cell(20, y, stone); x->set_cell(70, y, stone); }
+			 for (int q = 21; q < 70; q++) for (int y = 25; y < 41; y++) x->set_cell(q, y, water);
+			 a.y = 39.0f;
+			 b.x = 100.0f; b.y = 80.0f;
+			 const int m = x->add_line(a, b);
+			 run(*x, 200);
+			 CHECK(x->line_info(m, i) && i.flow > 0.2f);
+			 int t = 0;
+			 for (; t < 1500 && i.clog < 0; t++) { x->heat_circle(90, 62, 6, -8.0f); x->step(); x->line_info(m, i); }
+			 std::printf("  frozen after %d ticks\n", t);
+			 CHECK(i.clog >= 0 && i.clog_frozen && i.clog_mat == ice);
+			 for (t = 0; t < 1500 && i.clog >= 0; t++) { x->heat_circle(90, 62, 6, 8.0f); x->step(); x->line_info(m, i); }
+			 std::printf("  thawed after %d ticks\n", t);
+			 CHECK(i.clog < 0);
+		 } },
+		{ "too much pressure rattles a line's end, works it loose and pops it off", [] {
+			 for (const bool vent : { false, true }) {
+				 auto w = make_world();
+				 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), iron = id(*w, "iron"), water = id(*w, "water");
+				 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+				 const int v = w->add_vessel(box_shape(26, 30, 2, 2), glass, 60.0f, 100.0f);
+				 const int u = w->add_vessel(box_shape(16, 22, 2, 2), glass, 100.0f, 105.0f);
+				 run(*w, 60);
+				 fill_inside(*w, v, water, 102);
+				 CHECK(w->set_lid(v, LidKind::Valve, iron) && w->set_lid(u, LidKind::Valve, iron));
+				 w->set_valve(v, 1.0f); // and the other one stays shut
+				 LineEnd a, b;
+				 a.kind = b.kind = LineEndKind::Valve;
+				 a.id = v;
+				 b.id = u;
+				 const int l = w->add_line(a, b);
+				 CHECK(l > 0);
+				 uint64_t cursor = 0;
+				 int rattles = 0, pops = 0, leaks = 0;
+				 LineInfo i;
+				 float seat = 1.0f;
+				 for (int t = 0; t < 2500 && pops == 0; t++) {
+					 if (!vent || rattles == 0) for (const auto &c : { 52, 56, 60, 64, 68 }) w->heat_circle(c, 116, 2, 4.0f);
+					 if (vent && rattles >= 3) w->set_lid(u, LidKind::None);
+					 w->step();
+					 std::vector<SimEvent> ev;
+					 w->events().read(cursor, ev);
+					 for (const SimEvent &e : ev) {
+						 rattles += e.type == SimEventType::LineRattle;
+						 pops += e.type == SimEventType::LinePop;
+						 leaks += e.type == SimEventType::LineLeak;
+					 }
+					 w->line_info(l, i);
+					 if (i.end[0].at.kind == LineEndKind::Valve) seat = std::min(seat, i.end[0].seat);
+				 }
+				 VesselInfo f;
+				 const bool whole = w->vessel_info(v, f) && f.lid == LidKind::Valve;
+				 std::printf("  %s: %d rattles, %d pops, %d leaks, seat %.2f, flask %s\n", vent ? "vented" : "left", rattles, pops, leaks, seat, whole ? "whole" : "gone");
+				 CHECK(rattles > 1 && whole);
+				 CHECK((pops > 0) == !vent);
+				 CHECK(seat < 1.0f);
+				 if (vent) {
+					 w->seat_line_end(l, 0);
+					 w->line_info(l, i);
+					 CHECK(i.end[0].seat == 1.0f && i.end[0].strain == 0.0f);
+				 }
+			 }
+		 } },
+		{ "a one-way valve stops a line running backwards", [] {
+			 for (const int dir : { 0, 1, -1 }) {
+				 auto w = make_world();
+				 MatId stone = id(*w, "stone"), water = id(*w, "water");
+				 for (int x = 21; x < 70; x++) w->set_cell(x, 41, stone);
+				 for (int y = 20; y < 42; y++) { w->set_cell(20, y, stone); w->set_cell(70, y, stone); }
+				 for (int x = 21; x < 70; x++) for (int y = 25; y < 41; y++) w->set_cell(x, y, water);
+				 LineEnd a, b;
+				 a.x = 100.0f; a.y = 80.0f; // the low end is end 0
+				 b.x = 45.0f; b.y = 39.0f;
+				 const int l = w->add_line(a, b);
+				 w->set_line_one_way(l, dir);
+				 run(*w, 400);
+				 LineInfo i;
+				 CHECK(w->line_info(l, i) && i.one_way == dir);
+				 CHECK(dir == 1 ? i.flow == 0.0f : i.flow < -0.2f);
+			 }
+		 } },
+		{ "a pulled line comes off, and lines are the same on any number of threads", [] {
+			 std::vector<int> sums;
+			 for (const unsigned threads : { 1u, 4u }) {
+				 auto w = make_world(256, 128, threads);
+				 MatId glass = id(*w, "glass"), iron = id(*w, "iron"), water = id(*w, "water");
+				 const int v = w->add_vessel(box_shape(16, 22, 2, 2), glass, 100.0f, 60.0f);
+				 w->grab_vessel(v, 100.0f, 60.0f);
+				 hold_move(*w, v, 100.0f, 60.0f, 0.0f, 20);
+				 CHECK(w->set_lid(v, LidKind::Valve, iron));
+				 World::Port tap;
+				 tap.x = 40; tap.y = 40; tap.mat = water; tap.rate = 1.0f;
+				 LineEnd a, b;
+				 a.kind = LineEndKind::Tap;
+				 a.id = w->add_port(tap);
+				 b.kind = LineEndKind::Valve;
+				 b.id = v;
+				 w->set_valve(v, 1.0f);
+				 const int l = w->add_line(a, b);
+				 hold_move(*w, v, 100.0f, 60.0f, 0.0f, 400);
+				 LineInfo i;
+				 VesselInfo f;
+				 w->vessel_info(v, f);
+				 CHECK(w->line_info(l, i) && i.end[1].at.kind == LineEndKind::Valve && w->vessel_contents(v, water) > 10);
+				 CHECK(f.pressure > 1.1f); // water pressed in with nowhere for the air to go
+				 int sum = 0;
+				 for (int s = 0; s < i.length; s++) sum = sum * 31 + w->line_cell(l, s, 0) + 7 * w->line_cell(l, s, 1);
+				 for (int x = 0; x < 256; x++) for (int y = 0; y < 128; y++) sum = sum * 31 + w->material_at(x, y);
+				 sums.push_back(sum);
+				 hold_move(*w, v, 180.0f, 100.0f, 0.0f, 120);
+				 CHECK(w->line_info(l, i) && (i.end[1].at.kind == LineEndKind::Loose || i.end[0].at.kind == LineEndKind::Loose));
+			 }
+			 CHECK(sums[0] == sums[1]);
+		 } },
+		{ "lifting, stowing or bursting a vessel takes its line off and loses nothing", [] {
+			 for (int how = 0; how < 3; how++) {
+				 auto w = make_world();
+				 MatId glass = id(*w, "glass"), iron = id(*w, "iron"), water = id(*w, "water"), stone = id(*w, "stone");
+				 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+				 const int v = w->add_vessel(box_shape(26, 30, 2, 2), glass, 100.0f, 104.0f);
+				 fill_inside(*w, v, water, 200);
+				 CHECK(w->set_lid(v, LidKind::Valve, iron));
+				 w->set_valve(v, 1.0f);
+				 LineEnd a, b;
+				 a.kind = LineEndKind::Valve;
+				 a.id = v;
+				 b.kind = LineEndKind::Hand;
+				 b.x = 160;
+				 b.y = 70;
+				 const int l = w->add_line(a, b);
+				 run(*w, 2);
+				 const int before = how < 2 ? w->count(water) + w->line_contents(l, water) : 0;
+				 StowedBody kept;
+				 int lift = 0;
+				 if (how == 0) {
+					 lift = w->lift_vessel(v, 100.0f, 104.0f);
+					 CHECK(lift > 0);
+				 } else if (how == 1) CHECK(w->stow_vessel(v, kept));
+				 else w->set_valve(v, 0.0f); // shut, over a fire
+				 LineInfo i;
+				 for (int t = 0; t < (how == 2 ? 900 : 120); t++) {
+					 if (lift) w->set_lift_target(lift, 100.0f, 70.0f, 0.0f);
+					 if (how == 2) w->heat_circle(100, 110, 10, 20.0f);
+					 w->step();
+					 CHECK(w->line_info(l, i));
+				 }
+				 CHECK(i.end[0].at.kind == LineEndKind::Loose && i.end[1].at.kind == LineEndKind::Hand);
+				 if (how == 2) {
+					 VesselInfo o;
+					 CHECK(!w->vessel_info(v, o) || o.lid != LidKind::Valve);
+					 continue;
+				 }
+				 int back = 0;
+				 if (lift) CHECK(w->lower_lift(lift, 40, back));
+				 else back = w->unstow_vessel(kept, 100.0f, 60.0f);
+				 CHECK(back >= 0);
+				 run(*w, 60);
+				 CHECK(w->line_info(l, i) && i.end[0].at.kind == LineEndKind::Loose); // even if the id is the same
+				 CHECK(w->count(water) + w->line_contents(l, water) == before);
+				 a.id = back;
+				 CHECK(w->set_line_end(l, 0, a));
+				 run(*w, 10);
+				 CHECK(w->line_info(l, i) && i.end[0].at.kind == LineEndKind::Valve);
+			 }
+		 } },
+		{ "a flask on its head drains through its valve and a line", [] {
+			 auto w = make_world();
+			 MatId stone = id(*w, "stone"), glass = id(*w, "glass"), iron = id(*w, "iron"), water = id(*w, "water");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 const int v = w->add_vessel(box_shape(16, 22, 2, 2), glass, 80.0f, 40.0f);
+			 w->grab_vessel(v, 80.0f, 40.0f);
+			 hold_move(*w, v, 80.0f, 40.0f, 0.0f, 5);
+			 const int n = fill_inside(*w, v, water, 38);
+			 CHECK(n > 80 && w->set_lid(v, LidKind::Valve, iron));
+			 w->set_valve(v, 0.0f);
+			 hold_move(*w, v, 80.0f, 40.0f, 3.14159f, 150);
+			 const int jar = w->add_vessel(box_shape(40, 30, 2, 2), glass, 150.0f, 100.0f);
+			 LineEnd a, b;
+			 a.kind = LineEndKind::Valve;
+			 a.id = v;
+			 b.x = 150;
+			 b.y = 90;
+			 const int l = w->add_line(a, b);
+			 w->set_valve(v, 1.0f);
+			 hold_move(*w, v, 80.0f, 40.0f, 3.14159f, 1200);
+			 VesselInfo i;
+			 w->vessel_info(v, i);
+			 std::printf("  %d of %d in the jar, %d left, %.2f atm\n", w->vessel_contents(jar, water), n, w->vessel_contents(v, water), i.pressure);
+			 CHECK(w->vessel_contents(v, water) == 0 && w->vessel_contents(jar, water) > n / 3); // the rest lies in the sag
+			 CHECK(w->count(water) + w->line_contents(l, water) == n);
+		 } },
+		{ "an end worked loose leaks until it is pushed on again", [] {
+			 auto w = make_world();
+			 MatId water = id(*w, "water"), stone = id(*w, "stone");
+			 for (int x = 0; x < 256; x++) for (int y = 120; y < 128; y++) w->set_cell(x, y, stone);
+			 w->vessel_feel.lines.hold = 1.1f; // the tap's own pressure is nearly too much
+			 World::Port tap;
+			 tap.x = 40; tap.y = 40; tap.mat = water; tap.rate = 1.0f;
+			 LineEnd a, b;
+			 a.kind = LineEndKind::Tap;
+			 a.id = w->add_port(tap);
+			 b.x = 120; b.y = 90;
+			 const int l = w->add_line(a, b);
+			 LineInfo i;
+			 int t = 0;
+			 auto near_tap = [&] {
+				 int n = 0;
+				 for (int x = 25; x < 56; x++) for (int y = 20; y < 60; y++) n += w->material_at(x, y) == water;
+				 return n;
+			 };
+			 for (; t < 1000; t++) {
+				 w->step();
+				 CHECK(w->line_info(l, i));
+				 if (i.end[0].leaking) break;
+			 }
+			 CHECK(i.end[0].leaking && i.end[0].at.kind == LineEndKind::Tap && near_tap() == 0);
+			 int wet = 0;
+			 for (int k = 0; k < 60; k++) { w->step(); wet += near_tap(); }
+			 std::printf("  leaks after %d ticks, seat %.2f, %d drops seen\n", t, i.end[0].seat, wet);
+			 CHECK(wet > 0);
+			 w->seat_line_end(l, 0);
+			 run(*w, 60);
+			 CHECK(w->line_info(l, i) && !i.end[0].leaking && i.end[0].at.kind == LineEndKind::Tap && near_tap() == 0); // nor does a drop hang in the air
 		 } },
 	};
 

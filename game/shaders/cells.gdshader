@@ -23,6 +23,8 @@ uniform ivec2 world_offset = ivec2(0, 0); // world cell of TEXTURE's top-left te
 uniform int world_width = 0;              // ring width for wrapping world patterns (0 = no wrap)
 uniform int overlay_mode = 0;             // 0 none, 1 temperature
 uniform float time = 0.0;
+uniform bool see_through = false;         // empty cells show what is drawn behind (for stacked layers)
+uniform vec4 layer_tint = vec4(1.0);      // darkens (rgb) or fades (a) a whole layer
 
 const int GRAIN_SPECKLE = 0;
 const int GRAIN_BLOTCHES = 1;
@@ -72,7 +74,7 @@ void fragment() {
 	vec4 c = texelFetch(TEXTURE, p, 0);
 	int id = cell_id(c);
 	if (id == 65535) { // outside the world
-		COLOR = vec4(0.02, 0.015, 0.015, 1.0);
+		COLOR = vec4(0.02, 0.015, 0.015, see_through ? 0.0 : 1.0);
 	} else {
 		float seed = c.b;
 		float temp = temp_of_byte(c.a);
@@ -144,7 +146,8 @@ void fragment() {
 
 		vec4 base = L(id, idx);
 		vec4 air = L(0, int(hash12(vec2(seed * 255.0, 0.0)) * float(max(1, Lb(0, 8).x))));
-		vec3 col = mix(air.rgb, base.rgb, base.a);
+		vec3 col = see_through ? base.rgb : mix(air.rgb, base.rgb, base.a);
+		float alpha = !see_through ? 1.0 : (id == 0 ? 0.0 : base.a);
 
 		if (id != 0) {
 			vec4 m2 = L(id, 13);
@@ -171,7 +174,11 @@ void fragment() {
 			vec4 hb = L(id, 12);
 			if (hb.x > 0.0) {
 				float from = temp_of_byte(hb.x);
-				if (temp > from) col = mix(col, incandescence(temp, from), clamp((temp - from) / 700.0, 0.0, 0.85) * (1.0 - glow));
+				if (temp > from) {
+					float strength = clamp((temp - from) / 700.0, 0.0, 0.85) * (1.0 - glow);
+					col = mix(col, incandescence(temp, from), strength);
+					alpha = mix(alpha, 1.0, strength);
+				}
 			}
 			if (hb.y > 0.0) {
 				float below = temp_of_byte(hb.y);
@@ -200,7 +207,7 @@ void fragment() {
 				for (int i = 0; i < 8; i++) {
 					if (i >= n) break;
 					vec4 r = L(id, i);
-					vec3 rc = mix(air.rgb, r.rgb, r.a);
+					vec3 rc = see_through ? r.rgb : mix(air.rgb, r.rgb, r.a);
 					vec3 dv = rc - col;
 					float d = dot(dv, dv);
 					if (d < bd) { bd = d; best = rc; }
@@ -211,7 +218,8 @@ void fragment() {
 
 		if (overlay_mode == 1) {
 			col = mix(col * 0.3, heat_ramp(temp), 0.75);
+			alpha = 1.0;
 		}
-		COLOR = vec4(col, 1.0);
+		COLOR = vec4(col * layer_tint.rgb, alpha * layer_tint.a);
 	}
 }

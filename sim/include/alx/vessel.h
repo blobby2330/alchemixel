@@ -15,19 +15,41 @@
 // walls, and a pose that would overlap something solid is refused.
 #pragma once
 
+#include "alx/line.h"
 #include "alx/material.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace alx {
 
 // Pixel classes in a vessel mask.
 enum : uint8_t { kVesselNone = 0, kVesselWall = 1, kVesselInside = 2 };
+
+// Cells drawn over a body without being part of it: nothing touches them.
+struct BodyArt {
+	int x = 0, y = 0; // where its top-left cell is in the body's mask (may be outside it)
+	int w = 0, h = 0;
+	std::vector<MatId> mat; // w * h; 0 = nothing there
+};
+
+// What an object brings along besides its shape. It goes wherever the shape
+// goes (into the hand, the hotbar and back), but not to the pieces it breaks
+// into.
+struct BodyExtras {
+	// Where a clamp can take hold of it, in mask coordinates (pixel centres at
+	// +0.5). None = it cannot be clamped.
+	std::vector<std::pair<float, float>> points;
+	BodyArt clamped; // shown while a clamp holds it
+	BodyArt corked;  // shown while a stopper closes it
+};
 
 struct VesselShape {
 	int w = 0, h = 0;
@@ -46,6 +68,7 @@ struct VesselShape {
 	float cx = 0.0f, cy = 0.0f; // wall centroid, local pixel coords (pixel centers at +0.5)
 	float radius = 0.0f;        // furthest mask corner from the centroid
 	int inside_count = 0;
+	std::shared_ptr<const BodyExtras> extras; // may be null
 
 	bool is_fused(size_t p) const { return !fused.empty() && fused[p] != 0; }
 
@@ -67,6 +90,27 @@ struct VesselShape {
 	// no wall pixels.
 	bool finish(bool auto_inside);
 };
+
+// What closes a vessel's mouth (World::set_lid).
+enum class LidKind : uint8_t {
+	None = 0,
+	Cork = 1,    // pops when the pressure gets too high
+	Stopper = 2, // holds until the vessel itself breaks
+	Valve = 3,   // a stopper with a valve in it: lets gas and liquid through as far as it is open
+};
+
+// The lid on a vessel. The plug itself is a fused solid in the vessel's neck,
+// so it burns, melts and pops as any stopper does; this says what it is for.
+struct VesselLid {
+	LidKind kind = LidKind::None;
+	std::vector<uint32_t> px; // the mask pixels the plug was put in
+	// Where the mouth lets out, in mask coordinates, and which way (unit).
+	float x = 0, y = 0, nx = 0, ny = -1;
+	float setting = 0; // valve: 0 shut .. 1 fully open
+	float vented = 0;  // air let out through the valve that has not come back, in cells of air
+};
+// The valve's handle sits this many cells out from the mouth.
+constexpr float kValveStem = 3.0f;
 
 // Feel tuning, all per sim tick (60 ticks per second) and in cells.
 // Loaded from game/data/vessels.toml.
@@ -108,6 +152,15 @@ struct VesselFeel {
 	float squeeze_rate = 0.06f;
 	float crush_press = 1.2f;
 	float push_reach = 8.0f;
+	// The careful key and grabbing powders ([hand] in vessels.toml). The game
+	// layer reads these: careful scales how far the hand moves and turns for
+	// the same mouse motion, and is passed on as the pace of
+	// set_vessel_target and set_lift_target.
+	float careful = 0.25f;
+	float handful = 8.0f;  // diameter in cells of the powder a hand takes
+	float pinch = 4.0f;    // ... with the careful key held
+	float lift_snap = 3.0f; // cells a lifted body may shift to fit where it is put down
+	float clamp_reach = 16.0f; // cells between a connection point and a stand for a clamp to bridge
 	// Rigid body contact feel (Box2D).
 	float friction = 0.6f;            // against the bench and other vessels
 	float restitution = 0.05f;        // bounce, 0..1
@@ -119,6 +172,7 @@ struct VesselFeel {
 	float boil_shift = 15.0f;   // degrees C a liquid's boiling point (and a gas's condensing point) rises per atm of overpressure
 	float pop_speed = 2.5f;     // cells per tick a popped stopper leaves with at 1 atm of overpressure (grows with its square root)
 	float blast = 1.0f;         // scales how hard a pop or burst throws contents and nearby things
+	LineFeel lines;             // fluid and gas lines ([lines] in vessels.toml)
 };
 
 // Tuning of the open air (World's air grid, see world.h). [air] in vessels.toml.
@@ -210,6 +264,16 @@ struct VesselInfo {
 	float wall_rating = 0;     // overpressure the weakest wall around the pocket holds (0 = never bursts)
 	int stopper_material = 0;  // what the weakest stopper is made of (0 = none)
 	int parent = -1;        // a stopper that popped out of this vessel (or -1)
+	// Clamp (World::clamp_vessel).
+	bool clamped = false;
+	float clamp_x = 0, clamp_y = 0; // world position of the connection point the clamp holds
+	// Lid (World::set_lid). The rest is for valves: where a line would go on.
+	LidKind lid = LidKind::None;
+	float valve = 0;                 // 0 shut .. 1 open
+	float valve_flow = 0;            // cells that went through it in the last tick (out +, air in -)
+	float valve_x = 0, valve_y = 0;  // world position of the handle
+	float outlet_x = 0, outlet_y = 0;   // ... of the mouth's outer edge
+	float outlet_dx = 0, outlet_dy = 0; // which way it points (unit)
 	// Hand.
 	float agitation = 0;    // how hard it is being shaken (0 still, ~1 brisk, up to 4)
 	float swing = 0;        // radians the hand's jerks swing it off the target angle
@@ -228,14 +292,90 @@ struct StowedCell {
 	uint8_t life = 0, seed = 0;
 	std::array<uint8_t, 4> ess{};
 };
+struct StowedRider;
 struct StowedBody {
+	std::string name;             // World::set_vessel_name
 	VesselShape shape;
 	uint16_t wall_mat = 0;
 	std::vector<float> wall_temp; // per mask pixel
 	int wall_pixels = 0, wall_lost = 0;
 	float mass = 0;               // walls + contents when stowed, water cells
 	float max_impact = 0;
+	float fizz = 0;               // gas shaken loose in it (sealed vessels)
+	bool corked = false;          // a stopper closed it (for its corked art)
+	VesselLid lid;
 	std::vector<StowedCell> contents;
+	int air = 0;                  // empty cells inside, and how warm they are on average:
+	float air_temp = 0;           // cooled air would pull a sealed vessel's pressure down
+	std::vector<StowedRider> riders; // bodies that sat in it (test tubes in a rack)
+	// Itself and its riders.
+	float total_mass() const;
+	int total_contents() const;
+	float reach() const; // furthest anything of it is from its wall centroid
+};
+// A body inside another: a test tube in a rack, a spoon in a beaker. Bodies in
+// a rider are riders of the outermost one too, so riders have none themselves.
+struct StowedRider {
+	StowedBody body;
+	float lx = 0, ly = 0; // its wall centroid, in the outer body's mask coordinates
+	float a = 0;          // its angle relative to the outer body
+};
+inline float StowedBody::total_mass() const {
+	float m = mass;
+	for (const StowedRider &r : riders) m += r.body.mass;
+	return m;
+}
+inline int StowedBody::total_contents() const {
+	int n = int(contents.size());
+	for (const StowedRider &r : riders) n += int(r.body.contents.size());
+	return n;
+}
+inline float StowedBody::reach() const {
+	float m = shape.radius;
+	for (const StowedRider &r : riders)
+		m = std::max(m, std::hypot(r.lx - shape.cx, r.ly - shape.cy) + r.body.shape.radius);
+	return m;
+}
+
+// Something lifted out of the grid, in front of the world (see World's
+// lifting notes in world.h).
+struct LiftInfo {
+	bool loose = false;  // a handful of powder rather than a body
+	float x = 0, y = 0;  // world position of the wall centroid (loose: of the hand)
+	float angle = 0;     // radians, clockwise on screen
+	float grab_x = 0, grab_y = 0; // world position of the grab point
+	int w = 0, h = 0;    // mask size
+	float radius = 0;    // furthest it reaches from (x, y), cells
+	int contents = 0;    // cells inside, riders' too (loose: grains)
+	int riders = 0;      // bodies that came along inside it
+	float mass = 0;
+	// As in VesselInfo, for whichever of it and its riders is nearest to
+	// giving way.
+	bool sealed = false;
+	float pressure = 1.0f, outside_pressure = 1.0f;
+	float stopper_rating = 0, wall_rating = 0;
+	int stopper_material = 0;
+	// Its own lid, as in VesselInfo.
+	LidKind lid = LidKind::None;
+	float valve = 0, valve_flow = 0;
+};
+
+// One world cell a lifted thing would take up if put down where it is.
+struct LiftCell {
+	int x = 0, y = 0;    // x unwrapped
+	MatId mat = 0;       // 0: an empty cell of its inside
+	uint8_t seed = 0;
+	float temp = 20.0f;
+	Essences ess{};
+	bool wall = false;
+	bool blocked = false; // something here is in the way
+	bool stray = false;   // on its way out of the body: does not count for fitting
+};
+
+// Whether and where a lifted thing can be put down.
+struct LiftFit {
+	bool fits = false;
+	int dx = 0, dy = 0; // the shift that makes it fit (0, 0: just where it is)
 };
 
 // ------------------------------------------------------------- rasterizing

@@ -153,6 +153,22 @@ bool parse_vessel_config(std::string_view toml_text, VesselFeel &feel, std::vect
 		get("max_swing", f.max_swing);
 		get("shake_threshold", f.shake_threshold);
 		get("fizz_rate", f.fizz_rate);
+		get("friction", f.friction);
+		get("restitution", f.restitution);
+		get("rolling_resistance", f.rolling_resistance);
+		get("angular_damping", f.angular_damping);
+		get("buoyancy", f.buoyancy);
+		get("fluid_drag", f.fluid_drag);
+	}
+	if (const toml::table *t = root["hand"].as_table()) {
+		auto get = [&](const char *key, float &out) {
+			if (auto v = (*t)[key].value<double>()) out = float(*v);
+		};
+		get("careful", f.careful);
+		get("handful", f.handful);
+		get("pinch", f.pinch);
+		get("lift_snap", f.lift_snap);
+		get("clamp_reach", f.clamp_reach);
 	}
 	if (const toml::table *t = root["tools"].as_table()) {
 		auto get = [&](const char *key, float &out) {
@@ -162,12 +178,6 @@ bool parse_vessel_config(std::string_view toml_text, VesselFeel &feel, std::vect
 		get("squeeze_rate", f.squeeze_rate);
 		get("crush_press", f.crush_press);
 		get("push_reach", f.push_reach);
-		get("friction", f.friction);
-		get("restitution", f.restitution);
-		get("rolling_resistance", f.rolling_resistance);
-		get("angular_damping", f.angular_damping);
-		get("buoyancy", f.buoyancy);
-		get("fluid_drag", f.fluid_drag);
 	}
 	if (const toml::table *t = root["pressure"].as_table()) {
 		auto get = [&](const char *key, float &out) {
@@ -176,6 +186,22 @@ bool parse_vessel_config(std::string_view toml_text, VesselFeel &feel, std::vect
 		get("boil_shift", f.boil_shift);
 		get("pop_speed", f.pop_speed);
 		get("blast", f.blast);
+	}
+	if (const toml::table *t = root["lines"].as_table()) {
+		LineFeel &l = f.lines;
+		auto get = [&](const char *key, float &out, float lo, float hi) {
+			if (auto v = (*t)[key].value<double>()) out = std::clamp(float(*v), lo, hi);
+		};
+		get("head", l.head, 0.0f, 1.0f);
+		get("speed", l.speed, 0.0f, 100.0f);
+		get("max_speed", l.max_speed, 0.01f, 0.99f);
+		get("tap_pressure", l.tap_pressure, 0.0f, 100.0f);
+		get("hold", l.hold, 0.05f, 100.0f);
+		get("blow", l.blow, 0.05f, 100.0f);
+		get("slip", l.slip, 0.0f, 1.0f);
+		get("cooling", l.cooling, 0.0f, 1.0f);
+		get("slack", l.slack, 1.0f, 3.0f);
+		get("max_length", l.max_length, 32.0f, 2000.0f);
 	}
 	f.gravity = std::max(0.001f, f.gravity);
 	f.follow = std::clamp(f.follow, 0.01f, 1.0f);
@@ -194,6 +220,11 @@ bool parse_vessel_config(std::string_view toml_text, VesselFeel &feel, std::vect
 	f.squeeze_rate = std::clamp(f.squeeze_rate, 0.0f, 1.0f);
 	f.crush_press = std::clamp(f.crush_press, 0.0f, 10.0f);
 	f.push_reach = std::clamp(f.push_reach, 1.0f, 100.0f);
+	f.careful = std::clamp(f.careful, 0.02f, 1.0f);
+	f.handful = std::clamp(f.handful, 1.0f, 64.0f);
+	f.pinch = std::clamp(f.pinch, 1.0f, 64.0f);
+	f.lift_snap = std::clamp(f.lift_snap, 0.0f, 8.0f);
+	f.clamp_reach = std::clamp(f.clamp_reach, 0.0f, 64.0f);
 	f.slosh_freq = std::clamp(f.slosh_freq, 0.05f, 5.0f);
 	f.friction = std::clamp(f.friction, 0.0f, 2.0f);
 	f.restitution = std::clamp(f.restitution, 0.0f, 1.0f);
@@ -291,6 +322,14 @@ const char *sim_event_type_name(SimEventType t) {
 		case SimEventType::VesselImplode: return "vessel_implode";
 		case SimEventType::Grind: return "grind";
 		case SimEventType::Squeeze: return "squeeze";
+		case SimEventType::Lid: return "lid";
+		case SimEventType::LineClog: return "line_clog";
+		case SimEventType::LineClear: return "line_clear";
+		case SimEventType::LineRattle: return "line_rattle";
+		case SimEventType::LinePop: return "line_pop";
+		case SimEventType::LineLeak: return "line_leak";
+		case SimEventType::LineOn: return "line_on";
+		case SimEventType::LineOff: return "line_off";
 		default: return "none";
 	}
 }
@@ -406,13 +445,18 @@ bool World::vessel_blocked(int id, const Vessel &v, const Pose &p) const {
 		MatId m = mat_[i];
 		if (m == kEmpty || owner_[i] == me || region_[i] == me) return false;
 		if (owner_[i] != 0) {
+			// Between a held body and what sits in it Box2D is enough: a tube
+			// resting on its rack shares a row of cells with it at a slight
+			// tilt, and would be left behind.
+			const int other = int(owner_[i]) - 1, with = vessels_[size_t(other)].carrier;
+			if (with == id || v.carrier == other || (with >= 0 && with == v.carrier)) return false;
 			if (!ignoring(v, owner_[i])) shared++;
 			return false;
 		}
 		Phase ph = mats_[m].phase;
 		if (ph == Phase::Solid) return true;
 		// A hand can push a vessel into sand (scooping); a dropped one rests on it.
-		return ph == Phase::Powder && !v.held;
+		return ph == Phase::Powder && !v.held && v.carrier < 0;
 	});
 	return hit || shared > std::max(kMaxSharedCells, walls / 16);
 }
@@ -446,6 +490,10 @@ void wall_mass_props(const VesselShape &s, const MaterialTable &mats, MatId wall
 } // namespace
 
 int World::add_vessel(const VesselShape &shape, MatId wall_material, float x, float y) {
+	return add_vessel_at(shape, wall_material, Pose{ x, y, 0.0 }, false);
+}
+
+int World::add_vessel_at(const VesselShape &shape, MatId wall_material, Pose p, bool exact) {
 	if (shape.w <= 0 || shape.h <= 0 || shape.px.empty() || wall_material >= mats_.size()) return -1;
 	const int id = alloc_vessel_id();
 	if (id < 0) return -1;
@@ -455,8 +503,8 @@ int World::add_vessel(const VesselShape &shape, MatId wall_material, float x, fl
 	v.alive = true;
 	v.shape = shape;
 	v.wall_mat = wall_material;
-	v.pose = Pose{ double(wrap_x(int(std::floor(x)))) + (x - std::floor(x)), double(y), 0.0 };
-	for (int k = 0; k < 400 && vessel_blocked(id, v, v.pose); k++) v.pose.y -= 1.0;
+	v.pose = Pose{ double(wrap_x(int(std::floor(p.x)))) + (p.x - std::floor(p.x)), p.y, p.a };
+	for (int k = 0; k < 400 && !exact && vessel_blocked(id, v, v.pose); k++) v.pose.y -= 1.0;
 	v.wall_temp.assign(size_t(shape.w) * size_t(shape.h), ambient_temp);
 	v.qx = 0.0f;
 	v.qy = vessel_feel.gravity;
@@ -547,6 +595,7 @@ int World::vessel_at(int x, int y) const {
 
 void World::grab_vessel(int id, float wx, float wy) {
 	if (id < 0 || size_t(id) >= vessels_.size() || !vessels_[size_t(id)].alive) return;
+	unclamp_vessel(id);
 	Vessel &v = vessels_[size_t(id)];
 	const double dx = wrap_dx(wx - v.pose.x), dy = wy - v.pose.y;
 	const double ca = std::cos(v.pose.a), sa = std::sin(v.pose.a);
@@ -557,6 +606,7 @@ void World::grab_vessel(int id, float wx, float wy) {
 	v.tx = v.pose.x + dx;
 	v.ty = wy;
 	v.ta = v.pose.a;
+	v.pace = 1.0;
 	v.swing_a = v.swing_w = 0.0;
 	physics_set_held(v, true);
 	const b2BodyId body = b2LoadBodyId(v.body);
@@ -564,12 +614,13 @@ void World::grab_vessel(int id, float wx, float wy) {
 	b2Body_SetAngularVelocity(body, 0.0f);
 }
 
-void World::set_vessel_target(int id, float wx, float wy, float angle) {
+void World::set_vessel_target(int id, float wx, float wy, float angle, float pace) {
 	if (id < 0 || size_t(id) >= vessels_.size() || !vessels_[size_t(id)].alive) return;
 	Vessel &v = vessels_[size_t(id)];
 	v.tx = wx;
 	v.ty = wy;
 	v.ta = angle;
+	v.pace = std::clamp(double(pace), 0.01, 1.0);
 }
 
 void World::release_vessel(int id) {
@@ -586,17 +637,25 @@ void World::release_vessel(int id) {
 	b2Body_SetAngularVelocity(body, b2Body_GetAngularVelocity(body) * k);
 }
 
-bool World::stow_vessel(int id, StowedBody &out) {
+bool World::stow_one(int id, StowedBody &out) {
 	if (id < 0 || size_t(id) >= vessels_.size() || !vessels_[size_t(id)].alive) return false;
 	Vessel &v = vessels_[size_t(id)];
 	const uint8_t me = uint8_t(id + 1);
 	out = StowedBody{};
+	out.name = v.name;
 	// Contents, in upright mask coordinates.
 	if (v.stamped) {
 		const Pose &o = v.stamped_pose;
 		const double ca = std::cos(-o.a), sa = std::sin(-o.a);
+		double air = 0.0;
 		for (uint32_t i : v.inside_cells) {
-			if (region_[i] != me || owner_[i] != 0 || mat_[i] == kEmpty) continue;
+			if (region_[i] != me || owner_[i] != 0) continue;
+			if (mat_[i] == kEmpty) {
+				air += temp_[i];
+				out.air++;
+				temp_[i] = temp_next_[i] = ambient_temp;
+				continue;
+			}
 			const int x = int(i % size_t(w_)), y = int(i / size_t(w_));
 			const double dx = wrap_dx(x + 0.5 - o.x), dy = y + 0.5 - o.y;
 			StowedCell c;
@@ -610,6 +669,7 @@ bool World::stow_vessel(int id, StowedBody &out) {
 			out.contents.push_back(c);
 			clear_cell(i);
 		}
+		if (out.air > 0) out.air_temp = float(air / out.air);
 		// The walls' temperatures; fused solids go along with the shape.
 		for (size_t k = 0; k < v.wall_cells.size(); k++) {
 			const uint32_t i = v.wall_cells[k];
@@ -625,16 +685,24 @@ bool World::stow_vessel(int id, StowedBody &out) {
 	out.wall_lost = v.wall_lost;
 	out.mass = float(v.mass);
 	out.max_impact = v.max_impact;
+	out.fizz = v.fizz;
+	out.corked = v.sealed && v.stopper_mat != kEmpty;
+	out.lid = v.lid;
 	remove_vessel(id);
 	return true;
 }
 
 int World::unstow_vessel(const StowedBody &b, float x, float y) {
+	return unstow_at(b, Pose{ x, y, 0.0 }, false);
+}
+
+int World::unstow_one(const StowedBody &b, Pose p, bool exact) {
 	if (b.wall_mat >= mats_.size()) return -1;
-	const int id = add_vessel(b.shape, b.wall_mat, x, y);
+	const int id = add_vessel_at(b.shape, b.wall_mat, p, exact);
 	if (id < 0) return -1;
 	Vessel &v = vessels_[size_t(id)];
 	const uint8_t me = uint8_t(id + 1);
+	v.name = b.name;
 	if (b.wall_temp.size() == v.wall_temp.size()) v.wall_temp = b.wall_temp;
 	v.wall_pixels = std::max(v.wall_pixels, b.wall_pixels);
 	v.wall_lost = b.wall_lost;
@@ -680,10 +748,22 @@ int World::unstow_vessel(const StowedBody &b, float x, float y) {
 		place_displaced(id, spill, spill_at);
 	}
 	int n = 0;
-	for (uint32_t i : v.inside_cells) n += mat_[i] != kEmpty;
+	for (uint32_t i : v.inside_cells) {
+		n += mat_[i] != kEmpty;
+		if (b.air == 0 || mat_[i] != kEmpty || region_[i] != me || owner_[i] != 0) continue;
+		temp_[i] = temp_next_[i] = b.air_temp;
+		if (std::fabs(b.air_temp - ambient_temp) <= 0.5f) continue;
+		wake(int(i % uint32_t(w_)), int(i / uint32_t(w_)));
+		chunk_at(int(i % uint32_t(w_)), int(i / uint32_t(w_))).hot_next = true;
+	}
 	v.contents = n;
 	compute_vessel_loads(id, v);
 	physics_set_mass(v);
+	v.lid = b.lid;
+	if (b.fizz > 0.0f || b.lid.vented != 0.0f) { // still under pressure if it was shaken: measure it before the fizz settles
+		v.fizz = b.fizz;
+		update_pressure(id, v);
+	}
 	return id;
 }
 
@@ -724,6 +804,26 @@ bool World::vessel_info(int id, VesselInfo &out) const {
 	out.sealed = v.sealed;
 	out.pressure = v.pressure;
 	out.outside_pressure = v.outside;
+	out.clamped = v.clamped;
+	if (v.clamped) {
+		vessel_local_to_world(v.shape, v.pose.x, v.pose.y, v.pose.a, v.clamp_lx, v.clamp_ly, gx, gy);
+		out.clamp_x = float(gx);
+		out.clamp_y = float(gy);
+	}
+	out.lid = v.lid.kind;
+	if (v.lid.kind == LidKind::Valve) {
+		out.valve = v.lid.setting;
+		out.valve_flow = v.valve_flow;
+		const VesselLid &l = v.lid;
+		vessel_local_to_world(v.shape, v.pose.x, v.pose.y, v.pose.a, l.x, l.y, gx, gy);
+		out.outlet_x = float(gx);
+		out.outlet_y = float(gy);
+		const double ca = std::cos(v.pose.a), sa = std::sin(v.pose.a);
+		out.outlet_dx = float(ca * l.nx - sa * l.ny);
+		out.outlet_dy = float(sa * l.nx + ca * l.ny);
+		out.valve_x = out.outlet_x + kValveStem * out.outlet_dx;
+		out.valve_y = out.outlet_y + kValveStem * out.outlet_dy;
+	}
 	out.pocket = int(v.pocket.size());
 	out.stopper_rating = v.stopper_rating;
 	out.wall_rating = v.wall_rating;
@@ -858,6 +958,7 @@ void World::process_wall_losses() {
 			}
 		} else {
 			wall_shape_changed(int(id), v);
+			if (v.clamped && !clamp_grips(v)) unclamp_vessel(int(id));
 		}
 	}
 	for (const WallLoss &wl : reports) {
@@ -897,12 +998,36 @@ void World::update_vessels() {
 	apply_air_to_bodies();
 
 	// 1. Before the step: hands, colliders around moving vessels, loads.
+	for (Vessel &v : vessels_) v.carrier = -1;
+	for (size_t k = 0; k < vessels_.size(); k++)
+		if (vessels_[k].alive && vessels_[k].held)
+			for (int r : vessel_riders(int(k))) vessels_[size_t(r)].carrier = int(k);
+	for (Vessel &v : vessels_)
+		if (v.alive && (v.held || v.carrier >= 0) != v.through_powder) physics_set_through_powder(v, !v.through_powder);
 	for (size_t k = 0; k < vessels_.size(); k++) {
 		Vessel &v = vessels_[k];
 		if (!v.alive) continue;
 		const int id = int(k);
 		const b2BodyId body = b2LoadBodyId(v.body);
-		if (v.held) drive_held_vessel(v);
+		v.burden = 0.0;
+		if (v.held) {
+			std::vector<int> riders;
+			for (size_t r = 0; r < vessels_.size(); r++) {
+				if (!vessels_[r].alive || vessels_[r].carrier != id) continue;
+				riders.push_back(int(r));
+				v.burden += vessels_[r].mass;
+			}
+			// Bodies wrap around the ring one by one, but Box2D knows no ring:
+			// what sits in this one has to be on the same side of the seam.
+			const b2Pos at = b2Body_GetPosition(body);
+			for (int r : riders) {
+				const b2BodyId rb = b2LoadBodyId(vessels_[size_t(r)].body);
+				const b2Pos p = b2Body_GetPosition(rb);
+				const double x = at.x + wrap_dx(p.x - at.x);
+				if (std::fabs(x - p.x) > 1.0) b2Body_SetTransform(rb, b2Pos{ float(x), p.y }, b2Body_GetRotation(rb));
+			}
+			drive_held_vessel(v, riders);
+		}
 		const double r = v.shape.radius + 2.0;
 		if (!b2Body_IsAwake(body)) {
 			// Asleep. Every few ticks, if anything changed around it, see
@@ -932,7 +1057,22 @@ void World::update_vessels() {
 	stats_.physics_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 	physics_collect_events();
 
-	// 3. After: check each new pose against the grid and stamp it.
+	// 3. After: check each new pose against the grid and stamp it. A held
+	// body and what sits in it leave the grid together first: stamped one by
+	// one, a rack would plough through where its tubes still are.
+	auto moved = [&](const Vessel &v) {
+		const Pose p = body_pose(v), &o = v.stamped_pose;
+		return v.stamped && std::max({ std::fabs(wrap_dx(p.x - o.x)), std::fabs(p.y - o.y),
+				std::fabs(p.a - o.a) * double(v.shape.radius) }) > kRestampDistance;
+	};
+	for (size_t k = 0; k < vessels_.size(); k++) {
+		if (!vessels_[k].alive || !vessels_[k].held) continue;
+		std::vector<size_t> set{ k };
+		for (size_t r = 0; r < vessels_.size(); r++)
+			if (vessels_[r].alive && vessels_[r].carrier == int(k)) set.push_back(r);
+		if (set.size() < 2 || std::none_of(set.begin(), set.end(), [&](size_t j) { return moved(vessels_[j]); })) continue;
+		for (size_t j : set) pick_up_vessel(int(j), vessels_[j]);
+	}
 	for (size_t k = 0; k < vessels_.size(); k++) {
 		if (vessels_[k].alive) settle_vessel_pose(int(k), vessels_[k]);
 	}
@@ -945,9 +1085,33 @@ void World::update_vessels() {
 
 	// 4. Pressure in sealed vessels; stoppers pop and walls burst. Then hard
 	// hits shatter and hot walls sag.
-	update_tools();
+	if (!aloft_) update_tools(); // a lifted body touches nothing
 	update_pressures();
 	update_breakage();
+}
+
+// 1 up to hand_mass, then falling with the square root of the weight.
+double World::hand_strength(double mass) const {
+	return std::clamp(std::sqrt(double(vessel_feel.hand_mass) / std::max(1.0, mass)), 0.25, 1.0);
+}
+
+// The velocity the hand asks for, then limited acceleration towards it. A
+// careful hand (pace < 1) is slower but brakes as hard as ever, so it never
+// overshoots while it slows down.
+void World::steer_hand(double strength, double pace, double dx, double dy, double &vx, double &vy, double &ax,
+		double &ay) const {
+	const VesselFeel &f = vessel_feel;
+	const double max_speed = f.max_speed * (0.5 + 0.5 * strength) * pace;
+	const double max_accel = f.max_accel * strength;
+	double dvx = dx * f.follow, dvy = dy * f.follow;
+	const double sp = std::hypot(dvx, dvy);
+	if (sp > max_speed) { dvx *= max_speed / sp; dvy *= max_speed / sp; }
+	ax = dvx - vx;
+	ay = dvy - vy;
+	const double am = std::hypot(ax, ay);
+	if (am > max_accel) { ax *= max_accel / am; ay *= max_accel / am; }
+	vx += ax;
+	vy += ay;
 }
 
 // The hand: steer the body so the grab point follows the target with limited
@@ -955,7 +1119,7 @@ void World::update_vessels() {
 // get a weaker hand (slower to start, stop and turn), and the hand's jerks
 // swing a body held off its centre of mass about the grab point, with the
 // wrist as a damped spring pulling it back to the target angle.
-void World::drive_held_vessel(Vessel &v) {
+void World::drive_held_vessel(Vessel &v, const std::vector<int> &riders) {
 	const VesselFeel &f = vessel_feel;
 	const b2BodyId body = b2LoadBodyId(v.body);
 	const Pose p = body_pose(v);
@@ -963,19 +1127,9 @@ void World::drive_held_vessel(Vessel &v) {
 	vessel_local_to_world(v.shape, p.x, p.y, p.a, v.grab_lx, v.grab_ly, gwx, gwy);
 	const b2Vec2 gv = b2Body_GetWorldPointVelocity(body, b2Pos{ float(gwx), float(gwy) });
 	double vgx = gv.x / kTicksPerSecond, vgy = gv.y / kTicksPerSecond;
-	// 1 up to hand_mass, then falling with the square root of the weight.
-	const double heavy = std::clamp(std::sqrt(double(f.hand_mass) / std::max(1.0, v.mass)), 0.25, 1.0);
-	const double max_speed = f.max_speed * (0.5 + 0.5 * heavy);
-	const double max_accel = f.max_accel * heavy;
-	// Velocity the hand asks for, then limited acceleration towards it.
-	double dvx = wrap_dx(v.tx - gwx) * f.follow, dvy = (v.ty - gwy) * f.follow;
-	const double sp = std::hypot(dvx, dvy);
-	if (sp > max_speed) { dvx *= max_speed / sp; dvy *= max_speed / sp; }
-	double ax = dvx - vgx, ay = dvy - vgy;
-	const double am = std::hypot(ax, ay);
-	if (am > max_accel) { ax *= max_accel / am; ay *= max_accel / am; }
-	vgx += ax;
-	vgy += ay;
+	const double heavy = hand_strength(v.mass + v.burden);
+	double ax, ay;
+	steer_hand(heavy, v.pace, wrap_dx(v.tx - gwx), v.ty - gwy, vgx, vgy, ax, ay);
 	// Swing: in the hand's frame the body feels -a at its centre of mass,
 	// which turns it about the grab point (clockwise positive, y down).
 	const b2Pos c = b2Body_GetWorldCenter(body);
@@ -994,14 +1148,30 @@ void World::drive_held_vessel(Vessel &v) {
 	} else {
 		v.swing_a = v.swing_w = 0.0;
 	}
-	const double max_turn = double(f.tilt_speed) * kPi / 180.0 * heavy + std::fabs(v.swing_w);
+	const double max_turn = double(f.tilt_speed) * kPi / 180.0 * heavy * v.pace + std::fabs(v.swing_w);
 	const double target = v.ta + v.swing_a;
 	const double da = std::clamp((target - p.a) * std::min(1.0, f.tilt_follow * heavy + (v.swing_a != 0.0 ? 0.3 : 0.0)),
 			-max_turn, max_turn);
+	// What sits in it goes along with every change of its motion, as its
+	// contents do. Left to contacts alone, tubes would leap out of their rack
+	// whenever the hand slows down faster than they fall.
+	const b2Vec2 old_v = b2Body_GetLinearVelocity(body);
+	const float old_w = b2Body_GetAngularVelocity(body);
 	// Box2D wants the centre of mass's velocity: v_com = v_grab + w x (com - grab).
 	const double vcx = vgx - da * ry, vcy = vgy + da * rx;
 	b2Body_SetLinearVelocity(body, b2Vec2{ float(vcx * kTicksPerSecond), float(vcy * kTicksPerSecond) });
 	b2Body_SetAngularVelocity(body, float(da * kTicksPerSecond));
+	const float dw = float(da * kTicksPerSecond) - old_w;
+	for (int k : riders) {
+		const b2BodyId rb = b2LoadBodyId(vessels_[size_t(k)].body);
+		const b2Pos rc = b2Body_GetWorldCenter(rb);
+		const float ox = float(wrap_dx(rc.x - c.x)), oy = float(rc.y - c.y);
+		const b2Vec2 rv = b2Body_GetLinearVelocity(rb);
+		b2Body_SetLinearVelocity(rb, b2Vec2{ rv.x + float(vcx * kTicksPerSecond) - old_v.x - dw * oy,
+				rv.y + float(vcy * kTicksPerSecond) - old_v.y + dw * ox });
+		b2Body_SetAngularVelocity(rb, b2Body_GetAngularVelocity(rb) + dw);
+		b2Body_SetAwake(rb, true);
+	}
 	b2Body_SetAwake(body, true);
 }
 
@@ -1144,10 +1314,10 @@ void World::apply_vessel_loads(Vessel &v) {
 // ended up.
 void World::settle_vessel_pose(int id, Vessel &v) {
 	const b2BodyId body = b2LoadBodyId(v.body);
-	const bool regap = gap_freed(v);
+	const bool regap = v.picked_up || gap_freed(v);
 	if (b2Body_IsAwake(body) || !v.stamped || regap) {
 		Pose p = body_pose(v);
-		if (p.x < 0.0 || p.x >= double(w_)) {
+		if (v.carrier < 0 && (p.x < 0.0 || p.x >= double(w_))) {
 			p.x = std::fmod(p.x, double(w_));
 			if (p.x < 0.0) p.x += double(w_);
 			b2Body_SetTransform(body, b2Pos{ float(p.x), float(p.y) }, b2Body_GetRotation(body));
@@ -1351,6 +1521,8 @@ bool World::fuse_solids(int id, Vessel &v) {
 bool World::gap_freed(const Vessel &v) const {
 	for (uint32_t i : v.gap_cells)
 		if (owner_[i] == 0) return true;
+	for (uint32_t i : v.nested_cells)
+		if (region_[i] == 0 && owner_[i] == 0) return true;
 	return false;
 }
 
@@ -1400,7 +1572,9 @@ void World::unfuse_pixel(int id, Vessel &v, uint32_t local, uint32_t keep) {
 // Lifts the walls and contents from the old pose and puts them down at the
 // new one. Anything the walls land on is pushed out of the way, through any
 // liquid, powder or gas it touches, to the nearest free cell outside.
-void World::restamp_vessel(int id, Vessel &v) {
+// The first half of a restamp: takes the walls and the contents out of the
+// grid (the contents into v.carried).
+void World::pick_up_vessel(int id, Vessel &v) {
 	const uint8_t me = uint8_t(id + 1);
 
 	// 0. Solids inside become part of the body before it moves.
@@ -1418,12 +1592,8 @@ void World::restamp_vessel(int id, Vessel &v) {
 	}
 
 	// 2. Lift the contents, in coordinates relative to the old centroid.
-	struct Carried {
-		CellData d;
-		double lx, ly;
-	};
-	std::vector<Carried> carried;
-	carried.reserve(v.inside_cells.size());
+	v.carried.clear();
+	v.carried.reserve(v.inside_cells.size());
 	{
 		const Pose &o = v.stamped_pose;
 		const double ca = std::cos(-o.a), sa = std::sin(-o.a);
@@ -1434,10 +1604,22 @@ void World::restamp_vessel(int id, Vessel &v) {
 			const int x = int(i % size_t(w_)), y = int(i / size_t(w_));
 			const double dx = wrap_dx(x + 0.5 + fx_[i] / 256.0 - o.x);
 			const double dy = y + 0.5 + fy_[i] / 256.0 - o.y;
-			carried.push_back({ read_cell(i), ca * dx - sa * dy, sa * dx + ca * dy });
+			v.carried.push_back({ read_cell(i), ca * dx - sa * dy, sa * dx + ca * dy });
 			clear_cell(i);
 		}
 	}
+
+	v.picked_up = true;
+}
+
+void World::restamp_vessel(int id, Vessel &v) {
+	const uint8_t me = uint8_t(id + 1);
+
+	// 0 to 2. Out of the grid, if it is not already.
+	if (!v.picked_up) pick_up_vessel(id, v);
+	v.picked_up = false;
+	const std::vector<Carried> carried = std::move(v.carried);
+	v.carried.clear();
 
 	// 3. Rasterize the new pose and claim its cells.
 	std::vector<uint32_t> nw, nwl, ni;
@@ -1472,6 +1654,22 @@ void World::restamp_vessel(int id, Vessel &v) {
 		for (uint32_t i : ni) {
 			const MatId m = mat_[i];
 			if (owner_[i] == 0 && m != kEmpty && mats_[m].phase == Phase::Solid) continue;
+			ni[keep++] = i;
+		}
+		ni.resize(keep);
+	}
+	// Where bodies sit in each other (tubes in a rack) the inside belongs to
+	// the smaller one, whoever was stamped last: what is in a tube goes with
+	// the tube. The outer one gets the cells back once they are free.
+	{
+		size_t keep = 0;
+		v.nested_cells.clear();
+		for (uint32_t i : ni) {
+			const uint8_t o = region_[i];
+			if (o != 0 && o != me && vessels_[size_t(o - 1)].shape.inside_count < v.shape.inside_count) {
+				v.nested_cells.push_back(i);
+				continue;
+			}
 			ni[keep++] = i;
 		}
 		ni.resize(keep);

@@ -47,6 +47,15 @@ angular_damping = 0.05    # per second
 buoyancy = 1.0            # lift from liquids (0 = everything sinks)
 fluid_drag = 8.0          # per second, when fully under a thin liquid (thicker ones drag more)
 
+# Careful work and grabbing powders. Hold Shift for the careful hand; the
+# [hand] tool (H) picks up loose powder; F lifts a body in front of the world.
+[hand]
+careful = 0.25         # with Shift, how far the hand moves and turns for the same mouse motion
+handful = 8.0          # cells across: the powder a hand takes
+pinch = 4.0            # ... with Shift
+lift_snap = 3.0        # cells a lifted body may shift to fit into a gap (green outline)
+clamp_reach = 16.0     # cells a clamp can bridge between a stand and a connection point
+
 # Tools: anything held works what it rubs and presses against, if it is at
 # least as hard (substance fields on the Tools card: hardness, grinds into,
 # squeezes into, leaves behind). A stone pestle grinds rock to grit, crumbles
@@ -88,6 +97,19 @@ powder_wind = 1.2      # cells/tick of wind before it lifts a powder of density 
 liquid_wind = 2.0      # same for liquids
 body_push = 1.0        # how hard pressure fronts and wind push vessels and chunks
 vent = 1.0             # how big a puff a popped stopper or a burst vessel lets into the room
+
+# Fluid and gas lines. Lengths in cells, pressures in atm over the room.
+[lines]
+head = 0.005           # pressure per cell of height of a liquid as heavy as water (siphons, gravity feeds)
+speed = 1.2            # how fast contents move at 1 atm of difference, slots (one cell of length) per tick
+max_speed = 0.8        # ... and at most (below 1)
+tap_pressure = 0.8     # how hard a tap pushes into a line
+hold = 2.0             # what a well seated end holds back; it rattles from 60% of this and then blows off
+blow = 1.2             # push on a clog of grains that shoots it through
+slip = 0.03            # chance per step that a grain falls behind the flow and settles (more at bends and going up)
+cooling = 0.004        # share of the difference to the air around it that the contents lose per tick
+slack = 1.05           # a new line is this much longer than the straight way
+max_length = 320       # longest line
 
 # Vessel types for test bench scenarios ([[vessel]] in data/scenarios). The
 # sandbox's palette places objects from data/objects instead, which are drawn

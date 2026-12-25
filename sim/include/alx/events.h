@@ -29,6 +29,14 @@ enum class SimEventType : uint16_t {
 	VesselImplode = 10,  // the air outside crushed a sealed vessel; value = how much stronger outside was (atm), data = wall material id
 	Grind = 11,          // a held tool wore pixels down this tick; vessel = the tool, value = pixels, data = material ground (the last one)
 	Squeeze = 12,        // a held tool squeezed liquid out this tick; vessel = the tool, value = cells, data = liquid material id
+	Lid = 13,            // a lid was put on or taken off by hand; value = LidKind (0 = off), data = its material id
+	LineClog = 14,       // a line clogged there; value = the pressure behind it (atm over the room), data = what with
+	LineClear = 15,      // ... and it is free again; data = what had clogged it
+	LineRattle = 16,     // an end strains against the pressure (about twice a second); value = strain 0..1
+	LinePop = 17,        // ... and popped off; value = overpressure (atm)
+	LineLeak = 18,       // a loose end lets a cell out; value = overpressure, data = material (0 = air)
+	LineOn = 19,         // an end was put on a valve or tap, or pushed back on
+	LineOff = 20,        // an end came off without a bang (pulled off, or what it was on is gone)
 };
 enum class AirPuffCause : uint32_t {
 	Pop = 1,       // a stopper popped

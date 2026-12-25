@@ -85,7 +85,9 @@ void World::update_pressures() {
 		v.outside = v.sealed ? 1.0f + air_over_near(v.pose.x, v.pose.y, int(v.shape.radius) / kAirCell + 2) : 1.0f;
 	}
 	for (size_t k = 0; k < n; k++) {
+		vessels_[k].valve_flow = 0.0f;
 		if (!vessels_[k].alive || !vessels_[k].sealed) continue;
+		run_valve(int(k), vessels_[k]);
 		const Vessel &v = vessels_[k];
 		const float over = v.pressure - v.outside;
 		const float stop = v.stopper_rating > 0.0f ? v.stopper_rating : kNever;
@@ -93,11 +95,14 @@ void World::update_pressures() {
 		if (over < 0.0f) {
 			// Crushed from outside. Only the walls give (a stopper is pushed in
 			// tighter); they hold a little more this way round.
-			if (-over > kImplodeMargin * wall) implode_vessel(int(k), vessels_[k], -over);
+			if (-over <= kImplodeMargin * wall) continue;
+			if (aloft_) giving_way_ = int(k);
+			else implode_vessel(int(k), vessels_[k], -over);
 			continue;
 		}
 		if (over <= std::min(stop, wall)) continue;
 		if (stop <= wall) pop_stopper(int(k), vessels_[k]);
+		else if (aloft_) giving_way_ = int(k);
 		else burst_vessel(int(k), vessels_[k]);
 	}
 }
@@ -108,7 +113,9 @@ void World::update_pressure(int id, Vessel &v) {
 	const uint8_t me = uint8_t(id + 1);
 	// A vessel at rest in a quiet area keeps its last reading. Heat keeps an
 	// area busy (hot chunks), so a sealed flask on a burner is measured every tick.
-	if (v.pressure_tick != 0 && v.resting && area_quiet(v.pose.x, v.pose.y, v.shape.radius + 2.0)) return;
+	const bool venting = v.sealed && v.lid.kind == LidKind::Valve && v.lid.setting > 0.0f &&
+			std::fabs(v.pressure - v.outside) > 0.005f;
+	if (v.pressure_tick != 0 && v.resting && !venting && area_quiet(v.pose.x, v.pose.y, v.shape.radius + 2.0)) return;
 	v.pressure_tick = tick_;
 	v.sealed = false;
 	v.pressure = 1.0f;
@@ -116,6 +123,8 @@ void World::update_pressure(int id, Vessel &v) {
 	v.stopper_mat = kEmpty;
 	v.pocket.clear();
 	region_pressure_[me] = 1.0f;
+	uint32_t plug_cell;
+	if (v.lid.kind != LidKind::None && v.stamped && !lid_cell(v, plug_cell)) v.lid = VesselLid{}; // popped, burnt or melted away
 	if (!v.stamped || v.inside_cells.empty()) return;
 
 	auto inside = [&](size_t j) { return region_[j] == me && owner_[j] == 0; };
@@ -157,7 +166,10 @@ void World::update_pressure(int id, Vessel &v) {
 	// 2. What is left is sealed.
 	for (uint32_t i : v.inside_cells)
 		if (inside(i) && !solid(mat_[i]) && bfs_seen_[i] != open) v.pocket.push_back(i);
-	if (v.pocket.empty()) return;
+	if (v.pocket.empty()) {
+		v.lid.vented = 0.0f;
+		return;
+	}
 
 	// 3. Pressure: the gas in it over the room it has.
 	const double T0 = double(ambient_temp) + kKelvin;
@@ -175,6 +187,8 @@ void World::update_pressure(int id, Vessel &v) {
 		}
 	}
 	gas += double(v.fizz); // shaken out of fizzy liquids (update_fizz)
+	v.lid.vented = float(std::min(double(v.lid.vented), gas));
+	gas -= double(v.lid.vented); // let out through a valve (run_valve)
 	v.sealed = true;
 	v.pressure = room > 0 ? float(std::min(gas / room, 100.0)) : 1.0f;
 	region_pressure_[me] = v.pressure;
@@ -226,18 +240,21 @@ void World::update_pressure(int id, Vessel &v) {
 
 // ------------------------------------------------------------------ giving way
 
-void World::pop_stopper(int id, Vessel &vref) {
+void World::pop_stopper(int id, Vessel &v) { open_stopper(id, v.weak_stopper, true); }
+
+void World::open_stopper(int id, uint32_t seed, bool fly) {
+	Vessel &vref = vessels_[size_t(id)];
 	const uint8_t me = uint8_t(id + 1);
-	const MatId sm = vref.stopper_mat;
-	const float over = vref.pressure - vref.outside;
+	const MatId sm = mat_[seed];
+	const float over = vref.sealed ? vref.pressure - vref.outside : 0.0f;
 	Rng rng(uint32_t(tick_) * 0x9E3779B9u ^ uint32_t(id) * 0x85EBCA6Bu);
 
 	// The plug: the stopper material connected to the weakest cell.
 	std::vector<uint32_t> plug;
 	{
 		const int mark = new_bfs_mark();
-		plug.push_back(vref.weak_stopper);
-		bfs_seen_[vref.weak_stopper] = mark;
+		plug.push_back(seed);
+		bfs_seen_[seed] = mark;
 		for (size_t head = 0; head < plug.size() && plug.size() < 2000; head++) {
 			const uint32_t c = plug[head];
 			const int x = int(c % uint32_t(w_)), y = int(c / uint32_t(w_));
@@ -270,6 +287,15 @@ void World::pop_stopper(int id, Vessel &vref) {
 		}
 	}
 
+	if (!fly) {
+		if (over < 0.05f || vref.pocket.empty()) { // nothing pushing: it just comes off
+			for (uint32_t i : plug) clear_cell(i);
+			vref.sealed = false;
+			vref.pressure_tick = 0;
+			return;
+		}
+	}
+
 	// Which way it goes: from the middle of the pocket through the plug.
 	const double ox = vref.pose.x;
 	auto centroid = [&](const std::vector<uint32_t> &cells, double &cx, double &cy) {
@@ -296,20 +322,23 @@ void World::pop_stopper(int id, Vessel &vref) {
 	const double speed = std::min(double(vessel_feel.pop_speed) * std::sqrt(std::max(0.0f, over)), 10.0);
 	const int pocket_cells = int(vref.pocket.size());
 
-	SimEvent e;
-	e.tick = tick_;
-	e.type = SimEventType::VesselPop;
-	e.vessel = id;
-	e.x = float(std::fmod(qx + w_, double(w_)));
-	e.y = float(qy);
-	e.value = over;
-	e.data = sm;
-	events_.push(e);
+	int body = -1;
+	if (fly) {
+		SimEvent e;
+		e.tick = tick_;
+		e.type = SimEventType::VesselPop;
+		e.vessel = id;
+		e.x = float(std::fmod(qx + w_, double(w_)));
+		e.y = float(qy);
+		e.value = over;
+		e.data = sm;
+		events_.push(e);
 
-	// Out it goes, as a rigid body. (vref may move: detach_body can grow vessels_.)
-	const int body = detach_body(plug, id, dx * speed, dy * speed, rng.signed_unit() * 0.15);
+		// Out it goes, as a rigid body. (vref may move: detach_body can grow vessels_.)
+		body = detach_body(plug, id, dx * speed, dy * speed, rng.signed_unit() * 0.15);
+	}
 	if (body < 0) {
-		// No room for another body: the stopper crumbles away instead.
+		// In the hand, or no room for another body: then it crumbles away.
 		for (uint32_t i : plug) clear_cell(i);
 	}
 	Vessel &v = vessels_[size_t(id)];
@@ -317,7 +346,7 @@ void World::pop_stopper(int id, Vessel &vref) {
 	// The contents spray out after it, and the vessel kicks back.
 	const int count = int(double(pocket_cells) * std::clamp(0.12 * over * vessel_feel.blast, 0.0, 0.6));
 	eject_pocket(id, qx, qy, dx, dy, 0.3, count, 6.0 + 6.0 * std::sqrt(over) * vessel_feel.blast);
-	const double plug_mass = double(plug.size()) * double(mats_[sm].density) / 1000.0;
+	const double plug_mass = !fly ? 0.0 : double(plug.size()) * double(mats_[sm].density) / 1000.0;
 	const b2BodyId vb = b2LoadBodyId(v.body);
 	const double kick = (plug_mass * speed + 0.05 * pocket_cells * over) * vessel_feel.blast * kTicksPerSecond;
 	b2Body_ApplyLinearImpulseToCenter(vb, b2Vec2{ float(-dx * kick), float(-dy * kick) }, true);
@@ -454,7 +483,9 @@ bool World::throw_cell(CellData d, double ox, double oy, double ang, double far,
 	if (best == SIZE_MAX) return false;
 	d.fx = d.fy = 0;
 	write_cell(best, d);
-	stamp_[best] = uint8_t((tick_ & 0x7F) | 0x80);
+	// It still has its turn this tick. Marked as moved it would be passed over,
+	// and if nothing else stirs there the chunk would go to sleep with it in mid-air.
+	stamp_[best] = uint8_t((tick_ - 1) & 0x7F);
 	if (std::fabs(d.temp - ambient_temp) > 0.5f) chunk_at(int(best % size_t(w_)), int(best / size_t(w_))).hot_next = true;
 	return true;
 }
@@ -470,6 +501,7 @@ void World::blast(float x, float y, float strength, float radius) {
 // behind have room to follow); rigid bodies get a kick away from the centre.
 void World::blast_impl(double x, double y, double strength, double radius) {
 	if (strength <= 0.0 || radius < 1.0) return;
+	if (aloft_) blows_.push_back({ x, y, strength, 0.0, 0.0, radius, false, AirPuffCause::Blast });
 	SimEvent e;
 	e.tick = tick_;
 	e.type = SimEventType::Blast;
@@ -708,6 +740,21 @@ int World::stopper_vessel(int id, MatId m, int thickness) {
 	}
 	place_displaced(id, displaced, origins);
 	fuse_solids(id, v); // the stopper turns with the vessel from now on
+	// A vessel standing between two cells is drawn with fatter walls, which
+	// hide a column of its mouth. The stopper covers that too, or it would
+	// leak as soon as the vessel moves.
+	VesselShape &f = v.shape;
+	bool more = false;
+	for (size_t q = 0; q < f.px.size() && !f.fused.empty(); q++) {
+		if (depth[q] < 0 || f.px[q] != kVesselInside) continue;
+		f.px[q] = kVesselWall;
+		f.fused[q] = 1;
+		f.mat[q] = m;
+		f.inside_count--;
+		v.wall_temp[q] = m == kEmpty ? ambient_temp : mats_[m].spawn_temp;
+		more = true;
+	}
+	if (more) wall_shape_changed(id, v);
 	v.pressure_tick = 0;
 	b2Body_SetAwake(b2LoadBodyId(v.body), true);
 	return placed;

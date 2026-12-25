@@ -19,6 +19,8 @@ through GDExtension.
 | `game/data/reactions.toml` | Reactions between substances. Hot-reloaded. |
 | `game/data/scenarios/` | Test bench scenarios: a PNG plus a few lines of TOML each. |
 | `game/data/objects/` | Objects for the sandbox's palette (vessels and solid ingredients), made in the object editor. One TOML per object; the folder is its category. Programmer art. |
+| `game/data/workshop.toml` | The workshop's layout: room size, wall, windows, furniture and the loose objects that start in it. Made in the workshop editor; hot-reloaded. |
+| `game/data/backdrops/`, `game/data/pictures/` | PNGs for the view through the windows, and for pictures on the walls. Placeholders for now. |
 | `game/data/vessels.toml` | How vessels feel (follow, sloshing, tilt, friction, buoyancy), plus the vessel types test bench scenarios use. Hot-reloaded. |
 | `game/vessels/` | Vessel masks for bench scenarios: white pixels = glass wall. Placeholder shapes. |
 | `game/shaders/cells.gdshader` | Turns cell data into color with each substance's look layers. |
@@ -51,7 +53,8 @@ build\tests\Release\alx_tests.exe
 ```
 
 Then open `game/project.godot` in Godot and press F5. That opens the Devkit:
-F1 is the sandbox, F2 the substance designer, F3 the object editor.
+F1 is the sandbox, F2 the substance designer, F3 the object editor, F4 the
+workshop editor.
 
 On Linux or macOS the same commands work without the `-G` and `-A` flags.
 
@@ -68,6 +71,10 @@ game (not the editor) and build again.
 | Left mouse | Paint the selected material (or heat / cool) |
 | Left mouse on a body | Grab it where you clicked: drag to carry or swirl, release to drop. Heavy things lag behind the hand, things held off-centre swing, and letting go mid-swing throws |
 | Mouse wheel / Q, E / right drag while holding | Tilt the held body (pour) |
+| F while holding or pointing at a body | Lift it in front of the world: it touches nothing (so it passes over jars, walls and shelves), and what sits in it comes along (test tubes in a rack, a spoon in a beaker). Its contents go on sloshing, heating and reacting; tilt it to pour, and what runs out lands in the world. If it bursts, it does so down in the world. Red marks what is in its way; a green outline shows the gap it will snap into. Let go (or click) to put it down; with no room it stays in the hand. F again lowers it but keeps hold, to pour |
+| Bring a flask's neck near a retort stand or the ceiling lattice | A ghost clamp shows where it would be held; let go and it is clamped there, at the tilt it has. Only the object's connection points count (object editor), within `clamp_reach` cells (`[hand]` in vessels.toml). Grab it to take it off. Hold Ctrl to put it down without a clamp. If the glass at the clamp breaks, it falls |
+| Shift while holding | Careful hand: moves and turns at a quarter of the speed (`careful` under `[hand]` in vessels.toml), for slow pours and tight spots |
+| H, or the [hand] tool | A hand that never paints: the left mouse takes a handful of loose powder (8 cells across; 4 with Shift, a pinch) and lets it fall where you let go. Over a jar of powder, click the powder for a handful or the glass for the jar |
 | Jiggle the mouse while holding | Shake it: loosens clumped powders and sticky liquids inside, and fizzy liquids (`fizz`) build pressure in a corked vessel |
 | Work something with a held tool | Anything held grinds, squeezes or cracks what it rubs and presses against, if it is at least as hard (Tools card in the designer). Tools palette: mortar and pestle (rock to grit, salt lumps to salt, glass shards to dust), press block and tub (herbs to juice and pulp), brush (sweeps powder) |
 | 1 to 8 (number row or keypad) while holding or pointing at a body, or let go over a slot | Put that body in the hotbar slot (the row at the top of the view), contents and all. If the slot is taken, the two swap. A slot flashes red when something can't go in or come out (the reason shows in the status line) |
@@ -77,7 +84,15 @@ game (not the editor) and build again.
 | P | Fold the palette away |
 | Ctrl+E | Open the body under the mouse (or the chunk being drawn with B) in the object editor as a new object |
 | Delete | Remove the body under the mouse (a vessel's contents spill) |
-| C / Shift+C | Cork the vessel under the mouse / stopper it with stone (only the glass can give) |
+| Click a cabinet door | Open it; click its knob to shut it. A shut door hides what is behind it: nothing can be grabbed there or put down there. It also opens while you hold something lifted |
+| Hold a tap or a valve and circle it | Turn it, like a real wheel: against the clock opens, one full turn is fully open. Farther from the knob is finer, Shift finer still, and the wheel nudges it. A plain click shuts it, or opens it again as far as it was |
+| Click the plug's ring in the sink | Pull or drop the plug. The drain swallows liquids and powders for good |
+| C over a vessel | Lid menu: cork (pops when the pressure gets too high), stopper (stays until the vessel itself gives), valve (a stopper you can open by turning), take off. Hold C, move towards one and let go, or tap C and click |
+| J, or the [line] tool | Lay a fluid or gas line: press on a tap or a valve lid (or anywhere, for an open end) and drag to another, or into an open vessel. Rings show where a line can go on |
+| Drag a line's brass end | Move it, on or off taps and valves. The wheel makes the line longer or shorter. A plain click pushes the end on tight |
+| Hold a clog in a line and shake it | Work the grains loose |
+| C over a line | Put a one-way valve in it, turn it round, take it out |
+| Delete over a line | Remove it; what is in it spills |
 | B | Draw a chunk: the brush paints a ghost with the selected solid or powder (switch substances mid-way to mix them, right mouse erases ghost cells); releasing the left mouse drops it as one rigid body. Hold Ctrl to keep adding over several strokes, then Enter |
 | L | Loosen: the solid under the mouse and all of the same substance touching it becomes a rigid body and falls |
 | Esc | Leave chunk drawing or placing |
@@ -95,8 +110,9 @@ game (not the editor) and build again.
 | O | Cycle overlay: none, temperature, chunk activity, air (pressure tint: red over, blue under; arrows for wind; hatched where air cannot flow) |
 | [bellows] tool | Press the left mouse where the nozzle goes and drag to aim it and set how hard it blows; right mouse lets off a puff of pressure |
 | R | Reload vessels.toml (substances and objects reload by themselves) |
-| F1 / F2 / F3 | Switch between the sandbox, the substance designer and the object editor |
-| X | Reset the world |
+| V | Show or hide the front layer (cabinet doors); while it is hidden you can reach behind the doors |
+| F1 / F2 / F3 / F4 | Switch between the sandbox, the substance designer, the object editor and the workshop editor |
+| X | Reset the world to the workshop's layout (doors and taps go back too) |
 
 ## Making objects
 
@@ -110,10 +126,42 @@ category, chooses its kind and lists what it is made of.
   with wall to the left, right and below); paint "Inside" for shapes where that
   guess is wrong, like a retort's sideways neck.
 - A **chunk** is one rigid lump. It may mix substances: each cell keeps its own.
+- A **fixture** is furniture for the workshop: fixed in place, no physics. It is
+  drawn on three layers (keys 1, 2, 3): Back and Front are only pictures, and
+  Sim becomes real cells that hold things up, burn and melt. Liquids and
+  powders on the Sim layer are real too: that is how the basin gets its water.
+
+Vessels and chunks can hang from stands. Tick **Can be clamped** and mark where a
+clamp can take hold with the Points tool (C): the points are invisible in the
+shop, and only they count when the object is brought to a stand. Draw on the
+**Clamped** layer (key 2) what shows only while it hangs there, such as a band
+around the neck, and on a vessel's **Corked** layer (key 3) what shows only while
+a stopper closes it; the stopper underneath stays real and can still pop. On a
+fixture, **Clamps can be fixed to it** makes its Back layer hold clamps, like the
+retort stand's rod.
+
+Fixtures can have **fittings**, the parts the player works by hand. Add a door, a
+tap or a drain in the inspector, then place it with the Fittings tool (C): click
+its handle, and drag boxes around its moving part (on the Front layer) and, for
+a tap or a drain, its port (the cells it fills or empties). A door swings to its
+hinge, a tap's part turns with it and a drain's part lifts out. A tap gives any
+liquid, powder or gas; its flow is in cells per tick when fully open. In the file
+each is a `[[fitting]]` table:
+
+```toml
+[[fitting]]
+kind = "tap"
+handle = [8, 48]          # column, row
+part = [3, 43, 11, 11]    # column, row, width, height
+port = [35, 29, 3, 1]
+substance = "water"
+id = 9
+flow = 3.0
+```
 
 | Input | Action |
 | --- | --- |
-| Left / right mouse | Paint / erase with the tool: Brush (B), Line (L), Rect (R) or Fill (F) |
+| Left / right mouse | Paint / erase with the tool: Brush (B), Line (L), Rect (R), Fill (F) or, on objects that can be clamped, Points (C); on fixtures, Fittings (C) |
 | Shift | Brush: stay on one row or column. Line: snap to 0, 45 or 90 degrees. Rect: square |
 | Ctrl | Rect: outline only |
 | Mouse wheel / Ctrl+wheel | Brush size / zoom at the mouse |
@@ -129,6 +177,40 @@ is deleted, the object shows a red badge in the palette and the inspector's
 Replace menu swaps every cell of it for another substance. Replace also works
 on any substance, to make a copper version of a glass flask. "Try in sandbox"
 saves and switches to the sandbox with the object ready to place.
+
+## Building the workshop
+
+Only one layer is simulated. The room is drawn, back to front, as backdrops
+(seen through the windows), wall, back fixtures, the simulation, front
+fixtures, effects, and whatever the player lifts out of the simulation. The
+still layers use the same substances and looks as everything else.
+
+Open the workshop editor with F4. Pick a fixture, a loose object, a window, an
+area or a picture on the left and click in the room to place it. Every piece
+keeps its box, so it can be picked up whole and moved. A piece turns red while
+its solid cells overlap others. Edits show in the sandbox at once, touching only
+the cells that changed; loose objects go back to their places when the world is
+reset (X). A new room length or height starts the sandbox over.
+
+| Input | Action |
+| --- | --- |
+| Left mouse | Select; drag to move; drag a window's or area's handles to resize; drag on the bare wall to box-select. Shift adds to the selection |
+| Arrows | Nudge by one cell (Shift: 8) |
+| Mouse wheel / middle drag / A, D, W, S | Zoom / pan. The strip under the room shows the whole ring; click it to go there |
+| 1 to 5 | Show or hide a layer. Hidden layers cannot be clicked |
+| E, B, C | Snapping (Alt turns it off for a moment), boxes, and the frame that shows what the player sees at once |
+| F, PgUp, PgDn | Flip, draw in front, draw behind |
+| Ctrl+D, Del, Ctrl+Z, Ctrl+Y, Ctrl+S | Duplicate, remove, undo, redo, save |
+| Double-click | Open the piece in the object editor |
+
+Heights are measured from the floor, or from the ceiling for pieces fixed to
+it, so furniture stays put when the room's height changes. The inspector's
+Object menu swaps a piece for another on the same spot, which is how upgrades
+will work (a wooden cabinet for an iron one): game code finds the piece by its
+name with `Workshop.find_named` and calls `Workshop.swap`.
+
+Drop PNGs in `game/data/backdrops/` or `game/data/pictures/` and they appear in
+the menus; one image pixel is one cell.
 
 ## Making substances
 
@@ -299,7 +381,7 @@ slosh. Tune it all in the `[feel]` section of `vessels.toml`.
 ### Pressure
 
 A vessel is sealed when part of its inside can only reach the outside air
-through solids: a cork in its neck (C in the sandbox), a stone stopper, or a
+through solids: a cork in its neck, a stopper or a shut valve (C in the sandbox), or a
 closed shape. The sealed part's pressure is its gas over its room: an air cell
 counts 1 and a gas cell its `gas_expansion` (steam 10), each times its
 absolute temperature over the room's. So heating a corked vial raises its
@@ -310,6 +392,37 @@ body and the contents spray after it; if the walls are weaker (glass 3 atm,
 less when hot) the vessel bursts, and its `shatter_into` (glass shards) flies
 out. A sandbox gauge over each sealed vessel shows how close it is. The
 Pressure bench scenario shows all three cases side by side.
+
+A valve lets gas, liquid and air through by the difference in pressure and by
+gravity, up to what its setting allows, so an open one can save a vessel that
+would have burst. `get_vessel_info` gives its setting (`valve`), what goes through
+it (`valve_flow`) and where it comes out (`outlet`, `outlet_dir`), which is where
+fluid and gas lines connect.
+
+### Fluid and gas lines
+
+A line is a see-through tube two cells wide that hangs like a rope behind the
+simulation and touches nothing. It holds real cells, so mixtures, heat and
+reactions go on inside. They move by the difference in pressure between its ends
+and by the weight of what is in it, slowed by thick liquids and by how far the
+valve or tap is open. So water siphons, steam goes where the pressure is lower,
+and a flask clamped on its head drains (its valve lets air in). A line comes off
+when its vessel is pulled away, lifted, stowed or broken.
+
+What can go wrong, how it looks, and what helps:
+
+| Fault | Looks like | Fix |
+| --- | --- | --- |
+| Clogged with grains (they settle in sags, at bends and on slow climbs) | A rust-colored lump with the grains in it, contents piled up on one side, an empty tube on the other | Hold it and shake; or dissolve them; or enough pressure (`blow`) shoots them through |
+| Frozen or set solid | A pale lump where it is coldest | Warm the air around the tube |
+| Too much pressure | The tube swells and turns red, the brass end rattles; from 60% of what an end holds (`hold`) it works loose, then blows off and whips about | Shut the valve or take away the heat, or keep clicking the end on; afterwards drag it back on |
+| Leaking | The brass sits askew and drips or puffs | Click it to push it on |
+| Running the wrong way | Bands in the tube drift with the flow, so clear gas shows too | One-way valve (C), or raise an end |
+
+Pointing at a line shows it through whatever is in front of it and names the
+fault. Tune lines in `[lines]` in `vessels.toml`. Events for sounds: `line_clog`,
+`line_clear`, `line_rattle`, `line_pop`, `line_leak`, `line_on`, `line_off`. Ten
+long full lines cost about 1 ms per tick.
 
 ### Air
 

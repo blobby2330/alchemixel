@@ -4,6 +4,8 @@
 # is a substance from [legend]. The id finds a renamed substance again.
 name = "test tube"
 kind = "vessel"
+clamp = true # a clamp can hold it by its points
+points = [[3, 7], [12, 7]] # column and row in rows, from 0
 rows = [
 	".gg..........gg.",
 	"gggg........gggg",
@@ -39,5 +41,44 @@ rows = [
 	".....gggggg.....",
 ]
 
+# Drawn over it only while a clamp holds it (clamped) or a stopper closes it
+# (corked); nothing collides with these.
+[layers]
+clamped = [
+	"................",
+	"................",
+	"................",
+	"................",
+	"................",
+	"................",
+	".iiiiiiiiiiiiii.",
+	".iiiiiiiiiiiiii.",
+	"................",
+	"................",
+	"................",
+	"................",
+	"................",
+	"................",
+	"................",
+	"................",
+	"................",
+	"................",
+	"................",
+	"................",
+	"................",
+	"................",
+	"................",
+	"................",
+	"................",
+	"................",
+	"................",
+	"................",
+	"................",
+	"................",
+	"................",
+	"................",
+]
+
 [legend]
 g = { substance = "glass", id = 3 }
+i = { substance = "iron", id = 33 }

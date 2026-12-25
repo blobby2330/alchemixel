@@ -27,7 +27,10 @@ public:
 	// quantize), without its animated ones. For recording where reading the
 	// screen back from the GPU fails. origin = world cell of the top-left,
 	// world_width = ring width for wrapping world grain (0 = none).
-	Ref<Image> colorize(const Ref<Image> &cells, const Ref<Image> &look, int origin_x, int origin_y, int world_width) const;
+	// see_through leaves empty cells transparent (the shader's see_through),
+	// tint is its layer_tint.
+	Ref<Image> colorize(const Ref<Image> &cells, const Ref<Image> &look, int origin_x, int origin_y, int world_width,
+			bool see_through = false, const Color &tint = Color(1, 1, 1, 1)) const;
 	int get_frame_count() const { return int(frames_.size()); }
 	int get_width() const { return w_; }
 	int get_height() const { return h_; }

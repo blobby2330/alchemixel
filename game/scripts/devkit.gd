@@ -1,12 +1,14 @@
 extends Control
 ## The Devkit: one app for every dev tool. The sandbox ring is workspace F1,
-## the substance designer F2, the object editor F3. More tools join as
-## workspaces here (the assay bench) rather than as separate scenes, so they
-## share one substance library, one set of controls and one place to switch.
+## the substance designer F2, the object editor F3, the workshop editor F4.
+## More tools join as workspaces here (the assay bench) rather than as separate
+## scenes, so they share one substance library, one set of controls and one
+## place to switch.
 
 var sandbox: Control
 var designer: Designer
 var object_editor: ObjectEditor
+var workshop_editor: Control
 var _tabs: Array[Button] = []
 var _current := -1
 
@@ -50,13 +52,25 @@ func _ready() -> void:
 		sandbox.select_object(path)
 		show_workspace(0))
 
+	workshop_editor = preload("res://scripts/workshop_editor.gd").new()
+	add_child(workshop_editor)
+	workshop_editor.edit_object_requested.connect(func(o: Dictionary) -> void:
+		object_editor.open(o)
+		show_workspace(2))
+	object_editor.place_in_workshop.connect(func(path: String) -> void:
+		show_workspace(3)
+		workshop_editor.place_object(path))
+	workshop_editor.go_to_sandbox.connect(func(x: float) -> void:
+		sandbox.look_at_x(x)
+		show_workspace(0))
+
 	var bar := HBoxContainer.new()
 	bar.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
 	bar.offset_top = 6
 	bar.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	add_child(bar)
 	var group := ButtonGroup.new()
-	for t in ["F1  Sandbox", "F2  Substances", "F3  Objects"]:
+	for t in ["F1  Sandbox", "F2  Substances", "F3  Objects", "F4  Workshop"]:
 		var b := Button.new()
 		b.text = t
 		b.toggle_mode = true
@@ -90,7 +104,7 @@ func show_workspace(i: int) -> void:
 	if _rec != null:
 		stop_recording()
 	_current = i
-	var spaces: Array[Control] = [sandbox, designer, object_editor]
+	var spaces: Array[Control] = [sandbox, designer, object_editor, workshop_editor]
 	for k in spaces.size():
 		var on := k == i
 		spaces[k].visible = on
@@ -109,6 +123,9 @@ func _input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 			KEY_F3:
 				show_workspace(2)
+				get_viewport().set_input_as_handled()
+			KEY_F4:
+				show_workspace(3)
 				get_viewport().set_input_as_handled()
 			KEY_F9:
 				toggle_recording()
@@ -136,7 +153,7 @@ func toggle_recording() -> void:
 
 
 func _workspace() -> Control:
-	return [sandbox, designer, object_editor][_current]
+	return [sandbox, designer, object_editor, workshop_editor][_current]
 
 
 func start_recording() -> void:
@@ -166,6 +183,7 @@ func start_recording() -> void:
 		var r := TextureRect.new()
 		r.texture = v.texture
 		r.material = v.material
+		r.self_modulate = v.self_modulate
 		r.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		r.stretch_mode = TextureRect.STRETCH_SCALE
 		r.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
@@ -173,6 +191,8 @@ func start_recording() -> void:
 		r.size = (v.size / _rec_cell_px).round()
 		l.rect = Rect2i(Vector2i(r.position), Vector2i(r.size))
 		_rec_view.add_child(r)
+	if ws.has_method("capture_extra"):
+		ws.capture_extra(_rec_view)
 	add_child(_rec_view)
 	_rec_cpu = false
 	_rec_flat = 0
@@ -190,23 +210,32 @@ func start_recording() -> void:
 ## The frame colored on the CPU from the worlds' cells.
 func _cpu_frame() -> Image:
 	var size := _rec_view.size
-	var img := Image.create_empty(size.x, size.y, false, Image.FORMAT_RGB8)
+	var img := Image.create_empty(size.x, size.y, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0.02, 0.015, 0.015))
 	var look := Substances.look_image
 	for l in _rec_layers:
 		var r: Rect2i = l.rect
-		var sim: SimWorld = l.sim
-		if sim == null or look == null or r.size.x <= 0 or r.size.y <= 0:
+		if look == null or r.size.x <= 0 or r.size.y <= 0:
+			continue
+		if l.has("image"): # already a picture (backdrops)
+			var pic: Image = l.image.call()
+			if pic != null:
+				img.blend_rect(pic, Rect2i(Vector2i.ZERO, r.size), r.position)
+			continue
+		var sim: RefCounted = l.sim # a SimWorld or a CellLayer
+		if sim == null:
 			continue
 		# The view's own origin may have moved since recording started (panning).
 		var o: Vector2i = l.origin
 		var ws := _workspace()
 		if ws == sandbox:
 			o = Vector2i(int(sandbox.cam_x), int(sandbox.cam_y))
-		var cells := sim.get_view_image(o.x, o.y, r.size.x, r.size.y)
-		var col := _rec.colorize(cells, look, o.x, o.y, int(l.wrap))
+		var cells: Image = sim.get_view_image(o.x, o.y, r.size.x, r.size.y)
+		var col := _rec.colorize(cells, look, o.x, o.y, int(l.wrap), l.get("see_through", false), l.get("tint", Color.WHITE))
 		if col != null:
-			img.blit_rect(col, Rect2i(Vector2i.ZERO, r.size), r.position)
+			img.blend_rect(col, Rect2i(Vector2i.ZERO, r.size), r.position)
+	if _workspace().has_method("capture_extra_cpu"):
+		_workspace().capture_extra_cpu(img, _rec)
 	return img
 
 
@@ -227,7 +256,7 @@ func stop_recording() -> void:
 	get_window().title = _title
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(REC_DIR))
 	var stamp := Time.get_datetime_string_from_system().replace(":", "").replace("-", "").replace("T", "-")
-	var name := "%s_%s.gif" % [["sandbox", "bench", "object"][_current], stamp]
+	var name := "%s_%s.gif" % [["sandbox", "bench", "object", "workshop"][_current], stamp]
 	var path := ProjectSettings.globalize_path(REC_DIR + "/" + name)
 	var err := rec.save(path)
 	_rec_label.text = ("Saved game/recordings/%s (%d frames%s). Click to open the folder." % [name, rec.get_frame_count(),

@@ -9,30 +9,52 @@ extends Control
 ## The canvas is a small SimWorld that never steps, so every cell looks just
 ## as it will in the sandbox.
 ##
+## Fixtures (furniture for the workshop, placed in F4) are drawn on three
+## layers: behind the simulation, in it, and in front of it. One layer is edited
+## at a time; the others show through. Vessels and chunks have layers for how
+## they look while clamped to a stand or corked, and connection points where a
+## clamp can take hold of them.
+##
 ## References: other objects shown beside the one being edited, at the same
 ## scale and standing on the same floor line, to judge proportions. Double-
 ## click one to edit it (the current object takes its place among the
 ## references), right-click one to put it away.
 
 signal try_in_sandbox(path: String)
+signal place_in_workshop(path: String) ## the same button, for fixtures
 
 const SHELF_W := 220
 const INSPECTOR_W := 330
-const CW := 256 ## canvas size in cells (SimWorld sizes round to 128 x 64)
-const CH := 128
+const CANVAS := {vessel = Vector2i(256, 128), chunk = Vector2i(256, 128), fixture = Vector2i(512, 256)} ## cells (SimWorld sizes round to 128 x 64)
+const LAYERS := [["back", "Back", "Behind the simulation: nothing touches it"],
+	["grid", "Sim", "In the simulation: solid, real cells that can burn, melt and break"],
+	["front", "Front", "In front of the simulation: doors and trim. Nothing touches it"],
+	["clamped", "Clamped", "Drawn over it only while a clamp holds it: a band around the neck, say. Nothing touches it"],
+	["corked", "Corked", "Drawn over it only while a stopper closes it. The stopper itself stays real and can pop out"]]
 const ZOOMS := [2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32]
 const UNDO_LIMIT := 100
 const REF_GAP := 6 ## cells between the object and its references, and between references
 const REF_MAX := 8
+## What can be placed of a fitting: [field, button, tooltip, color]
+const FIT_FIELDS := [
+	["handle", "Handle", "Click where the hand takes it", Color(1.0, 0.75, 0.2)],
+	["part", "Moving part", "Drag a box around the cells of the Front layer that move with it: the door, the tap's handle, the plug and its rod", Color(0.5, 0.95, 1.0)],
+	["port", "Port", "Drag a box around the cells it fills (a tap) or empties (a drain)", Color(0.45, 0.6, 1.0)],
+]
 
-enum Tool { BRUSH, LINE, RECT, FILL }
+enum Tool { BRUSH, LINE, RECT, FILL, POINTS, FITTINGS }
 const TOOL_INFO := [
 	["Brush", "B", "Paint with the brush. Shift keeps the stroke straight. Wheel: size."],
 	["Line", "L", "Drag a line. Shift snaps it to horizontal, vertical or 45 degrees."],
 	["Rect", "R", "Drag a rectangle. Shift makes it square; Ctrl draws only its outline."],
 	["Fill", "F", "Fill the touching area of the same substance."],
+	["Points", "C", "Connection points, where a clamp can take hold: click to add one, right-click one to remove it. They are invisible in the game. Only the points count when it is brought to a stand, so put them on the neck and the bottom will not catch."],
+	["Fittings", "C", "Doors, taps and drains: pick one on the right, then click its handle or drag a box around its moving part or its port."],
 ]
 
+var CW := 256 ## canvas size in cells, by the object's kind
+var CH := 128
+var layer := "grid" ## which of the object's grids is being drawn on (see LAYERS)
 var obj := {} ## the object being edited: {name, category, kind, w, h, grid, legend, path, error}
 var dirty := false
 var tool := Tool.BRUSH
@@ -48,8 +70,13 @@ var _tex: ImageTexture
 var _shader: ShaderMaterial
 var _canvas: Control ## clips the view, takes the mouse
 var _view: TextureRect
+var _around := {} ## layer other than "grid" -> {view, shader, cells: CellLayer}
+var _layer_btns := {}
+var _bounds_now := Rect2()
+var _bounds_ok := false
 var _overlay: Control
 var _need_fit := true
+var _auto_fit := true ## the view was fitted and not moved by hand since: refit when the canvas changes size
 var _pan := Vector2.ZERO ## the view's top-left in canvas pixels
 var _undo: Array = []
 var _redo: Array = []
@@ -71,7 +98,12 @@ var _cat_menu: MenuButton
 var _kind_opt: OptionButton
 var _kind_note: Label
 var _size_label: Label
+var _clamp_check: CheckBox
+var _clamp_note: Label
 var _subs_box: VBoxContainer
+var _fit_box: VBoxContainer
+var _fit_sel := 0 ## the fitting being edited (index)
+var _fit_field := "handle" ## what the Fittings tool places (FIT_FIELDS)
 var _paint_list: ItemList
 var _paint_values: Array = [] ## paint list index -> substance name, or "" for inside
 var _tool_btns: Array[Button] = []
@@ -83,6 +115,7 @@ var _status: Label
 var _message := ""
 var _message_time := 0.0
 var _save_btn: Button
+var _try_btn: Button
 var _confirm: ConfirmationDialog
 var _confirm_action := Callable()
 var _refs: Array[String] = [] ## reference objects (file paths), left to right
@@ -98,24 +131,29 @@ var _ref_menu: MenuButton
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_sim = SimWorld.new()
-	_sim.create(CW, CH, 1)
+	_sim.create(CANVAS.fixture.x, CANVAS.fixture.y, 1)
 	Substances.attach(_sim)
 	_build()
 	Substances.changed.connect(func(_o: Object) -> void:
-		Substances.setup_shader(_shader)
-		Substances.setup_shader(_ref_shader)
+		_setup_shaders()
 		_icons.clear()
 		_refresh_all())
 	Objects.changed.connect(func() -> void:
 		_fill_tree()
 		_refresh_refs())
-	Substances.setup_shader(_shader)
-	Substances.setup_shader(_ref_shader)
+	_setup_shaders()
 	if Objects.objects.is_empty():
 		_new_object("vessel")
 	else:
 		_load(Objects.objects[0])
 	_fill_tree()
+
+
+func _setup_shaders() -> void:
+	Substances.setup_shader(_shader)
+	Substances.setup_shader(_ref_shader)
+	for k in _around:
+		Substances.setup_shader(_around[k].shader)
 
 
 func _exit_tree() -> void:
@@ -165,6 +203,7 @@ func _build() -> void:
 	shelf.add_child(sb)
 	sb.add_child(_button("New vessel", func() -> void: _guard(func() -> void: _new_object("vessel")), "Start a new vessel: walls that carry what is inside"))
 	sb.add_child(_button("New chunk", func() -> void: _guard(func() -> void: _new_object("chunk")), "Start a new solid ingredient: a rigid lump of one or more substances"))
+	sb.add_child(_button("New fixture", func() -> void: _guard(func() -> void: _new_object("fixture")), "Start a new piece of furniture for the workshop, with parts behind and in front of the simulation"))
 	sb.add_child(_button("Duplicate", _duplicate, "Copy this object (save to keep the copy)"))
 	sb.add_child(_button("Delete", _ask_delete, "Delete this object's file"))
 
@@ -172,7 +211,7 @@ func _build() -> void:
 	var center := VBoxContainer.new()
 	center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	body.add_child(center)
-	var bar := HBoxContainer.new()
+	var bar := HFlowContainer.new() # wraps in narrow windows
 	center.add_child(bar)
 	var group := ButtonGroup.new()
 	for i in TOOL_INFO.size():
@@ -181,6 +220,12 @@ func _build() -> void:
 		b.button_group = group
 		bar.add_child(b)
 		_tool_btns.append(b)
+	for l in LAYERS:
+		var k: String = l[0]
+		var b := _button(l[1], func() -> void: _set_layer(k), l[2])
+		b.toggle_mode = true
+		bar.add_child(b)
+		_layer_btns[k] = b
 	bar.add_child(VSeparator.new())
 	_shape_btn = _button("● Round  T", func() -> void:
 		brush.toggle_shape()
@@ -213,7 +258,7 @@ func _build() -> void:
 	_canvas.mouse_filter = Control.MOUSE_FILTER_STOP
 	_canvas.gui_input.connect(_canvas_input)
 	_canvas.resized.connect(func() -> void:
-		if _need_fit:
+		if _need_fit or _auto_fit:
 			_fit_view()
 		_place_view())
 	visibility_changed.connect(func() -> void:
@@ -235,7 +280,10 @@ func _build() -> void:
 	_shader.set_shader_parameter("world_width", 0)
 	_shader.set_shader_parameter("use_essences", false)
 	_view.material = _shader
+	_add_layer_view("back")
 	_canvas.add_child(_view)
+	for k in ["front", "clamped", "corked"]:
+		_add_layer_view(k)
 	_ref_view = TextureRect.new()
 	_ref_view.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	_ref_view.stretch_mode = TextureRect.STRETCH_SCALE
@@ -299,22 +347,30 @@ func _build() -> void:
 	_kind_opt = OptionButton.new()
 	_kind_opt.add_item("Vessel")
 	_kind_opt.add_item("Chunk")
+	_kind_opt.add_item("Fixture")
 	_kind_opt.focus_mode = Control.FOCUS_NONE
 	_kind_opt.item_selected.connect(func(i: int) -> void:
-		obj.kind = Objects.KINDS[i]
-		_set_dirty()
-		_refresh_all())
+		_change_kind(Objects.KINDS[i]))
 	ins.add_child(_row("Kind", _kind_opt))
 	_kind_note = _note("")
 	ins.add_child(_kind_note)
 	_size_label = _note("")
 	ins.add_child(_size_label)
+	_clamp_check = CheckBox.new()
+	_clamp_check.focus_mode = Control.FOCUS_NONE
+	_clamp_check.toggled.connect(_set_clamp)
+	ins.add_child(_clamp_check)
+	_clamp_note = _note("")
+	ins.add_child(_clamp_note)
+	_fit_box = VBoxContainer.new()
+	ins.add_child(_fit_box)
 	var btns := HBoxContainer.new()
 	ins.add_child(btns)
 	_save_btn = _button("Save", _save, "Write data/objects/<category>/<name>.toml (Ctrl+S)")
 	btns.add_child(_save_btn)
 	btns.add_child(_button("Revert", func() -> void: _guard(_revert), "Back to the saved file"))
-	btns.add_child(_button("Try in sandbox", _try, "Save, then place it in the sandbox (F1)"))
+	_try_btn = _button("Try in sandbox", _try, "Save, then place it: in the sandbox (F1), or in the workshop editor (F4) for a fixture")
+	btns.add_child(_try_btn)
 
 	ins.add_child(HSeparator.new())
 	var subs_title := Label.new()
@@ -341,6 +397,23 @@ func _build() -> void:
 			_confirm_action.call())
 	add_child(_confirm)
 	_sync_bar()
+
+
+func _add_layer_view(k: String) -> void:
+	var v := TextureRect.new()
+	v.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	v.stretch_mode = TextureRect.STRETCH_SCALE
+	v.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var m := ShaderMaterial.new()
+	m.shader = _shader.shader
+	m.set_shader_parameter("see_through", true)
+	v.material = m
+	v.visible = false
+	_canvas.add_child(v)
+	var cells := CellLayer.new()
+	cells.create(CANVAS.fixture.x, CANVAS.fixture.y)
+	_around[k] = {view = v, shader = m, cells = cells}
 
 
 func _button(text: String, cb: Callable, tip: String = "") -> Button:
@@ -379,20 +452,306 @@ func _sync_bar() -> void:
 	_shape_btn.text = ("■ Square" if brush.shape == Brush.Shape.SQUARE else "● Round") + "  T"
 	_mirror_btn.set_pressed_no_signal(mirror)
 	_grid_btn.set_pressed_no_signal(show_grid)
+	_tool_btns[Tool.POINTS].visible = _has_points()
+	_tool_btns[Tool.FITTINGS].visible = obj.get("kind", "") == "fixture"
+	var mine := _my_layers()
+	for l in LAYERS:
+		var b: Button = _layer_btns[l[0]]
+		b.visible = l[0] in mine
+		b.text = "%s  %d" % ["Object" if l[0] == "grid" and obj.get("kind", "") != "fixture" else l[1], mine.find(l[0]) + 1]
+		b.set_pressed_no_signal(l[0] == layer)
 	_zoom_label.text = "  x%d   brush %d" % [ZOOMS[zoom], brush.radius]
 
 
-func _set_tool(t: int) -> void:
-	tool = t
+## The layers of the object's kind, in the order of the buttons and keys.
+func _my_layers() -> Array:
+	var kind := str(obj.get("kind", "chunk"))
+	return ["back", "grid", "front"] if kind == "fixture" else ["grid"] + Objects.KIND_LAYERS[kind]
+
+
+## A clamp can hold it, so it has connection points.
+func _has_points() -> bool:
+	return obj.get("clamp", false) and obj.get("kind", "") != "fixture"
+
+
+func _set_clamp(on: bool) -> void:
+	if on == bool(obj.get("clamp", false)):
+		return
+	_push_undo()
+	obj.clamp = on
+	if not on and tool == Tool.POINTS:
+		tool = Tool.BRUSH
+	elif on and _has_points() and obj.points.is_empty():
+		tool = Tool.POINTS
+		_say("Click where a clamp can take hold")
 	_sync_bar()
+	_set_dirty()
+	_overlay.queue_redraw()
+
+
+## Adds a connection point at the cell, or removes the one nearest to it.
+func _edit_point(cell: Vector2i, remove: bool) -> void:
+	var cells: Array[Vector2i] = [cell]
+	if mirror and cell.x != CW - 1 - cell.x:
+		cells.append(Vector2i(CW - 1 - cell.x, cell.y))
+	for c in cells:
+		if remove:
+			var best := -1
+			for i in obj.points.size():
+				var d := Vector2(obj.points[i] - c).length()
+				if d <= 2.5 and (best < 0 or d < Vector2(obj.points[best] - c).length()):
+					best = i
+			if best >= 0:
+				obj.points.remove_at(best)
+		elif c.x >= 0 and c.y >= 0 and c.x < CW and c.y < CH and not obj.points.has(c):
+			obj.points.append(c)
+	_set_dirty()
+	_overlay.queue_redraw()
+
+
+func _set_tool(t: int) -> void:
+	if t == Tool.POINTS and not _has_points() or t == Tool.FITTINGS and obj.kind != "fixture":
+		return
+	tool = t
+	_drag_from = Vector2i(-1, -1)
+	_sync_bar()
+	if t == Tool.FITTINGS:
+		_say("Add a fitting on the right first" if obj.fittings.is_empty() else _fit_hint())
+	_overlay.queue_redraw()
+
+
+# ------------------------------------------------------------------ fittings
+
+func _fit_hint() -> String:
+	for i in FIT_FIELDS:
+		if i[0] == _fit_field:
+			return i[2]
+	return ""
+
+
+## The fields a kind of fitting has.
+func _fit_fields(kind: String) -> Array:
+	return ["handle", "part"] if kind == "door" else ["handle", "part", "port"]
+
+
+func _add_fitting(kind: String) -> void:
+	_push_undo()
+	var f := Objects.FITTING_DEFAULTS.duplicate()
+	f.kind = kind
+	f.handle = Vector2i(_bounds().get_center()) if _bounds().size.x > 0 else Vector2i(CW, CH) / 2
+	if kind == "tap":
+		if Substances.has("water"):
+			f.substance = "water"
+			f.id = int(Substances.get_value("water", "id"))
+	elif kind == "drain":
+		f.flow = 4.0
+	obj.fittings.append(f)
+	_fit_sel = obj.fittings.size() - 1
+	_fit_field = "handle"
+	_set_tool(Tool.FITTINGS)
+	_fitting_changed()
+
+
+func _remove_fitting(i: int) -> void:
+	_push_undo()
+	obj.fittings.remove_at(i)
+	_fit_sel = clampi(_fit_sel, 0, maxi(0, obj.fittings.size() - 1))
+	_fitting_changed()
+
+
+func _edit_fitting(field: String, value: Variant) -> void:
+	_push_undo()
+	obj.fittings[_fit_sel][field] = value
+	if field == "substance":
+		obj.fittings[_fit_sel].id = int(Substances.get_value(value, "id"))
+	_fitting_changed()
+
+
+func _fitting_changed() -> void:
+	_set_dirty()
+	_fill_fittings()
+	_overlay.queue_redraw()
+
+
+## Puts what the tool places at a click or a dragged box, and goes on to the next.
+func _place_fitting(box: Rect2i) -> void:
+	if _fit_sel >= obj.fittings.size():
+		return
+	_edit_fitting(_fit_field, box.position if _fit_field == "handle" else box)
+	var fields := _fit_fields(obj.fittings[_fit_sel].kind)
+	var next := fields.find(_fit_field) + 1
+	if next < fields.size() and not obj.fittings[_fit_sel][fields[next]].has_area():
+		_fit_field = fields[next]
+		_say(_fit_hint())
+		_fill_fittings()
+
+
+func _fill_fittings() -> void:
+	for c in _fit_box.get_children():
+		c.queue_free()
+	_fit_box.visible = obj.kind == "fixture"
+	if obj.kind != "fixture":
+		return
+	_fit_sel = clampi(_fit_sel, 0, maxi(0, obj.fittings.size() - 1))
+	var head := HBoxContainer.new()
+	_fit_box.add_child(head)
+	var l := Label.new()
+	l.text = "Fittings"
+	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(l)
+	for k: String in Objects.FITTINGS:
+		head.add_child(_button("+ " + k, _add_fitting.bind(k), Objects.FITTINGS[k]))
+	if obj.fittings.is_empty():
+		_fit_box.add_child(_note("Working parts: doors, taps and drains. None on this one."))
+		return
+	for i in obj.fittings.size():
+		var f: Dictionary = obj.fittings[i]
+		var row := HBoxContainer.new()
+		_fit_box.add_child(row)
+		var problem := Objects.fitting_problem(obj, f)
+		var b := _button("%d  %s%s" % [i + 1, f.kind, "  (!)" if not problem.is_empty() else ""], func() -> void:
+			_fit_sel = i
+			_set_tool(Tool.FITTINGS)
+			_fill_fittings(), problem if not problem.is_empty() else Objects.FITTINGS.get(f.kind, ""))
+		b.toggle_mode = true
+		b.set_pressed_no_signal(i == _fit_sel)
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(b)
+		row.add_child(_button("Remove", _remove_fitting.bind(i), "Take this fitting off (its drawing stays)"))
+	var f: Dictionary = obj.fittings[_fit_sel]
+	var problem := Objects.fitting_problem(obj, f)
+	if not problem.is_empty():
+		var n := _note(problem)
+		n.add_theme_color_override("font_color", Color(1, 0.8, 0.4))
+		_fit_box.add_child(n)
+	var place := HBoxContainer.new()
+	for i in FIT_FIELDS:
+		if not i[0] in _fit_fields(f.kind):
+			continue
+		var b := _button(i[1], func() -> void:
+			_fit_field = i[0]
+			_set_tool(Tool.FITTINGS)
+			_fill_fittings(), i[2])
+		b.toggle_mode = true
+		b.set_pressed_no_signal(i[0] == _fit_field)
+		b.add_theme_color_override("font_color", i[3])
+		b.add_theme_color_override("font_pressed_color", i[3])
+		place.add_child(b)
+	_fit_box.add_child(_row("Place", place))
+	if f.kind == "door":
+		var hinge := OptionButton.new()
+		hinge.focus_mode = Control.FOCUS_NONE
+		hinge.add_item("left")
+		hinge.add_item("right")
+		hinge.select(1 if f.hinge == "right" else 0)
+		hinge.item_selected.connect(func(i: int) -> void: _edit_fitting("hinge", hinge.get_item_text(i)))
+		_fit_box.add_child(_row("Hinge", hinge))
+	if f.kind == "tap":
+		var sub := OptionButton.new()
+		sub.focus_mode = Control.FOCUS_NONE
+		var now: String = Objects.resolve(f).name
+		if now.is_empty():
+			sub.add_item("(pick one)")
+		for n in Substances.names_sorted():
+			if n != "empty" and str(Substances.get_value(n, "phase")) != "solid":
+				sub.add_icon_item(_icon(n), n)
+				if n == now:
+					sub.select(sub.item_count - 1)
+		sub.item_selected.connect(func(i: int) -> void:
+			if Substances.has(sub.get_item_text(i)):
+				_edit_fitting("substance", sub.get_item_text(i)))
+		_fit_box.add_child(_row("Gives", sub))
+	if f.kind != "door":
+		_fit_box.add_child(_row("Flow", _fit_number("flow", 0.1, 40.0, 0.1, "Cells per tick when fully open (60 ticks a second)")))
+	_fit_box.add_child(_row("Starts", _fit_number("start", 0.0, 1.0, 0.05 if f.kind == "tap" else 1.0, "How far open it is at the start: 0 shut, 1 open")))
+
+
+func _fit_number(field: String, from: float, to: float, step: float, tip: String) -> SpinBox:
+	var s := SpinBox.new()
+	s.min_value = from
+	s.max_value = to
+	s.step = step
+	s.value = obj.fittings[_fit_sel][field]
+	s.tooltip_text = tip
+	s.value_changed.connect(func(v: float) -> void: _edit_fitting(field, v))
+	return s
+
+
+## The fittings over the canvas: the chosen one bright, the others faint.
+func _draw_fittings(o: Vector2, z: int) -> void:
+	if obj.kind != "fixture":
+		return
+	for i in obj.fittings.size():
+		var f: Dictionary = obj.fittings[i]
+		var alpha := 0.35 if tool != Tool.FITTINGS or i != _fit_sel else 1.0
+		for k in FIT_FIELDS:
+			if not k[0] in _fit_fields(f.kind):
+				continue
+			var c := Color(k[3], alpha)
+			if k[0] == "handle":
+				var at := o + (Vector2(f.handle) + Vector2(0.5, 0.5)) * z
+				_overlay.draw_arc(at, maxf(6.0, z * 1.5), 0, TAU, 20, c, 2.0)
+				_overlay.draw_circle(at, 2.0, c)
+			elif f[k[0]].has_area():
+				_overlay.draw_rect(Rect2(o + Vector2(f[k[0]].position) * z, Vector2(f[k[0]].size) * z), c, false, 2.0)
+
+
+## Which layer to draw on.
+func _set_layer(k: String) -> void:
+	if not k in _my_layers():
+		k = "grid"
+	layer = k
+	brush.end()
+	_drag_from = Vector2i(-1, -1)
+	if not obj.has(k):
+		var g := PackedByteArray()
+		g.resize(CW * CH)
+		obj[k] = g
+	_sync_bar()
+	_tint_layers()
+	_upload()
+
+
+## The layer being drawn on is bright, the others fade.
+func _tint_layers() -> void:
+	var fixture: bool = obj.get("kind", "") == "fixture"
+	_shader.set_shader_parameter("see_through", fixture)
+	_shader.set_shader_parameter("layer_tint", Vector4(1, 1, 1, 1.0 if layer == "grid" else (0.45 if fixture else 0.65)))
+	for k in _around:
+		# How it looks clamped or corked shows only while that is drawn.
+		_around[k].view.visible = k == layer or (fixture and k in _my_layers())
+		_around[k].shader.set_shader_parameter("layer_tint", Vector4(1, 1, 1, 1.0 if layer == k else (0.45 if k == "back" else 0.3)))
+
+
+## Another kind can have another canvas size: the drawing moves to its middle.
+## Layers the new kind does not have are dropped (undo does not bring them back).
+func _change_kind(kind: String) -> void:
+	if kind == obj.kind:
+		return
+	var o := Objects.trimmed(obj)
+	for k in Objects.EXTRA_LAYERS:
+		if k in Objects.KIND_LAYERS[kind]:
+			continue
+		if o.has(k) and o[k].count(0) < o[k].size():
+			_say("A %s has no %s layer: it was dropped. Revert brings it back." % [kind, k])
+		o.erase(k)
+	o.kind = kind
+	var message := _message
+	_load(o)
+	_set_dirty()
+	if not message.is_empty():
+		_say(message)
 
 
 # ------------------------------------------------------------------ objects
 
 func _blank(kind: String) -> Dictionary:
+	CW = CANVAS[kind].x
+	CH = CANVAS[kind].y
 	var g := PackedByteArray()
 	g.resize(CW * CH)
-	return {name = "", category = "", kind = kind, w = CW, h = CH, grid = g, legend = [], path = "", error = ""}
+	return {name = "", category = "", kind = kind, w = CW, h = CH, grid = g, legend = [], clamp = false,
+		points = [] as Array[Vector2i], fittings = [], path = "", error = ""}
 
 
 ## Opens an object (from the shelf, the palette or a capture from the world).
@@ -401,6 +760,8 @@ func open(o: Dictionary) -> void:
 	_guard(func() -> void:
 		if o.is_empty():
 			_new_object("vessel")
+		elif int(o.get("w", 0)) == 0:
+			_new_object(str(o.get("kind", "vessel")))
 		elif str(o.get("path", "")).is_empty():
 			_load(o)
 			obj.name = _free_name(str(o.name) if not str(o.name).is_empty() else "captured " + str(o.kind))
@@ -413,9 +774,9 @@ func open(o: Dictionary) -> void:
 func _new_object(kind: String) -> void:
 	_load(_blank(kind))
 	obj.name = _free_name("new " + kind)
-	obj.category = "glassware" if kind == "vessel" else "ingredients"
+	obj.category = {vessel = "glassware", chunk = "ingredients", fixture = "furniture"}[kind]
 	_sync_fields()
-	_pick_paint("glass" if kind == "vessel" and Substances.has("glass") else "stone")
+	_pick_paint({vessel = "glass", chunk = "stone", fixture = "wood"}[kind])
 	dirty = true
 	_refresh_all()
 
@@ -443,13 +804,31 @@ func _load(o: Dictionary) -> void:
 	var h := mini(int(o.get("h", 0)), CH)
 	var x0 := (CW - w) / 2
 	var y0 := (CH - h) / 2
-	var src: PackedByteArray = o.get("grid", PackedByteArray())
-	for y in h:
-		for x in w:
-			b.grid[(y + y0) * CW + x + x0] = src[y * int(o.w) + x]
+	b.clamp = bool(o.get("clamp", false))
+	for p: Vector2i in o.get("points", []):
+		b.points.append(p + Vector2i(x0, y0))
+	if b.kind == "fixture":
+		for f in o.get("fittings", []):
+			b.fittings.append(Objects.moved_fitting(f, Vector2i(x0, y0)))
+	_fit_sel = 0
+	_fit_field = "handle"
+	if w > 0:
+		for k in Objects.layer_keys(o):
+			var src: PackedByteArray = o[k]
+			var g := PackedByteArray()
+			g.resize(CW * CH)
+			for y in h:
+				for x in w:
+					g[(y + y0) * CW + x + x0] = src[y * int(o.w) + x]
+			b[k] = g
 	if int(o.get("w", 0)) > CW or int(o.get("h", 0)) > CH:
 		_say("%s is bigger than the canvas (%d x %d): the edges were cut" % [b.name, CW, CH])
 	obj = b
+	layer = "grid"
+	if tool == Tool.POINTS and not _has_points() or tool == Tool.FITTINGS and obj.kind != "fixture":
+		tool = Tool.BRUSH
+	_bounds_ok = false
+	_tint_layers()
 	_undo.clear()
 	_redo.clear()
 	dirty = false
@@ -518,7 +897,10 @@ func _try() -> void:
 		_save()
 		if dirty:
 			return
-	try_in_sandbox.emit(obj.path)
+	if obj.kind == "fixture":
+		place_in_workshop.emit(obj.path)
+	else:
+		try_in_sandbox.emit(obj.path)
 
 
 func _duplicate() -> void:
@@ -556,7 +938,7 @@ func _fill_cat_menu() -> void:
 	p.clear()
 	for c in Objects.categories():
 		p.add_item(c)
-	for c in ["glassware", "ingredients", "tools"]:
+	for c in ["glassware", "ingredients", "tools", "furniture"]:
 		if not Objects.categories().has(c):
 			p.add_item(c)
 
@@ -715,7 +1097,7 @@ func _fill_substances() -> void:
 		else:
 			l.text = "%s  %s" % [now, cells]
 			var phase := str(Substances.get_value(now, "phase"))
-			if not phase in ["solid", "powder"]:
+			if not phase in ["solid", "powder"] and obj.kind != "fixture":
 				l.text += "  (%s!)" % phase
 				l.add_theme_color_override("font_color", Color(1, 0.8, 0.4))
 				l.tooltip_text = "%s is a %s: it is held rigid as part of the object" % [now, phase]
@@ -752,9 +1134,10 @@ func _replace(from: int, to: String) -> void:
 	if target < 0:
 		obj.legend[from - 1] = {substance = to, id = int(Substances.get_value(to, "id"))}
 	else:
-		for k in obj.grid.size():
-			if obj.grid[k] == from:
-				obj.grid[k] = target
+		for g in Objects.layer_keys(obj):
+			for k in obj[g].size():
+				if obj[g][k] == from:
+					obj[g][k] = target
 	if paint_value == from:
 		paint_value = target if target > 0 else from
 	_set_dirty()
@@ -764,8 +1147,16 @@ func _replace(from: int, to: String) -> void:
 
 # ------------------------------------------------------------------ drawing
 
+func _snapshot() -> Dictionary:
+	var s := {legend = obj.legend.duplicate(true), clamp = obj.clamp, points = obj.points.duplicate(),
+		fittings = obj.fittings.duplicate(true)}
+	for k in Objects.layer_keys(obj):
+		s[k] = obj[k].duplicate()
+	return s
+
+
 func _push_undo() -> void:
-	_undo.append([obj.grid.duplicate(), obj.legend.duplicate(true)])
+	_undo.append(_snapshot())
 	if _undo.size() > UNDO_LIMIT:
 		_undo.pop_front()
 	_redo.clear()
@@ -774,10 +1165,14 @@ func _push_undo() -> void:
 func _undo_step(from: Array, to: Array) -> void:
 	if from.is_empty():
 		return
-	to.append([obj.grid.duplicate(), obj.legend.duplicate(true)])
-	var s: Array = from.pop_back()
-	obj.grid = s[0]
-	obj.legend = s[1]
+	to.append(_snapshot())
+	var s: Dictionary = from.pop_back()
+	for k in Objects.EXTRA_LAYERS:
+		obj.erase(k)
+	obj.merge(s, true)
+	if tool == Tool.POINTS and not _has_points():
+		tool = Tool.BRUSH
+	_set_layer(layer)
 	_set_dirty()
 	_refresh_all()
 
@@ -785,10 +1180,11 @@ func _undo_step(from: Array, to: Array) -> void:
 func _set_cell(x: int, y: int, v: int) -> void:
 	if x < 0 or y < 0 or x >= CW or y >= CH:
 		return
-	obj.grid[y * CW + x] = v
+	_bounds_ok = false
+	obj[layer][y * CW + x] = v
 	_pending.append(Vector2i(x, y))
 	if mirror:
-		obj.grid[y * CW + (CW - 1 - x)] = v
+		obj[layer][y * CW + (CW - 1 - x)] = v
 		_pending.append(Vector2i(CW - 1 - x, y))
 
 
@@ -825,6 +1221,8 @@ func _rect_cells(a: Vector2i, b: Vector2i, square: bool, outline: bool) -> Array
 
 ## The cells a line or rectangle drag would paint now.
 func _shape_cells(to: Vector2i) -> Array[Vector2i]:
+	if tool == Tool.FITTINGS:
+		return _rect_cells(_drag_from, to, false, true)
 	if tool == Tool.LINE:
 		return Brush.line(_drag_from, _line_end(_drag_from, to, Input.is_key_pressed(KEY_SHIFT)))
 	return _rect_cells(_drag_from, to, Input.is_key_pressed(KEY_SHIFT), Input.is_key_pressed(KEY_CTRL))
@@ -833,22 +1231,23 @@ func _shape_cells(to: Vector2i) -> Array[Vector2i]:
 func _fill(at: Vector2i, v: int) -> void:
 	if at.x < 0 or at.y < 0 or at.x >= CW or at.y >= CH:
 		return
-	var old: int = obj.grid[at.y * CW + at.x]
+	_bounds_ok = false
+	var old: int = obj[layer][at.y * CW + at.x]
 	if old == v:
 		return
 	var stack: Array[Vector2i] = [at]
 	while not stack.is_empty():
 		var p: Vector2i = stack.pop_back()
-		if p.x < 0 or p.y < 0 or p.x >= CW or p.y >= CH or obj.grid[p.y * CW + p.x] != old:
+		if p.x < 0 or p.y < 0 or p.x >= CW or p.y >= CH or obj[layer][p.y * CW + p.x] != old:
 			continue
-		obj.grid[p.y * CW + p.x] = v
+		obj[layer][p.y * CW + p.x] = v
 		stack.append(p + Vector2i.LEFT)
 		stack.append(p + Vector2i.RIGHT)
 		stack.append(p + Vector2i.UP)
 		stack.append(p + Vector2i.DOWN)
 	if mirror:
 		var m := Vector2i(CW - 1 - at.x, at.y)
-		if obj.grid[m.y * CW + m.x] == old:
+		if obj[layer][m.y * CW + m.x] == old:
 			var keep := mirror
 			mirror = false
 			_fill(m, v)
@@ -897,6 +1296,22 @@ func _canvas_input(event: InputEvent) -> void:
 		if event.pressed:
 			if erase and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or not erase and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT):
 				return # one button at a time
+			if tool == Tool.POINTS:
+				_push_undo()
+				_edit_point(cell, erase)
+				return
+			if tool == Tool.FITTINGS:
+				if erase or obj.fittings.is_empty():
+					return
+				if _fit_field == "handle":
+					_place_fitting(Rect2i(cell, Vector2i.ONE))
+				else:
+					_drag_from = cell
+					_drag_erase = false
+				return
+			if v == Objects.INSIDE and layer != "grid":
+				_say("The inside is painted on the object itself: go back to its layer (1)")
+				return
 			if v != 0 and v != Objects.INSIDE:
 				v = _legend_value(paint_substance)
 				paint_value = v
@@ -917,6 +1332,12 @@ func _canvas_input(event: InputEvent) -> void:
 				if brush.is_stroking():
 					brush.end()
 					_refresh_all()
+			elif tool == Tool.FITTINGS:
+				if _drag_from.x >= 0 and not erase:
+					var a := Vector2i(mini(_drag_from.x, cell.x), mini(_drag_from.y, cell.y))
+					var b := Vector2i(maxi(_drag_from.x, cell.x), maxi(_drag_from.y, cell.y))
+					_drag_from = Vector2i(-1, -1)
+					_place_fitting(Rect2i(a, b - a + Vector2i.ONE).intersection(Rect2i(0, 0, CW, CH)))
 			elif _drag_from.x >= 0 and erase == _drag_erase:
 				for p in _shape_cells(cell):
 					_set_cell(p.x, p.y, 0 if _drag_erase else paint_value)
@@ -928,6 +1349,7 @@ func _canvas_input(event: InputEvent) -> void:
 				_mmb_moved = true
 			if _mmb_moved:
 				_pan += event.relative
+				_auto_fit = false
 				_place_view()
 			return
 		if tool == Tool.BRUSH and brush.is_stroking():
@@ -941,7 +1363,7 @@ func _canvas_input(event: InputEvent) -> void:
 func _pick_at(cell: Vector2i) -> void:
 	if cell.x < 0 or cell.y < 0 or cell.x >= CW or cell.y >= CH:
 		return
-	var v: int = obj.grid[cell.y * CW + cell.x]
+	var v: int = obj[layer][cell.y * CW + cell.x]
 	if v == 0:
 		return
 	if v == Objects.INSIDE:
@@ -953,6 +1375,7 @@ func _pick_at(cell: Vector2i) -> void:
 
 
 func _zoom_at(at: Vector2, step: int) -> void:
+	_auto_fit = false
 	var before: Vector2 = (at - _pan) / ZOOMS[zoom]
 	zoom = clampi(zoom + step, 0, ZOOMS.size() - 1)
 	_pan = (at - before * ZOOMS[zoom]).round()
@@ -965,6 +1388,7 @@ func _fit_view() -> void:
 		_need_fit = true # when the canvas gets its size
 		return
 	_need_fit = false
+	_auto_fit = true
 	# The drawn cells (or the canvas middle, when empty), and the references.
 	var bb := _bounds()
 	if bb.size.x <= 0:
@@ -984,19 +1408,28 @@ func _fit_view() -> void:
 	_sync_bar()
 
 
+## The box around the drawn cells, on every layer.
 func _bounds() -> Rect2:
-	var x0 := CW
-	var y0 := CH
-	var x1 := -1
-	var y1 := -1
-	for y in CH:
-		for x in CW:
-			if obj.grid[y * CW + x] != 0:
-				x0 = mini(x0, x)
-				y0 = mini(y0, y)
-				x1 = maxi(x1, x)
-				y1 = maxi(y1, y)
-	return Rect2() if x1 < 0 else Rect2(x0, y0, x1 - x0 + 1, y1 - y0 + 1)
+	if _bounds_ok:
+		return _bounds_now
+	var all := Rect2i()
+	for k in Objects.layer_keys(obj):
+		var g: PackedByteArray = obj[k]
+		for y in CH:
+			var row := g.slice(y * CW, (y + 1) * CW)
+			if row.count(0) == CW:
+				continue
+			var x0 := 0
+			while row[x0] == 0:
+				x0 += 1
+			var x1 := CW - 1
+			while row[x1] == 0:
+				x1 -= 1
+			var r := Rect2i(x0, y, x1 - x0 + 1, 1)
+			all = r if all.size.x == 0 else all.merge(r)
+	_bounds_now = Rect2(all)
+	_bounds_ok = true
+	return _bounds_now
 
 
 func _place_view() -> void:
@@ -1004,6 +1437,9 @@ func _place_view() -> void:
 		return
 	_view.position = _pan
 	_view.size = Vector2(CW, CH) * ZOOMS[zoom]
+	for k in _around:
+		_around[k].view.position = _view.position
+		_around[k].view.size = _view.size
 	if _ref_view.visible and _ref_tex != null:
 		_ref_view.position = _pan + _ref_origin * ZOOMS[zoom]
 		_ref_view.size = _ref_tex.get_size() * ZOOMS[zoom]
@@ -1024,18 +1460,25 @@ func _refresh_canvas() -> void:
 		_refresh_all()
 		return
 	for p in _pending:
-		_sim.paint(p.x, p.y, 0, _material_of(obj.grid[p.y * CW + p.x]))
+		var m := _material_of(obj[layer][p.y * CW + p.x])
+		if layer == "grid":
+			_sim.paint(p.x, p.y, 0, m)
+		else:
+			_around[layer].cells.fill_rect(p.x, p.y, 1, 1, m)
 	_pending.clear()
 	_upload()
 
 
 func _upload() -> void:
 	var img := _sim.get_view_image(0, 0, CW, CH)
-	if _tex == null:
+	if _tex == null or _tex.get_size() != Vector2(CW, CH):
 		_tex = ImageTexture.create_from_image(img)
 		_view.texture = _tex
 	else:
 		_tex.update(img)
+	for k in _around:
+		if _around[k].view.visible:
+			_around[k].view.texture = ImageTexture.create_from_image(_around[k].cells.get_view_image(0, 0, CW, CH))
 	_overlay.queue_redraw()
 
 
@@ -1046,6 +1489,7 @@ func _refresh_all() -> void:
 	var c := Objects.check(obj)
 	_sim.clear()
 	_pending.clear()
+	_bounds_ok = false
 	_missing_value.clear()
 	_ids.clear()
 	for i in obj.legend.size():
@@ -1065,10 +1509,20 @@ func _refresh_all() -> void:
 			per[id].append(y)
 	for id in per:
 		_sim.paint_cells(per[id], id)
+	for k in _around:
+		_around[k].cells.clear()
+		if obj.has(k):
+			var mats := PackedInt32Array()
+			for v in obj[k]:
+				mats.append(_material_of(v))
+			_around[k].cells.stamp(0, 0, CW, CH, mats)
+	_tint_layers()
+	_sync_bar()
 	_upload()
 	_place_refs()
 	_fill_substances()
 	_fill_paint_list()
+	_fill_fittings()
 	_update_status()
 
 
@@ -1078,16 +1532,26 @@ func _update_status() -> void:
 	var t := Objects.trimmed(obj)
 	var inside := 0
 	var cells := 0
-	for v in t.grid:
-		if v == Objects.INSIDE:
-			inside += 1
-		elif v != 0:
-			cells += 1
+	for k in Objects.layer_keys(t):
+		inside += t[k].count(Objects.INSIDE)
+		cells += t[k].size() - t[k].count(0) - t[k].count(Objects.INSIDE)
 	_size_label.text = "%d x %d, %d cells%s" % [t.w, t.h, cells,
 		("" if obj.kind != "vessel" else (", inside painted: %d cells" % inside if inside > 0 else ", inside found automatically"))]
-	_kind_note.text = "A vessel's walls carry what is inside it (pour, scoop, cork). Paint the inside for odd shapes such as a retort's neck." \
+	_kind_note.text = "Furniture for the workshop: fixed in place, no physics. Its Sim layer becomes real cells (they burn, melt and hold things up); Back and Front are only drawn. Place it in the workshop editor (F4)." \
+		if obj.kind == "fixture" else "A vessel's walls carry what is inside it (pour, scoop, cork). Paint the inside for odd shapes such as a retort's neck." \
 		if obj.kind == "vessel" else "A chunk is one rigid lump: a rock, a log, a block of wax. It breaks up when its substances burn, melt or dissolve."
+	var fixture: bool = obj.kind == "fixture"
+	_clamp_check.set_pressed_no_signal(obj.clamp)
+	_clamp_check.text = "Clamps can be fixed to it" if fixture else "Can be clamped"
+	_clamp_check.tooltip_text = "Clamps hold on to the cells of its Back layer: a stand's rod, a lattice" if fixture \
+		else "Brought to a stand, it can be clamped there by one of its connection points"
+	_clamp_note.visible = obj.clamp
+	var n: int = obj.points.size()
+	_clamp_note.text = "Clamps hold on to its Back layer." if fixture \
+		else "%s: mark where a clamp can hold it with the Points tool (C). Draw on the Clamped layer what shows only while it hangs there." % [
+			"No connection points yet" if n == 0 else ("1 connection point" if n == 1 else "%d connection points" % n)]
 	_save_btn.text = "Save*" if dirty else "Save"
+	_try_btn.text = "Place in workshop" if obj.kind == "fixture" else "Try in sandbox"
 	var where := ("data/objects/%s/%s.toml" % [Objects.slug(obj.category), Objects.slug(obj.name)])
 	_status.text = (_message + "   " if not _message.is_empty() else "") + (where + (" (unsaved)" if dirty else ""))
 
@@ -1117,9 +1581,10 @@ func _draw_overlay() -> void:
 	var vy0 := maxi(0, int(-o.y / z))
 	var vx1 := mini(CW, int((_canvas.size.x - o.x) / z) + 1)
 	var vy1 := mini(CH, int((_canvas.size.y - o.y) / z) + 1)
-	for y in range(vy0, vy1):
+	var marks: bool = obj.kind == "vessel" or not _missing_value.is_empty()
+	for y in range(vy0, vy1 if marks else vy0):
 		for x in range(vx0, vx1):
-			var v: int = obj.grid[y * CW + x]
+			var v: int = obj[layer][y * CW + x]
 			if v == Objects.INSIDE:
 				_overlay.draw_rect(Rect2(o + Vector2(x, y) * z, Vector2(z, z)), Color(0.3, 0.5, 1.0, 0.35), true)
 			elif _missing_value.has(v):
@@ -1137,15 +1602,24 @@ func _draw_overlay() -> void:
 	var bb := _bounds()
 	if bb.size.x > 0:
 		_overlay.draw_rect(Rect2(o + bb.position * z, bb.size * z).grow(2), Color(1, 0.9, 0.5, 0.35), false, 1.0)
+	if _has_points():
+		for p: Vector2i in obj.points:
+			var at := o + (Vector2(p) + Vector2(0.5, 0.5)) * z
+			var r := maxf(5.0, z * 0.9)
+			var c := Color(1.0, 0.75, 0.2) if tool == Tool.POINTS else Color(1.0, 0.75, 0.2, 0.5)
+			_overlay.draw_arc(at, r, 0, TAU, 20, c, 2.0)
+			_overlay.draw_line(at - Vector2(r * 1.6, 0), at + Vector2(r * 1.6, 0), c, 1.0)
+			_overlay.draw_line(at - Vector2(0, r * 1.6), at + Vector2(0, r * 1.6), c, 1.0)
+	_draw_fittings(o, z)
 	_draw_refs()
 	if not _canvas.get_global_rect().has_point(get_viewport().get_mouse_position()):
 		return
 	var mouse := _cell_at(_canvas.get_local_mouse_position())
 	var col := Color(1, 1, 1, 0.35)
-	if _drag_from.x >= 0 and (tool == Tool.LINE or tool == Tool.RECT):
+	if _drag_from.x >= 0 and tool in [Tool.LINE, Tool.RECT, Tool.FITTINGS]:
 		for p in _shape_cells(mouse):
 			_overlay.draw_rect(Rect2(o + Vector2(p) * z, Vector2(z, z)), col, true)
-			if mirror:
+			if mirror and tool != Tool.FITTINGS:
 				_overlay.draw_rect(Rect2(o + Vector2(CW - 1 - p.x, p.y) * z, Vector2(z, z)), col, true)
 		return
 	if tool == Tool.BRUSH:
@@ -1179,6 +1653,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			_undo_step(_redo, _undo)
 		KEY_S when event.ctrl_pressed:
 			_save()
+		KEY_1, KEY_2, KEY_3:
+			var mine := _my_layers()
+			if event.physical_keycode - KEY_1 < mine.size():
+				_set_layer(mine[event.physical_keycode - KEY_1])
 		KEY_B:
 			_set_tool(Tool.BRUSH)
 		KEY_L:
@@ -1187,6 +1665,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			_set_tool(Tool.RECT)
 		KEY_F:
 			_set_tool(Tool.FILL)
+		KEY_C when not event.ctrl_pressed:
+			_set_tool(Tool.FITTINGS if obj.kind == "fixture" else Tool.POINTS)
 		KEY_T:
 			brush.toggle_shape()
 			_sync_bar()
